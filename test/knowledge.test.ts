@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { openKnowledge } from "../src/knowledge/index.ts";
 
 async function instance(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), "cc-bot-knowledge-"));
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "cc-bot-knowledge-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
