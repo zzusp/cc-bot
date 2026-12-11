@@ -38,10 +38,13 @@ export interface SessionOptions {
   env?: NodeJS.ProcessEnv;
   abortController?: AbortController;
   maxTurns?: number;
+  outputFormat?: Options["outputFormat"];
+  resources?: Pick<Options, "additionalDirectories" | "plugins" | "skills">;
+  guidance?: string;
 }
 
 export function startSession({
-  role, workspace, dataDir, input, model, resume, sessionName, env = process.env, abortController, maxTurns
+  role, workspace, dataDir, input, model, resume, sessionName, env = process.env, abortController, maxTurns, outputFormat, resources, guidance
 }: SessionOptions): Query {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
@@ -51,12 +54,14 @@ export function startSession({
     cwd: workspace,
     env: { ...env, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
     settingSources: [],
-    systemPrompt: { type: "preset", preset: "claude_code", append: profile.instructions },
-    tools: [...profile.tools],
+    ...(resources && { additionalDirectories: resources.additionalDirectories, plugins: resources.plugins, skills: resources.skills }),
+    systemPrompt: { type: "preset", preset: "claude_code", append: [profile.instructions, guidance].filter(Boolean).join("\n") },
+    tools: [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
     allowedTools: ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel)],
-    permissionMode: "default",
+    permissionMode: role === "work" || (role === "router" && resources) ? "acceptEdits" : "default",
     permissionPrompts: "none",
     includePartialMessages: true,
+    ...(outputFormat && { outputFormat }),
     ...(model && { model }),
     ...(resume && { resume }),
     ...(sessionName && { extraArgs: { name: sessionName } }),

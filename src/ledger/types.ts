@@ -25,6 +25,7 @@ export interface Task {
   sessions: Partial<Record<SessionRole, string>>;
   createdAt: string;
   updatedAt: string;
+  expectedAt?: string;
   work?: { eventId: string; sessionId: string; result: string; at: string };
   review?: { sessionId: string; accepted: boolean; reason?: string; at: string };
   delivery?: { eventId: string; receiptId: string; at: string };
@@ -32,7 +33,7 @@ export interface Task {
   followUp?: { eventId: string; plan: FollowUp };
   interruption?: {
     eventId: string;
-    sessionId: string;
+    sessionId?: string;
     reason: InterruptionReason;
     detail?: string;
     at: string;
@@ -43,9 +44,10 @@ export type TaskEvent = (
   | { kind: "add-source"; source: SourceRef }
   | { kind: "link-session"; role: SessionRole; sessionId: string }
   | { kind: "start" }
+  | { kind: "estimate"; expectedAt: string }
   | { kind: "work-complete"; sessionId: string; result: string }
   | { kind: "review"; sessionId: string; accepted: boolean; reason?: string; workEventId?: string }
-  | { kind: "interrupted"; sessionId: string; reason: InterruptionReason; detail?: string }
+  | { kind: "interrupted"; sessionId?: string; reason: InterruptionReason; detail?: string }
   | { kind: "resume" }
   | { kind: "delivered"; receiptId: string }
   | { kind: "close"; reason: string }
@@ -64,6 +66,7 @@ export interface Receipt {
   purpose?: "reply" | "assistance";
   recipientId?: string;
   workEventId?: string;
+  final?: boolean;
   messageId?: string;
   at?: string;
 }

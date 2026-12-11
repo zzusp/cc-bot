@@ -1,0 +1,100 @@
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { CCApplication } from "./application.ts";
+import { ChannelGateway, ChannelStore } from "./channels/index.ts";
+import type { ChannelAdapter } from "./channels/index.ts";
+import { TaskLedger } from "./ledger/index.ts";
+import { openKnowledge } from "./knowledge/index.ts";
+import { startConsole } from "./console/index.ts";
+import { runRole, RoleRunError } from "./role-runner.ts";
+import type { ApplicationOptions } from "./application.ts";
+
+export interface ServiceOptions {
+  dataDir: string;
+  workspace: string;
+  adapters: readonly ChannelAdapter[];
+  env?: NodeJS.ProcessEnv;
+  model?: string;
+  console?: { host?: string; port?: number; token?: string };
+  run?: ApplicationOptions["run"];
+}
+
+export async function startService(options: ServiceOptions) {
+  const dataDir = resolve(options.dataDir);
+  const workspace = resolve(options.workspace);
+  await mkdir(workspace, { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  const knowledge = await openKnowledge(dataDir);
+  const inbox = new ChannelStore(join(dataDir, "channels.sqlite"));
+  const channels = new ChannelGateway({ store: inbox, adapters: options.adapters });
+  const ledger = new TaskLedger(join(dataDir, "tasks.sqlite"));
+  for (const task of ledger.tasks()) if (task.phase === "running" && !task.interruption) {
+    const sessionId = task.sessions.work;
+    ledger.record(task.id, { kind: "interrupted", sessionId, reason: sessionId ? "unknown-effect" : "disconnected" });
+  }
+  const stop = new AbortController();
+  const app = new CCApplication({
+    dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run,
+    resources: role => {
+      const { indexPaths, ...sdk } = knowledge.session(role);
+      return { sdk, indexes: indexPaths.map(path => "Use SDK Read when needed for this index: " + path) };
+    }
+  });
+  const web = options.console && await startConsole({ ...options.console, snapshot: () => app.snapshot() });
+  let active: Promise<void> | undefined;
+  let nextPatrol = 0;
+  let nextProbe = 0;
+  let lastProblem: string | undefined;
+
+  const tick = () => {
+    if (active || stop.signal.aborted) return;
+    active = (async () => {
+      const now = Date.now();
+      await app.reconcileDeliveries();
+      if (ledger.modelAvailability() !== "available") {
+        if (now < nextProbe) return;
+        nextProbe = now + 60000;
+        try {
+          await (options.run ?? runRole)({
+            role: "control", dataDir, workspace, model: options.model, env: options.env,
+            abortController: stop, maxTurns: 1
+          }, { objective: "Verify the model is responding. Reply with OK.", message: "Service health probe." });
+          ledger.setModelAvailability("available");
+        } catch (error) {
+          if (error instanceof RoleRunError && error.availability) ledger.setModelAvailability(error.availability);
+        }
+        return;
+      }
+      await app.poll();
+      if (now >= nextPatrol) {
+        nextPatrol = now + 60000;
+        await app.patrol();
+        await knowledge.refreshIndexes();
+      }
+      lastProblem = undefined;
+    })().catch((error: unknown) => {
+      const problem = error instanceof Error ? error.name + ": " + error.message : "Service iteration failed";
+      if (problem !== lastProblem && !stop.signal.aborted) {
+        lastProblem = problem;
+        console.error(problem);
+      }
+    }).finally(() => { active = undefined; });
+  };
+  const timer = setInterval(tick, 1000);
+  tick();
+
+  return {
+    app, channels, ledger, knowledge,
+    consoleUrl: web?.url,
+    signal: stop.signal,
+    async close() {
+      stop.abort();
+      clearInterval(timer);
+      await active;
+      await app.waitForWork();
+      await web?.close();
+      inbox.close();
+      ledger.close();
+    }
+  };
+}

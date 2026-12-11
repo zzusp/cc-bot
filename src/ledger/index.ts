@@ -66,6 +66,23 @@ export class TaskLedger {
       .map(row => bodyOf<Task>(row)!);
   }
 
+  tasksInScope(source: Pick<SourceRef, "channel" | "conversationId">): Task[] {
+    const rows = this.#db.prepare(`
+      SELECT t.body FROM tasks t WHERE EXISTS (
+        SELECT 1 FROM json_each(t.body, '$.sources') s
+        WHERE json_extract(s.value, '$.channel')=? AND json_extract(s.value, '$.conversationId')=?
+      ) ORDER BY t.rowid
+    `).all(source.channel, source.conversationId) as BodyRow[];
+    return rows.map(row => bodyOf<Task>(row)!);
+  }
+
+  pendingDeliveries(): RecordedReceipt[] {
+    const rows = this.#db.prepare(`
+      SELECT body FROM receipts WHERE json_extract(body, '$.final')=1 AND json_extract(body, '$.outcome')='unknown'
+    `).all() as BodyRow[];
+    return rows.map(row => bodyOf<RecordedReceipt>(row)!);
+  }
+
   tasksForMessage(source: SourceRef): Task[] {
     const rows = this.#db.prepare(`
       SELECT t.body
@@ -155,8 +172,8 @@ export class TaskLedger {
       }
       if (current?.recipientId && !next.recipientId) next.recipientId = current.recipientId;
       if (next.purpose === "reply") {
-        const workEventId = current?.workEventId ?? next.workEventId ??
-          (!current && task.work && next.at >= task.work.at ? task.work.eventId : undefined);
+        const workEventId = current?.workEventId ?? next.workEventId;
+        next.final = current?.final ?? next.final;
         if (workEventId !== undefined) next.workEventId = workEventId;
       }
       if (current && isDeepStrictEqual({ ...next, at: current.at }, current)) return current;
@@ -264,6 +281,9 @@ export class TaskLedger {
       case "link-session":
         task.sessions[event.role] = event.sessionId;
         return;
+      case "estimate":
+        task.expectedAt = timestamp(event.expectedAt);
+        return;
       case "start":
         if (isTerminal(task)) throw new Error("Resume the closed task before starting");
         task.phase = "running";
@@ -289,7 +309,7 @@ export class TaskLedger {
         return;
       case "interrupted":
         if (isTerminal(task)) throw new Error("Cannot interrupt a closed task");
-        this.#sameSession(task, "work", event.sessionId);
+        if (event.sessionId) this.#sameSession(task, "work", event.sessionId);
         task.interruption = { eventId: event.id, sessionId: event.sessionId, reason: event.reason,
           detail: event.detail, at };
         return;
@@ -306,7 +326,8 @@ export class TaskLedger {
         if (!task.work || task.phase !== "completed" || task.review?.accepted === false) {
           throw new Error("There is no work result ready for delivery");
         }
-        if (receipt.at < task.work.at || (receipt.workEventId && receipt.workEventId !== task.work.eventId)) {
+        if (!receipt.final || !receipt.workEventId) throw new Error("No confirmed delivery for this work result");
+        if (receipt.at < task.work.at || receipt.workEventId !== task.work.eventId) {
           throw new Error("Receipt belongs to an earlier work result");
         }
         task.phase = "delivered";
