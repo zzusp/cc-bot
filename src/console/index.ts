@@ -60,7 +60,7 @@ export interface ConsoleOptions {
   token?: string;
 }
 
-function projectEvent({
+export function projectEvent({
   id, kind, label, at, timingMs, timingSource, role, taskId, requestId, callId, state, code, usage, compact
 }: ConsoleEvent): ConsoleEvent {
   return {

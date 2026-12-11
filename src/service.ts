@@ -6,6 +6,7 @@ import type { ChannelAdapter } from "./channels/index.ts";
 import { TaskLedger } from "./ledger/index.ts";
 import { openKnowledge } from "./knowledge/index.ts";
 import { startConsole } from "./console/index.ts";
+import { ConsoleHistory } from "./console/history.ts";
 import { runRole, RoleRunError } from "./role-runner.ts";
 import type { ApplicationOptions } from "./application.ts";
 
@@ -33,14 +34,18 @@ export async function startService(options: ServiceOptions) {
     ledger.record(task.id, { kind: "interrupted", sessionId, reason: sessionId ? "unknown-effect" : "disconnected" });
   }
   const stop = new AbortController();
+  const eventHistory = options.console ? new ConsoleHistory(join(dataDir, "console.sqlite")) : undefined;
   const app = new CCApplication({
-    dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run,
+    dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, eventHistory,
     resources: role => {
       const { indexPaths, ...sdk } = knowledge.session(role);
       return { sdk, indexes: indexPaths.map(path => "Use SDK Read when needed for this index: " + path) };
     }
   });
-  const web = options.console && await startConsole({ ...options.console, snapshot: () => app.snapshot() });
+  const web = options.console && eventHistory && await startConsole({
+    ...options.console, snapshot: () => app.snapshot(),
+    history: before => eventHistory.page(before)
+  });
   let active: Promise<void> | undefined;
   let nextPatrol = 0;
   let nextProbe = 0;
@@ -95,6 +100,7 @@ export async function startService(options: ServiceOptions) {
       await app.waitForWork();
       await app.close();
       await web?.close();
+      eventHistory?.close();
       inbox.close();
       ledger.close();
     }
