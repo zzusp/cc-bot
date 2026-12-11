@@ -34,13 +34,14 @@ export interface SessionOptions {
   input: string | AsyncIterable<SDKUserMessage>;
   model?: string;
   resume?: string;
+  sessionName?: string;
   env?: NodeJS.ProcessEnv;
   abortController?: AbortController;
   maxTurns?: number;
 }
 
 export function startSession({
-  role, workspace, dataDir, input, model, resume, env = process.env, abortController, maxTurns
+  role, workspace, dataDir, input, model, resume, sessionName, env = process.env, abortController, maxTurns
 }: SessionOptions): Query {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
@@ -52,12 +53,13 @@ export function startSession({
     settingSources: [],
     systemPrompt: { type: "preset", preset: "claude_code", append: profile.instructions },
     tools: [...profile.tools],
-    allowedTools: ["Read", "Glob", "Grep"],
+    allowedTools: ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel)],
     permissionMode: "default",
     permissionPrompts: "none",
     includePartialMessages: true,
     ...(model && { model }),
     ...(resume && { resume }),
+    ...(sessionName && { extraArgs: { name: sessionName } }),
     ...(abortController && { abortController }),
     ...(maxTurns !== undefined && { maxTurns })
   };

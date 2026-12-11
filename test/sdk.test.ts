@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startSession } from "../src/runtime.ts";
+import { openConversation } from "../src/conversation.ts";
 
 async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>) {
   const dataDir = await mkdtemp(join(tmpdir(), "cc-bot-sdk-"));
@@ -117,4 +118,87 @@ test("the review role does not offer shell or write tools to the model", { timeo
   const toolNames = f.requests[0].tools.map((x: { name: string }) => x.name);
   assert.ok(toolNames.includes("Read"));
   assert.equal(toolNames.some((name: string) => /^(Bash|Write|Edit|mcp__)/.test(name)), false);
+});
+
+test("native peer messaging connects two live SDK sessions in both directions", { timeout: 40000 }, async (t) => {
+  const routerName = "cc-router-" + process.pid;
+  const controlName = "cc-control-" + process.pid;
+  const ping = "peer-native-evidence-ping";
+  const pong = "peer-native-evidence-pong";
+  const f = await fixture(t, (request) => {
+    const system = JSON.stringify(request.system);
+    const history = JSON.stringify(request.messages);
+    if (system.includes("You are Control")) {
+      if (history.includes(ping) && !history.includes("toolu_peer_pong")) {
+        return { type: "tool_use", id: "toolu_peer_pong", name: "SendMessage",
+          input: { to: routerName, message: pong, summary: "Return confirmed cross session evidence" } };
+      }
+      return { type: "text", text: history.includes("toolu_peer_pong") ? "Control sent result" : "Control ready" };
+    }
+    if (history.includes(pong)) return { type: "text", text: "Router received result" };
+    if (history.includes("toolu_peer_ping")) return { type: "text", text: "Router sent request" };
+    return { type: "tool_use", id: "toolu_peer_ping", name: "SendMessage",
+      input: { to: controlName, message: ping, summary: "Request evidence from live Control" } };
+  });
+  const control = openConversation({ ...f, role: "control", sessionName: controlName });
+  const router = openConversation({ ...f, role: "router", sessionName: routerName });
+  t.after(() => { control.close(); router.close(); });
+  let bootstrap: () => void;
+  const controlReady = new Promise<void>((resolve) => { bootstrap = resolve; });
+  async function collect(handle: ReturnType<typeof openConversation>, done: string, ready?: () => void) {
+    for await (const event of handle.session) {
+      if (event.type !== "result") continue;
+      if (event.subtype !== "success" || event.is_error) throw Error(`Peer result failed: ${event.subtype}`);
+      if (event.result === "Control ready") ready?.();
+      if (event.result === done) return event.result;
+    }
+    throw Error("The SDK session ended before the peer exchange completed");
+  }
+  control.send("Prepare to receive the Router's native message.");
+  const c = collect(control, "Control sent result", () => bootstrap());
+  await Promise.race([controlReady, c]);
+  router.send("Use the native peer tool to request Control's evidence.");
+  const r = collect(router, "Router received result");
+  assert.deepEqual(await Promise.all([c, r]), ["Control sent result", "Router received result"]);
+  assert.ok(f.requests.some(request => JSON.stringify(request.system).includes("You are Control")
+    && JSON.stringify(request.messages).includes(ping)));
+  assert.ok(f.requests.some(request => JSON.stringify(request.system).includes("You are Router")
+    && JSON.stringify(request.messages).includes(pong)));
+});
+
+test("the native Workflow runs two independent branches and reports completion", { timeout: 45000 }, async (t) => {
+  const script = `export const meta = { name: "fixture-fan-out", description: "Independent fixture checks" };
+return await pipeline(["cc-workflow-leaf-a", "cc-workflow-leaf-b"], id => agent(id, {label: id}));`;
+  const leaves = new Set<string>();
+  const f = await fixture(t, (request) => {
+    const input = request.messages.filter((m: { role: string }) => m.role === "user");
+    const submitted = input.flatMap((message: { content: string | { type: string; text?: string }[] }) =>
+      typeof message.content === "string" ? [message.content] : message.content.filter(block => block.type === "text").map(block => block.text ?? ""));
+    const leaf = submitted.flatMap((text: string) => text.split("\n")).map((line: string) => line.trim())
+      .find((line: string) => /^cc-workflow-leaf-[ab]$/.test(line));
+    if (leaf && !JSON.stringify(input).includes("Start a short native workflow")) {
+      leaves.add(leaf);
+      return { type: "text", text: `Verified ${leaf}` };
+    }
+    if (JSON.stringify(request.messages).includes("toolu_fixture_workflow"))
+      return { type: "text", text: "Workflow accepted" };
+    return { type: "tool_use", name: "Workflow", id: "toolu_fixture_workflow", input: { script } };
+  });
+  const work = openConversation({ ...f, role: "work" });
+  t.after(() => work.close());
+  work.send("Start a short native workflow.");
+  let launched = false;
+  for await (const event of work.session) {
+    if (event.type === "system" && event.subtype === "task_started" && event.tool_use_id === "toolu_fixture_workflow") {
+      launched = true;
+    }
+    if (event.type === "system" && event.subtype === "task_notification" && event.tool_use_id === "toolu_fixture_workflow") {
+      assert.equal(event.status, "completed");
+      assert.ok(launched);
+      assert.deepEqual([...leaves].sort(), ["cc-workflow-leaf-a", "cc-workflow-leaf-b"]);
+      return;
+    }
+    assert.ok(event.type !== "result" || event.subtype === "success", "the SDK workflow failed");
+  }
+  assert.fail("No native workflow completion notification");
 });
