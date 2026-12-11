@@ -47,6 +47,11 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
         ["message_stop", {}]
       ];
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      if (content.hold) {
+        const [type, event] = events[0];
+        res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event as object }) + "\n\n");
+        return;
+      }
       for (const [type, event] of events) {
         res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event as object }) + "\n\n");
       }
@@ -106,6 +111,49 @@ test("official SDK streams a native Read result and keeps the SDK session ID on 
   }
   assert.equal(resumed, "Resumed");
   assert.match(JSON.stringify(f.requests[2].messages), /Read finished/);
+});
+
+test("a cancelled native Work process resumes its existing session and committed context", { timeout: 60000 }, async (t) => {
+  const fact = "committed-work-result-6v3";
+  const f = await fixture(t, (_, n) => ({ type: "text", text: n === 1 ? fact : "Recovered", hold: n === 2 }));
+  const first = openConversation({ ...f, role: "work" });
+  first.send("Record the completed step");
+  let id: string | undefined;
+  for await (const e of first.session) {
+    if (e.type !== "result" || e.subtype !== "success") continue;
+    id = e.session_id;
+    assert.equal(e.result, fact);
+    break;
+  }
+  first.close();
+  assert.ok(id);
+
+  const abortController = new AbortController();
+  const interrupted = openConversation({ ...f, role: "work", resume: id, abortController });
+  interrupted.send("Start the second step");
+  let running = false;
+  try {
+    for await (const e of interrupted.session) {
+      if (e.type !== "stream_event" || e.event.type !== "message_start") continue;
+      assert.equal(e.session_id, id);
+      running = true;
+      abortController.abort();
+    }
+  } catch (error) {
+    if (!running || !abortController.signal.aborted) throw error;
+  } finally {
+    interrupted.close();
+  }
+  assert.ok(running);
+
+  let resumed: string | undefined;
+  for await (const e of startSession({ ...f, role: "work", resume: id, input: "Resume from the last committed step" })) {
+    if (e.type !== "result" || e.subtype !== "success") continue;
+    assert.equal(e.session_id, id);
+    resumed = e.result;
+  }
+  assert.equal(resumed, "Recovered");
+  assert.match(JSON.stringify(f.requests.at(-1)?.messages), /committed-work-result-6v3/);
 });
 
 test("the review role does not offer shell or write tools to the model", { timeout: 60000 }, async (t) => {
