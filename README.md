@@ -31,6 +31,8 @@ npm run probe -- "Reply with CC Bot ready."
 
 The Dockerfile packages the runtime and console. Supply secrets at runtime and mount a fresh data directory writable by the container's `node` user. If using DingTalk, supply the official DWS executable separately. No other Bot's databases, credentials or logs are needed for a fresh install.
 
+Use the [independent UAT runbook](docs/independent-uat.md) for setup, acceptance, and rollback.
+
 ## What is checked
 
 The tests use local fixtures for channel transports and model responses. They exercise the real SDK process, native peer messages, Workflow completion, ordered ingress, review and rework, and delivery receipt handling. They do not claim acceptance by a live DingTalk or Feishu tenant.
