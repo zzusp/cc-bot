@@ -28,7 +28,8 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
         return;
       }
       const n = requests.push(body);
-      const { inputTokens, hold, ...content } = response(body, n);
+      const { inputTokens, hold, wait, ...content } = response(body, n);
+      if (wait) await wait;
       const textBlock = content.type === "text";
       const block = textBlock ? { type: "text", text: "" } : { ...content, input: {} };
       const delta = textBlock
@@ -268,15 +269,26 @@ test("SDK structured output returns the role decision to the Host", { timeout: 4
 test("actual SDK roles and durable ledger deliver a channel work result end to end", { timeout: 60000 }, async t => {
   const progressQuestion = "What is the latest verified fixture progress?";
   const controlAnswer = "Control found the confirmed channel result.";
+  const otherQuestion = "Check the unrelated current question B.";
+  const otherAnswer = "Control returned B.";
+  const slow = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), fastSent = Promise.withResolvers<void>();
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
+    const current = JSON.stringify(request.messages.at(-1));
     if (system.includes("You are Work")) return { type: "text", text: "The requested fixture was verified." };
-    if (system.includes("You are Control")) return { type: "text", text: controlAnswer };
+    if (system.includes("You are Control")) {
+      if (current.includes(otherQuestion)) return { type: "text", text: otherAnswer };
+      slow.resolve();
+      return { type: "text", text: controlAnswer, wait: release.promise };
+    }
     if (system.includes("You are a temporary reviewer")) return {
       type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
       input: { accepted: true, reason: "The original fixture is verified." }
     };
-    const current = JSON.stringify(request.messages.at(-1));
+    if (current.includes(otherQuestion)) return {
+      type: "tool_use", id: "toolu_b_" + Number(current.includes(otherAnswer)), name: "StructuredOutput",
+      input: current.includes(otherAnswer) ? { action: "reply", text: "B verified first." } : { action: "control" }
+    };
     const afterReview = current.includes("passed temporary review");
     const progress = current.includes(progressQuestion);
     return {
@@ -303,7 +315,8 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     async send(intent) {
       delivered.push(intent.text);
       replyTargets.push(intent.replyTo);
-      return { id: intent.id, state: "sent", messageId: delivered.length === 1 ? "native-result" : "native-progress-reply",
+      if (intent.text === "B verified first.") fastSent.resolve();
+      return { id: intent.id, state: "sent", messageId: delivered.length === 1 ? "native-result" : "native-reply-" + delivered.length,
         channel: intent.channel, conversationId: intent.conversationId };
     }
   }] });
@@ -355,8 +368,20 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: progressQuestion
   });
   assert.equal(await app.poll(), 1);
-  assert.deepEqual(delivered, ["Verified fixture", "The fixture was verified and delivered."]);
-  assert.deepEqual(replyTargets, ["fixture-original", "fixture-progress"]);
+  try {
+    await slow.promise;
+    channels.receive({
+      channel: "fixture", conversationId: "other-room", messageId: "fixture-b",
+      senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: otherQuestion
+    });
+    assert.equal(await app.poll(), 1);
+    await fastSent.promise;
+    assert.deepEqual(delivered, ["Verified fixture", "B verified first."]);
+    assert.equal(store.pendingControl(2, [])[0]?.entry.message.messageId, "fixture-progress");
+  } finally { release.resolve(); }
+  await app.waitForControl();
+  assert.deepEqual(delivered, ["Verified fixture", "B verified first.", "The fixture was verified and delivered."]);
+  assert.deepEqual(replyTargets, ["fixture-original", "fixture-b", "fixture-progress"]);
   const control = f.requests.find(request => JSON.stringify(request.system).includes("You are Control"));
   assert.ok(control);
   const facts = JSON.stringify(control.messages);
@@ -430,16 +455,17 @@ test("Router continues an open task through native foreground compaction and ser
     }
   };
   const start = () => startService({ ...f, adapters: [adapter], console: { port: 0 } });
+  const { openKnowledge } = await import("../src/knowledge/index.ts");
+  const knowledge = await openKnowledge(f.dataDir);
+  contactIndex = knowledge.contactsIndexPath;
+  memoryIndex = knowledge.memoryIndexPath;
+  contactFile = join(knowledge.contactsEntriesDir, "casey-fixture.md");
+  const profile = "# Casey Fixture\n\n> Coordinates test reviews.\n\n";
+  await writeFile(contactFile, profile + "fixture-old-contact\n");
+  await writeFile(join(knowledge.memoryEntriesDir, "smoke.md"),
+    "# Smoke check\n\n> Verify the smoke run before publishing.\n");
   let service = await start();
   try {
-    contactIndex = service.knowledge.contactsIndexPath;
-    memoryIndex = service.knowledge.memoryIndexPath;
-    contactFile = join(service.knowledge.contactsEntriesDir, "casey-fixture.md");
-    const profile = "# Casey Fixture\n\n> Coordinates test reviews.\n\n";
-    await writeFile(contactFile, profile + "fixture-old-contact\n");
-    await writeFile(join(service.knowledge.memoryEntriesDir, "smoke.md"),
-      "# Smoke check\n\n> Verify the smoke run before publishing.\n");
-    await service.knowledge.refreshIndexes();
     service.ledger.createTask({ id: task, title: "Fixture release", source: {
       channel: "fixture", conversationId: "compact-room", messageId: "original-work"
     } });

@@ -93,6 +93,7 @@ test("channel → Router → Work → review → original Work → confirmed del
   assert.equal(f.ledger.task(task!.id)?.phase, "delivered");
   f.channels.receive(message("progress", "How is it going?", "confirmed-final"));
   assert.equal(await f.app.poll(), 1);
+  await f.app.waitForControl();
   assert.equal(f.ledger.tasks().length, 1);
   assert.equal(f.sent.at(-1)?.text, "The fixture was verified.");
   assert.equal(f.sent.at(-1)?.replyTo, "progress");
@@ -151,6 +152,7 @@ test("Control sees a bounded current Work observation, not a completion or a chi
     await started.promise;
     f.channels.receive(message("ask-current", "What is the latest progress?", "start-current"));
     assert.equal(await f.app.poll(), 1);
+    await f.app.waitForControl();
     assert.equal(f.sent.at(-1)?.replyTo, "ask-current");
     assert.equal(controlFacts.status, "running");
     assert.equal(controlFacts.recordedWork, undefined);
