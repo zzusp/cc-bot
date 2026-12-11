@@ -1,0 +1,89 @@
+export type SessionRole = "router" | "control" | "work" | "review";
+export type TaskPhase = "queued" | "running" | "completed" | "delivered" | "closed";
+export type ModelAvailability = "available" | "unavailable" | "quota";
+
+export interface SourceRef {
+  channel: string;
+  conversationId: string;
+  messageId: string;
+}
+
+type FollowUpDetails = { nextStep: string; assignee: string; checkAt: string };
+export type FollowUp = FollowUpDetails & (
+  | { kind: "time" }
+  | { kind: "person"; receiptId: string }
+  | { kind: "prerequisite"; taskId: string }
+);
+export type InterruptionReason = "disconnected" | "refused" | "unknown-effect";
+
+export interface Task {
+  id: string;
+  title: string;
+  phase: TaskPhase;
+  source?: SourceRef;
+  sources: SourceRef[];
+  sessions: Partial<Record<SessionRole, string>>;
+  createdAt: string;
+  updatedAt: string;
+  work?: { eventId: string; sessionId: string; result: string; at: string };
+  review?: { sessionId: string; accepted: boolean; reason?: string; at: string };
+  delivery?: { eventId: string; receiptId: string; at: string };
+  closure?: { eventId: string; reason: string; cancelled: boolean; at: string };
+  followUp?: { eventId: string; plan: FollowUp };
+  interruption?: {
+    eventId: string;
+    sessionId: string;
+    reason: InterruptionReason;
+    detail?: string;
+    at: string;
+  };
+}
+
+export type TaskEvent = (
+  | { kind: "add-source"; source: SourceRef }
+  | { kind: "link-session"; role: SessionRole; sessionId: string }
+  | { kind: "start" }
+  | { kind: "work-complete"; sessionId: string; result: string }
+  | { kind: "review"; sessionId: string; accepted: boolean; reason?: string; workEventId?: string }
+  | { kind: "interrupted"; sessionId: string; reason: InterruptionReason; detail?: string }
+  | { kind: "resume" }
+  | { kind: "delivered"; receiptId: string }
+  | { kind: "close"; reason: string }
+  | { kind: "cancel"; reason: string }
+  | { kind: "follow-up"; plan: FollowUp | null }
+) & { id?: string; at?: string };
+
+export type LedgerEvent = (TaskEvent | { kind: "created"; title: string; source?: SourceRef })
+  & { id: string; taskId: string; at: string };
+
+export interface Receipt {
+  id: string;
+  taskId: string;
+  source: SourceRef;
+  outcome: "sent" | "failed" | "unknown";
+  purpose?: "reply" | "assistance";
+  recipientId?: string;
+  workEventId?: string;
+  messageId?: string;
+  at?: string;
+}
+
+export type RecordedReceipt = Omit<Receipt, "purpose" | "at">
+  & { purpose: "reply" | "assistance"; at: string };
+
+export interface ScheduleSpec {
+  id: string;
+  instruction: string;
+  checkAt: string;
+  taskId?: string | null;
+  enabled?: boolean;
+}
+
+export type Schedule = Omit<ScheduleSpec, "enabled" | "taskId">
+  & { taskId?: string; enabled: boolean; revision: string; updatedAt: string; acknowledgedAt?: string };
+
+export type DueNotice = { id: string; dueAt: string } & (
+  | { kind: "follow-up"; taskId: string; plan: FollowUp; trigger: "time" | "prerequisite" }
+  | { kind: "interruption"; taskId: string; reason: InterruptionReason }
+  | { kind: "schedule"; scheduleId: string; taskId?: string; instruction: string }
+);
