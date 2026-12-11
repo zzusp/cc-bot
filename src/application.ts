@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, lstat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
@@ -7,6 +7,7 @@ import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "
 import { RoleRunError, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
+import type { ConsoleHistory } from "./console/history.ts";
 import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
 import type { Turn } from "./turn.ts";
@@ -16,6 +17,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
   ledger: TaskLedger;
   resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[] };
   run?: typeof runRole;
+  eventHistory?: ConsoleHistory;
 }
 
 type Assistance = {
@@ -205,7 +207,7 @@ export class CCApplication {
       inbox: { queued: this.channels.store.pendingCount(), processing: Number(this.#busy) },
       tasks: this.ledger.tasks().map(task => ({ id: task.id, title: task.title, status: task.phase, updatedAt: task.updatedAt })),
       receipts: this.#receipts.slice().reverse(),
-      events: this.#lastEvents.slice().reverse()
+      events: this.#options.eventHistory?.page().events ?? this.#lastEvents.slice().reverse()
     };
   }
 
@@ -456,8 +458,7 @@ export class CCApplication {
       };
       const project = observeSdkEvents({ role, taskId: input.taskId });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
-        this.#lastEvents.push(...project(event));
-        if (this.#lastEvents.length > 100) this.#lastEvents.splice(0, this.#lastEvents.length - 100);
+        this.#recordEvents(project(event));
         if (input.taskId && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
         }
@@ -481,7 +482,12 @@ export class CCApplication {
 
   #event(kind: string, label: string, role?: Role, taskId?: string, timingMs?: number) {
     const at = new Date().toISOString();
-    this.#lastEvents.push({ id: id([kind, at, this.#lastEvents.length]), kind, label, at, role, taskId, timingMs, timingSource: timingMs === undefined ? undefined : "host" });
-    if (this.#lastEvents.length > 100) this.#lastEvents.shift();
+    this.#recordEvents([{ id: randomUUID(), kind, label, at, role, taskId, timingMs, timingSource: timingMs === undefined ? undefined : "host" }]);
+  }
+
+  #recordEvents(events: readonly ConsoleEvent[]) {
+    if (this.#options.eventHistory) return this.#options.eventHistory.append(events);
+    this.#lastEvents.push(...events);
+    if (this.#lastEvents.length > 100) this.#lastEvents.splice(0, this.#lastEvents.length - 100);
   }
 }
