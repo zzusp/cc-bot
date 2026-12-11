@@ -11,13 +11,16 @@ import { TaskLedger } from "../src/ledger/index.ts";
 
 const date = (minute: number) => new Date(Date.UTC(2027, 0, 3, 10, minute)).toISOString();
 const source = { channel: "fixture", conversationId: "original-room", messageId: "original" };
-const recipient = { channel: "fixture", conversationId: "helper-room", recipientId: "helper" };
-const assistance = { ...recipient, text: "Verify the release", replyTo: "not-in-this-room",
+const recipientRef = { ...source, messageId: "known-helper" };
+const crossRef = { ...recipientRef, conversationId: "helper-room", messageId: "helper-in-linked-room" };
+const unrelatedRef = { ...recipientRef, conversationId: "unrelated-room", messageId: "unrelated-person" };
+const ownRef = { ...recipientRef, messageId: "bot-echo" };
+const assistance = { recipientRef, text: "Verify the release", replyTo: "not-in-this-room",
   nextStep: "Use the reply to verify the release", checkAt: date(30) };
 
 function incoming(messageId: string, text: string, conversationId = source.conversationId, replyTo?: string): InboundMessage {
-  return { channel: source.channel, messageId, conversationId, senderId: conversationId === recipient.conversationId
-    ? recipient.recipientId : "requester", occurredAt: Date.now(), kind: "message", revision: "1", text, replyTo };
+  return { channel: source.channel, messageId, conversationId, senderId: "requester",
+    occurredAt: Date.now(), kind: "message", revision: "1", text, replyTo };
 }
 
 const decision = (output: unknown) => ({ sessionId: "test-router", text: "", output, durationMs: 1 });
@@ -41,9 +44,21 @@ test("Router asks before Work, records only confirmed assistance and associates 
   };
   const run: ApplicationOptions["run"] = async ({ role }, turn) => {
     assert.equal(role, "router");
-    if (turn.message === "Ask the person") return decision({ action: "assist", title: "Original release", assistance });
-    if (turn.message === "Ask on the failed task") return decision({ action: "assist", taskId: "failed-task",
-      assistance: { ...assistance, text: "Known failure" } });
+    if (turn.message === "Ask the person") {
+      assert.ok(turn.evidence?.some(line => line === "Observed channel person: " + JSON.stringify({ senderId: "helper", recipientRef })));
+      return decision({ action: "assist", title: "Original release", assistance });
+    }
+    if (turn.message === "Ask on the failed task") {
+      assert.ok(turn.evidence?.some(line => line.includes(crossRef.messageId)));
+      return decision({ action: "assist", taskId: "failed-task",
+        assistance: { ...assistance, recipientRef: crossRef, text: "Known failure" } });
+    }
+    if (turn.message === "Try an invented reference") return decision({ action: "assist", title: "Invented recipient",
+      assistance: { ...assistance, recipientRef: { ...recipientRef, messageId: "does-not-exist" } } });
+    if (turn.message === "Try an unrelated person") return decision({ action: "assist", title: "Unrelated recipient",
+      assistance: { ...assistance, recipientRef: unrelatedRef } });
+    if (turn.message === "Try a bot echo") return decision({ action: "assist", title: "Bot echo recipient",
+      assistance: { ...assistance, recipientRef: ownRef } });
     if (turn.message === "Helper answer") assistanceReplyEvidence = turn.evidence ?? [];
     return decision({ action: "ignore" });
   };
@@ -56,16 +71,32 @@ test("Router asks before Work, records only confirmed assistance and associates 
   }
   let service = open();
   t.after(async () => { service.close(); await rm(dir, { recursive: true, force: true }); });
+  for (const ref of [recipientRef, crossRef, unrelatedRef]) {
+    service.channels.receive({ ...incoming(ref.messageId, "Earlier human message", ref.conversationId), senderId: "helper" });
+    await service.app.poll();
+  }
+  service.channels.receive({ ...incoming(ownRef.messageId, "Bot message"), senderId: "bot", own: true });
   service.ledger.createTask({ id: "failed-task", title: "Another task", source });
-  service.channels.receive(incoming("known-quote", "Ask the person"));
+  service.ledger.record("failed-task", { kind: "add-source", source: crossRef });
+  service.channels.receive(incoming("known-quote", "Ask the person", source.conversationId, recipientRef.messageId));
   service.channels.receive(incoming("failure-quote", "Ask on the failed task"));
+  service.channels.receive(incoming("invented-quote", "Try an invented reference"));
+  service.channels.receive(incoming("unrelated-quote", "Try an unrelated person"));
+  service.channels.receive(incoming("echo-quote", "Try a bot echo"));
   await service.app.poll();
   const task = service.ledger.tasks().find(task => task.title === "Original release")!;
   assert.equal(task.source?.messageId, "known-quote");
   assert.equal(sends.length, 2);
-  assert.equal(sends[0].conversationId, "helper-room");
+  assert.equal(sends[0].conversationId, source.conversationId);
   assert.deepEqual(sends[0].mentions, ["helper"]);
   assert.equal(sends[0].replyTo, undefined);
+  assert.equal(sends[1].conversationId, crossRef.conversationId);
+  assert.deepEqual(sends[1].mentions, ["helper"]);
+  for (const title of ["Invented recipient", "Unrelated recipient", "Bot echo recipient"]) {
+    const rejected = service.ledger.tasks().find(task => task.title === title)!;
+    assert.equal(rejected.followUp, undefined);
+    assert.equal(rejected.interruption?.reason, "assistance-failed");
+  }
   assert.equal(task.work, undefined);
   assert.equal(task.followUp, undefined);
   assert.equal(service.ledger.receipt(sends[1].id)?.outcome, "failed");
@@ -83,11 +114,11 @@ test("Router asks before Work, records only confirmed assistance and associates 
     assignee: "helper", nextStep: assistance.nextStep, checkAt: assistance.checkAt });
   assert.equal(service.ledger.task(task.id)?.phase, "queued");
   assert.equal(service.ledger.task("failed-task")?.followUp, undefined);
-  assert.deepEqual(service.ledger.tasksForMessage({ ...source, messageId: "confirmed-request" }), []);
-  service.channels.receive(incoming("answer", "Helper answer", "helper-room", "confirmed-request"));
+  assert.deepEqual(service.ledger.tasksForMessage({ ...crossRef, messageId: "confirmed-request" }), []);
+  assert.deepEqual(service.ledger.tasksForMessage({ ...recipientRef, messageId: "confirmed-request" }).map(task => task.id), [task.id]);
+  service.channels.receive({ ...incoming("answer", "Helper answer", source.conversationId, "confirmed-request"), senderId: "helper" });
   await service.app.poll();
-  assert.ok(assistanceReplyEvidence.some(line => line.includes(`"id":"${task.id}"`)));
-  assert.ok(assistanceReplyEvidence.every(line => !line.includes('"id":"failed-task"')));
+  assert.equal(JSON.parse(assistanceReplyEvidence[0]).id, task.id);
   await service.app.reconcileAssistance();
   assert.equal(service.ledger.events(task.id).filter(event => event.kind === "follow-up").length, 1);
 });

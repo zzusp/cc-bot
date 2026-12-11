@@ -19,9 +19,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
 }
 
 type Assistance = {
-  channel: string;
-  conversationId: string;
-  recipientId: string;
+  recipientRef: SourceRef;
   text: string;
   replyTo?: string;
   nextStep: string;
@@ -56,9 +54,13 @@ const decisionSchema = {
       }, additionalProperties: false
     },
     assistance: {
-      type: "object", required: ["channel", "conversationId", "recipientId", "text", "nextStep", "checkAt"],
+      type: "object", required: ["recipientRef", "text", "nextStep", "checkAt"],
       properties: {
-        channel: { type: "string" }, conversationId: { type: "string" }, recipientId: { type: "string" },
+        recipientRef: {
+          type: "object", required: ["channel", "conversationId", "messageId"],
+          properties: { channel: { type: "string" }, conversationId: { type: "string" }, messageId: { type: "string" } },
+          additionalProperties: false
+        },
         text: { type: "string" }, replyTo: { type: "string" },
         nextStep: { type: "string" }, checkAt: { type: "string" }
       }, additionalProperties: false
@@ -72,7 +74,7 @@ const reviewSchema = {
   additionalProperties: false
 };
 
-const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Reply to the source that asked. Use assist to request help for a task from an authorized, verified recipient in their verified conversation, even before Work returns. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or an already-confirmed assistance receipt, with the actual next step, assignee, and check time. If a timed check finds a dependency is unchanged, keep the dependency and set the next check time.";
+const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Reply to the source that asked. Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time.";
 const reviewGuide = "Compare the Work report to the original request and required evidence. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -134,7 +136,7 @@ export class CCApplication {
     const turn: Turn = {
       objective: "Consider this due item. Decide which work remains or keep the existing plan if facts have not changed.",
       message: JSON.stringify(notice),
-      evidence: [...(task ? [describe(task)] : []),
+      evidence: [...(task ? [describe(task), ...this.#recipientEvidence(task.sources)] : []),
         ...(prerequisite ? ["Prerequisite: " + describe(prerequisite)] : [])]
     };
     let decision = await this.#askRouter(turn);
@@ -211,8 +213,8 @@ export class CCApplication {
     const source = sourceOf(entry);
     const text = entry.message.text;
     const exact = this.ledger.tasksForMessage(source);
-    const quote = entry.message.replyTo
-      ? this.ledger.tasksForMessage({ ...source, messageId: entry.message.replyTo }) : [];
+    const quoteSource = entry.message.replyTo ? { ...source, messageId: entry.message.replyTo } : undefined;
+    const quote = quoteSource ? this.ledger.tasksForMessage(quoteSource) : [];
     const terms = text.normalize("NFKC").toLowerCase().match(/[a-z0-9_-]{2,}|[\p{Script=Han}]{2}/gu) ?? [];
     const candidatesByTitle = this.ledger.tasksInScope(source).sort((a, b) => {
       const score = (task: Task) => terms.reduce((n, term) => n + Number(task.title.toLowerCase().includes(term)), 0);
@@ -220,7 +222,8 @@ export class CCApplication {
     }).slice(0, 8);
     const candidates = [...new Map([...exact, ...quote, ...candidatesByTitle].map(task => [task.id, task])).values()];
     const turn: Turn = { objective: "Understand and process this channel message.", message: text,
-      evidence: ["Channel source: " + JSON.stringify({ ...source, senderId: entry.message.senderId }), ...candidates.map(describe)] };
+      evidence: [...candidates.map(describe),
+        ...this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []), ...candidates.flatMap(task => task.sources)])] };
     let decision = await this.#askRouter(turn);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
@@ -260,8 +263,32 @@ export class CCApplication {
     }
   }
 
+  #observedRecipient({ channel, conversationId, messageId }: SourceRef) {
+    const message = this.channels.store.message(channel, conversationId, messageId)?.message;
+    return message && !message.own && message.senderId ? message.senderId : undefined;
+  }
+
+  #recipientEvidence(sources: readonly SourceRef[]) {
+    const people = new Set<string>();
+    for (const recipientRef of sources) {
+      const senderId = this.#observedRecipient(recipientRef);
+      if (senderId) people.add("Observed channel person: " + JSON.stringify({ senderId, recipientRef }));
+    }
+    return [...people];
+  }
+
   async #assist(task: Task, source: SourceRef, request: Assistance, operation: string) {
-    const { channel, conversationId, recipientId, text, replyTo, nextStep, checkAt } = request;
+    const { recipientRef, text, replyTo, nextStep, checkAt } = request;
+    const { channel, conversationId } = recipientRef;
+    const recipientId = task.sources.some(scope => scope.channel === channel && scope.conversationId === conversationId)
+      ? this.#observedRecipient(recipientRef) : undefined;
+    if (!recipientId) {
+      if (task.phase !== "closed" && task.phase !== "delivered") {
+        this.ledger.record(task.id, { id: operation + ":recipient", kind: "interrupted", reason: "assistance-failed",
+          detail: "The recipient has no observed human message in a conversation linked to this task." });
+      }
+      return;
+    }
     const pending = this.ledger.recordReceipt({
       id: operation, taskId: task.id, source, outcome: "unknown", purpose: "assistance", recipientId,
       assistance: { channel, conversationId, nextStep: nextStep.trim(), checkAt: new Date(checkAt).toISOString() }
@@ -351,7 +378,7 @@ export class CCApplication {
       const judged = this.ledger.task(task.id)!;
       const delivery = await this.#askRouter({
         objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task.",
-        message: task.title, evidence: [describe(judged)]
+        message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
       });
       if (delivery.action === "reply" && task.source && delivery.text) {
         const file = delivery.artifact ? await this.#artifact(task.id, delivery.artifact) : undefined;
