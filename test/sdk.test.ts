@@ -202,3 +202,64 @@ return await pipeline(["cc-workflow-leaf-a", "cc-workflow-leaf-b"], id => agent(
   }
   assert.fail("No native workflow completion notification");
 });
+
+test("SDK structured output returns the role decision to the Host", { timeout: 40000 }, async t => {
+  const f = await fixture(t, () => ({ type: "tool_use", id: "toolu_structured_decision",
+    name: "StructuredOutput", input: { action: "reply", text: "Verified answer" }}));
+  const { runRole } = await import("../src/role-runner.ts");
+  const result = await runRole({
+    ...f, role: "router", outputFormat: {
+      type: "json_schema",
+      schema: { type: "object", required: ["action", "text"],
+        properties: { action: { enum: ["reply"] }, text: { type: "string" } }, additionalProperties: false }
+    }
+  }, { objective: "Reply to the question", message: "Can you confirm this?" });
+  assert.deepEqual(result.output, { action: "reply", text: "Verified answer" });
+});
+
+test("actual SDK roles and durable ledger deliver a channel work result end to end", { timeout: 60000 }, async t => {
+  const f = await fixture(t, request => {
+    const system = JSON.stringify(request.system);
+    if (system.includes("You are Work")) return { type: "text", text: "The requested fixture was verified." };
+    if (system.includes("You are a temporary reviewer")) return {
+      type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
+      input: { accepted: true, reason: "The original fixture is verified." }
+    };
+    const afterReview = JSON.stringify(request.messages).includes("passed temporary review");
+    return {
+      type: "tool_use",
+      id: afterReview ? "toolu_deliver_001" : "toolu_route_001",
+      name: "StructuredOutput",
+      input: afterReview ? { action: "reply", text: "Verified fixture" } :
+        { action: "work", title: "Fixture", instruction: "Verify the fixture" }
+    };
+  });
+  const { CCApplication } = await import("../src/application.ts");
+  const { ChannelGateway, ChannelStore } = await import("../src/channels/index.ts");
+  const { TaskLedger } = await import("../src/ledger/index.ts");
+  const ledgerDir = await mkdtemp(join(tmpdir(), "cc-app-ledger-"));
+  const store = new ChannelStore(join(ledgerDir, "channels.sqlite"));
+  const ledger = new TaskLedger(join(ledgerDir, "tasks.sqlite"));
+  t.after(async () => { store.close(); ledger.close(); await rm(ledgerDir, { recursive: true, force: true }); });
+  const delivered: string[] = [];
+  const channels = new ChannelGateway({ store, adapters: [{
+    id: "fixture",
+    async send(intent) {
+      delivered.push(intent.text);
+      return { id: intent.id, state: "sent", messageId: "native-result", channel: intent.channel, conversationId: intent.conversationId };
+    }
+  }] });
+  const app = new CCApplication({ ...f, channels, ledger });
+  channels.receive({
+    channel: "fixture", conversationId: "fixture-room", messageId: "fixture-original",
+    senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message",
+    text: "Please verify the fixture."
+  });
+  assert.equal(await app.poll(), 1);
+  await app.waitForWork();
+  assert.deepEqual(delivered, ["Verified fixture"]);
+  const [task] = ledger.tasks();
+  assert.equal(task!.phase, "delivered");
+  assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
+  assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
+});

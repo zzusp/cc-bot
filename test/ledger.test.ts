@@ -37,8 +37,8 @@ test("work, review and real delivery are separate durable facts", async t => {
   db.record("t", { kind: "review", sessionId: "review2", workEventId: "attempt2", accepted: true, at: at(6) });
   assert.equal(db.task("t")?.phase, "completed");
 
-  db.recordReceipt({ id: "send", taskId: "t", source, outcome: "unknown", at: at(7) });
-  db.recordReceipt({ id: "late", taskId: "t", source, outcome: "unknown", at: at(7) });
+  db.recordReceipt({ id: "send", taskId: "t", source, outcome: "unknown", final: true, workEventId: "attempt2", at: at(7) });
+  db.recordReceipt({ id: "late", taskId: "t", source, outcome: "unknown", final: true, workEventId: "attempt2", at: at(7) });
   assert.throws(() => db.record("t", { kind: "delivered", receiptId: "send" }), /No confirmed/);
   assert.throws(() => db.recordReceipt({ id: "send", taskId: "t", source, outcome: "sent" }), /message ID/);
   db.recordReceipt({ id: "wrong-room", taskId: "t", source: { ...source, conversationId: "another" },
@@ -66,6 +66,15 @@ test("work, review and real delivery are separate durable facts", async t => {
   assert.throws(() => db.record("t", { kind: "delivered", receiptId: "send" }), /earlier work result/);
   db.recordReceipt({ id: "late", taskId: "t", source, outcome: "sent", messageId: "late-reply", at: at(11) });
   assert.throws(() => db.record("t", { kind: "delivered", receiptId: "late" }), /earlier work result/);
+  const firstSeenLate = db.recordReceipt({ id: "returned-only-after-new-work", taskId: "t",
+    source, outcome: "sent", final: true, workEventId: "attempt2", messageId: "older-send", at: at(12) });
+  assert.equal(firstSeenLate.workEventId, "attempt2");
+  assert.throws(() => db.record("t", { kind: "delivered", receiptId: firstSeenLate.id }), /earlier work result/);
+  const progress = db.recordReceipt({ id: "progress-reply", taskId: "t", source, outcome: "sent",
+    messageId: "progress-message", at: at(12) });
+  assert.equal(progress.workEventId, undefined);
+  assert.throws(() => db.record("t", { kind: "delivered", receiptId: progress.id }), /No confirmed delivery/);
+  assert.equal(db.task("t")?.phase, "completed");
   db.record("t", { kind: "cancel", reason: "request withdrawn", at: at(12) });
   assert.equal(db.task("t")?.closure?.cancelled, true);
 });

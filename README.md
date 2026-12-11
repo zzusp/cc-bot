@@ -1,17 +1,36 @@
 # CC Bot
 
-CC Bot uses the official Claude Agent SDK for its conversation and tool runtime. Router decides, Control gathers facts and applies task operations, Work executes, and temporary Review verifies results.
+CC Bot is a new application that uses the official Claude Agent SDK as its only agent runtime. Router decides what to do. Control gathers facts for it. Work carries out the assignment. Temporary Review can return a result to the same Work session or pass it back to Router. The channel adapters deliver messages and the ledger records what actually happened.
 
-## Development
+## Run locally
 
-Use Node.js 24. Install with `npm ci`, then run `npm run check`, `npm test`, and `npm run build`.
+Use Node.js 24.
 
-To probe an authorized Claude connection, set the official SDK provider environment (for example, `ANTHROPIC_API_KEY`) outside the checkout and run:
+```sh
+npm ci
+npm run check
+npm test
+npm start
+```
+
+The default console listens at `http://127.0.0.1:8040`. It's read-only. For remote access, set `CC_BOT_CONSOLE_HOST` and `CC_BOT_CONSOLE_TOKEN`, and put it behind HTTPS.
+
+Set provider credentials using the official SDK environment for your provider, outside the checkout. `CC_BOT_MODEL` selects the model. To test a connection without starting the service, use:
 
 ```sh
 npm run probe -- "Reply with CC Bot ready."
 ```
 
-Set `CC_BOT_MODEL` to select a model and `CC_BOT_DATA_DIR` to locate the instance's SDK state. The default data directory is `data/`; it is ignored by Git. The runtime does not load personal or project settings by default, add MCP tools, or auto-approve shell and write tools. Run it under an appropriate OS account; a working directory alone is not a security sandbox.
+`CC_BOT_DATA_DIR` defaults to `data/`. Use a separate directory per instance. `CC_BOT_WORKSPACE` defaults to that directory's `workspace/`. A working directory is not a security sandbox; run under the intended user or container. CC Bot does not load personal Claude settings by default.
 
-This initial milestone exposes the SDK session API and a developer probe. Channel delivery, role handoff, and the task ledger are not yet connected.
+## Optional channels
+
+- **DingTalk:** install the official DWS CLI and configure its account outside CC Bot. Set `CC_DINGTALK_SELF_ID`, optionally `CC_DINGTALK_BINARY` and `CC_DINGTALK_PROFILE`, and set `CC_DINGTALK_SUBSCRIPTIONS` to a JSON array. The supported shapes are shown in [Channel adapters](docs/channels.md).
+- **Feishu:** set `CC_FEISHU_APP_ID`, `CC_FEISHU_APP_SECRET`, `CC_FEISHU_VERIFICATION_TOKEN`, and optionally `CC_FEISHU_ENCRYPT_KEY` and `CC_FEISHU_BOT_ID`. Set `CC_FEISHU_WEBHOOK_PORT`, expose `POST /feishu/events` through the intended HTTPS endpoint, and configure that callback in Feishu.
+- With neither configured, the service and console start on empty data. They do not contact channels.
+
+The Dockerfile packages the runtime and console. Supply secrets at runtime and mount a fresh data directory writable by the container's `node` user. If using DingTalk, supply the official DWS executable separately. No other Bot's databases, credentials or logs are needed for a fresh install.
+
+## What is checked
+
+The tests use local fixtures for channel transports and model responses. They exercise the real SDK process, native peer messages, Workflow completion, ordered ingress, review and rework, and delivery receipt handling. They do not claim acceptance by a live DingTalk or Feishu tenant.
