@@ -1,0 +1,35 @@
+# 渠道接入
+
+渠道只负责收发和保存消息事实。Router 自己决定处理什么、回复谁和是否撤回。没有配置渠道时，仍可使用 CC Bot 的本地入口。
+
+## 接入
+
+- **钉钉：** 使用已登录的官方 `dws` CLI。版本需要提供 `event consume --flatten`、`chat +chat-messages` 和发送回执查询。初始化 `DingTalkChannel` 时传入当前发送身份的 `selfSenderId`（openDingTalkId）、可选的 `profile`、`binary`，以及用于重启后单聊补拉的 `directPeers`（会话 ID → 对端 openDingTalkId）。`listen` 支持指定群、指定单聊、全部群或全部单聊。指定会话还可订阅撤回和表情回应。
+- **飞书：** 使用自建应用的官方 Open API。外部配置只传入应用 ID、Secret、事件 Verification Token，启用事件加密时传入 Encrypt Key，可配置应用机器人 open ID。将原始回调正文和请求头交给 `FeishuChannel.webhook`，直接返回它给出的 HTTP 响应。回调启用接收消息及撤回事件；应用权限按需要开通查看、发送、撤回和下载。
+- **本地调用：** `new ChannelStore(path)` 打开 SQLite，`new ChannelGateway({ store, adapters })` 组合已配置的渠道。关闭宿主时先停止入口，再调用 `store.close()`。不同账号配置为不同渠道 ID。
+
+```ts
+const store = new ChannelStore(databasePath);
+const ding = new DingTalkChannel({ selfSenderId, profile, directPeers });
+const channels = new ChannelGateway({ store, adapters: [ding] });
+
+await ding.listen({ kind: "group", conversationId }, (message) => {
+  channels.receive(message);
+}, {
+  recover: () => channels.catchUp(ding.id, conversationId, initialFrom),
+  onDisconnect: (error) => reportDisconnect(error),
+  signal,
+});
+```
+
+`initialFrom` 是宿主选择的首次补拉起点。之后用该会话上次成功补拉的截止时间。对多群或多单聊订阅，宿主在 `recover` 中补拉已配置的会话。飞书也可通过相同的 `catchUp` 补拉。没有固定 10 秒补拉，也不为发现编辑而轮询。
+
+## 消息与回执
+
+- SQLite 按渠道、会话、供应商消息 ID、事件类型和明确的版本去重。引用、附件和提及按平台 ID 保存；引用目标暂缺不阻塞新消息。原始发生时间、实时/补拉来源、进入收件箱和交接时间可分别查询。
+- `nextBatch(limit)` 从队首取同一个会话连续的消息，遇到另一个会话立即结束；不越过队首。宿主在 Router 接纳后调用 `acknowledge`，未接纳的记录重启后仍可领取。
+- 识别为当前发送账号的 DWS AI 消息、飞书当前应用消息，或精确匹配同渠道同会话已发送消息 ID 的事件，仍记录在收件箱，但不会交给 Router。先到的无标记事件可在交接前被精确回执去重；平台既无来源标记、回执也尚未返回时，无法预判为回声。同账号真人消息不会仅因发送人相同而被过滤。
+- `send` 使用宿主提供的操作 ID。只有平台确认并提供消息 ID 时才是 `sent`。钉钉只有发送任务 ID 时是 `pending`，`refresh` 查询原操作，不重发。数据不足是 `unknown`，不会因没有回执就再次发出。引用找不到则以已经选定的原渠道会话发送普通消息。撤回由调用方决定，`recall` 只执行已确认投递的原消息；无法确认结果时为 `recall-unknown`。
+- 钉钉支持原生文本、引用、图片图文和文件发送，订阅消息/撤回/表情回应；飞书支持文本、引用、图/文件发送，回调覆盖消息和撤回。两边都能按已有资源引用提取附件。部分平台消息既无稳定资源引用也无补充记录时，无法仅凭正文下载。
+
+资料：[钉钉 IM 事件](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/skills/multi/dingtalk-event/references/event-im-output.md)、[钉钉媒体](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/skills/multi/dingtalk-chat/references/chat/message-media.md)、[飞书回调 SDK](https://github.com/larksuite/node-sdk/blob/main/dispatcher/request-handle.ts)、[飞书发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create)。

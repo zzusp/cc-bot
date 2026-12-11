@@ -1,0 +1,149 @@
+import { DatabaseSync } from "node:sqlite";
+import type { DeliveryReceipt, InboxEntry, InboundMessage } from "./types.ts";
+
+type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null };
+
+function entry(row: Row): InboxEntry {
+  return {
+    sequence: row.sequence,
+    message: JSON.parse(row.body) as InboundMessage,
+    receivedAt: row.received_at,
+    storedAt: row.stored_at,
+    ...(row.handed_off_at === null ? {} : { handedOffAt: row.handed_off_at })
+  };
+}
+
+export class ChannelStore {
+  readonly #db: DatabaseSync;
+
+  constructor(path: string) {
+    this.#db = new DatabaseSync(path);
+    this.#db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS channel_inbox (
+        sequence INTEGER PRIMARY KEY,
+        channel TEXT NOT NULL, conversation_id TEXT NOT NULL, message_id TEXT NOT NULL,
+        kind TEXT NOT NULL, revision TEXT NOT NULL, body TEXT NOT NULL,
+        received_at INTEGER NOT NULL, stored_at INTEGER NOT NULL,
+        handed_off_at INTEGER, acknowledged INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (channel, conversation_id, message_id, kind, revision)
+      );
+      CREATE INDEX IF NOT EXISTS channel_inbox_pending ON channel_inbox (sequence) WHERE acknowledged = 0;
+      CREATE TABLE IF NOT EXISTS channel_receipt (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS channel_receipt_message ON channel_receipt
+        (json_extract(body, '$.channel'), json_extract(body, '$.conversationId'), json_extract(body, '$.messageId'));
+      CREATE TABLE IF NOT EXISTS channel_cursor (
+        channel TEXT NOT NULL, conversation_id TEXT NOT NULL, recovered_through INTEGER NOT NULL,
+        PRIMARY KEY (channel, conversation_id)
+      );
+    `);
+  }
+
+  close(): void { this.#db.close(); }
+
+  receive(message: InboundMessage, receivedAt = Date.now()): boolean {
+    const own = message.own === true || (message.kind === "message" && this.#ownMessage(message));
+    const { channel, conversationId, messageId, kind, revision } = message;
+    const stored = own ? { ...message, own: true } : message;
+    const inserted = this.#db.prepare(`INSERT INTO channel_inbox
+      (channel, conversation_id, message_id, kind, revision, body, received_at, stored_at, acknowledged)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+      .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own)).changes === 1;
+    return inserted && !own;
+  }
+
+  #ownMessage({ channel, conversationId, messageId }: Pick<InboundMessage, "channel" | "conversationId" | "messageId">): boolean {
+    return !!this.#db.prepare(`SELECT 1 FROM channel_receipt
+      WHERE json_extract(body, '$.channel') = ?
+        AND json_extract(body, '$.conversationId') = ?
+        AND json_extract(body, '$.messageId') = ? LIMIT 1`).get(channel, conversationId, messageId);
+  }
+
+  #transaction<T>(fn: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (e) {
+      this.#db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  nextBatch(limit: number): InboxEntry[] {
+    if (!Number.isSafeInteger(limit) || limit < 1) return [];
+    return this.#transaction(() => {
+      const rows = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at
+        FROM channel_inbox WHERE acknowledged = 0 ORDER BY sequence LIMIT ?`).all(limit) as Row[];
+      if (!rows.length) return [];
+      const head = entry(rows[0]!).message;
+      const stamp = Date.now();
+      const mark = this.#db.prepare(`UPDATE channel_inbox SET handed_off_at = coalesce(handed_off_at, ?) WHERE sequence = ?`);
+      const batch: InboxEntry[] = [];
+      for (const row of rows) {
+        const value = entry(row);
+        if (value.message.channel !== head.channel || value.message.conversationId !== head.conversationId) break;
+        mark.run(stamp, row.sequence);
+        batch.push({ ...value, handedOffAt: value.handedOffAt ?? stamp });
+      }
+      return batch;
+    });
+  }
+
+  acknowledge(sequences: readonly number[]): void {
+    this.#transaction(() => {
+      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE sequence = ? AND handed_off_at IS NOT NULL`);
+      for (const sequence of sequences) accept.run(sequence);
+    });
+  }
+
+  message(channel: string, conversationId: string, messageId: string): InboxEntry | undefined {
+    const row = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at FROM channel_inbox
+      WHERE channel = ? AND conversation_id = ? AND message_id = ? AND kind = 'message' ORDER BY sequence DESC LIMIT 1`)
+      .get(channel, conversationId, messageId) as Row | undefined;
+    return row && entry(row);
+  }
+
+  receipt(id: string): DeliveryReceipt | undefined {
+    const row = this.#db.prepare("SELECT body FROM channel_receipt WHERE id = ?").get(id) as { body: string } | undefined;
+    return row && (JSON.parse(row.body) as DeliveryReceipt);
+  }
+
+  reserve(receipt: DeliveryReceipt): boolean {
+    return this.#db.prepare("INSERT INTO channel_receipt (id, body) VALUES (?, ?) ON CONFLICT DO NOTHING")
+      .run(receipt.id, JSON.stringify(receipt)).changes === 1;
+  }
+
+  record(receipt: DeliveryReceipt): void {
+    this.#transaction(() => {
+      this.#db.prepare("UPDATE channel_receipt SET body = ? WHERE id = ?").run(JSON.stringify(receipt), receipt.id);
+      if (receipt.messageId) {
+        this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE channel = ? AND conversation_id = ?
+          AND message_id = ? AND kind = 'message' AND handed_off_at IS NULL`)
+          .run(receipt.channel, receipt.conversationId, receipt.messageId);
+      }
+    });
+  }
+
+  recoveredThrough(channel: string, conversationId: string): number | undefined {
+    const row = this.#db.prepare(`SELECT recovered_through FROM channel_cursor
+      WHERE channel = ? AND conversation_id = ?`).get(channel, conversationId) as { recovered_through: number } | undefined;
+    return row?.recovered_through;
+  }
+
+  recovered(channel: string, conversationId: string, through: number, messages: InboundMessage[]): number {
+    return this.#transaction(() => {
+      const ordered = messages.toSorted((a, b) => a.occurredAt - b.occurredAt);
+      let added = 0;
+      for (const m of ordered) {
+        if (m.channel === channel && m.conversationId === conversationId && this.receive(m)) added += 1;
+      }
+      this.#db.prepare(`INSERT INTO channel_cursor (channel, conversation_id, recovered_through) VALUES (?, ?, ?)
+        ON CONFLICT (channel, conversation_id) DO UPDATE
+        SET recovered_through = max(channel_cursor.recovered_through, excluded.recovered_through)`)
+        .run(channel, conversationId, through);
+      return added;
+    });
+  }
+}

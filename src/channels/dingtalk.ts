@@ -1,0 +1,329 @@
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as pause } from "node:timers/promises";
+import type { Attachment, ChannelAdapter, DeliveryReceipt, InboundMessage, ReceiveResource, SendIntent } from "./types.ts";
+import { fields, record, text, timestamp } from "./values.ts";
+
+export interface DingTalkTransport {
+  run(args: readonly string[], cwd?: string): Promise<unknown>;
+  events(args: readonly string[], ready: () => void, signal?: AbortSignal): AsyncIterable<unknown>;
+}
+
+function processTransport(binary: string, profile?: string): DingTalkTransport {
+  const options = profile ? ["--profile", profile] : [];
+  return {
+    run(args, cwd) {
+      return new Promise((done, fail) => {
+        execFile(binary, [...args, ...options, "-f", "json"], { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 },
+          (error, stdout) => {
+            try { done(JSON.parse(stdout)); } catch { fail(new Error(error ? "DingTalk CLI did not return a receipt" : "DingTalk CLI returned malformed JSON")); }
+          });
+      });
+    },
+    async *events(args, ready, signal) {
+      if (signal?.aborted) return;
+      const child = spawn(binary, [...args, ...options, "-f", "ndjson"], {
+        windowsHide: true, stdio: ["pipe", "pipe", "pipe"]
+      });
+      const stop = () => child.stdin.end();
+      child.stdin.on("error", () => undefined);
+      signal?.addEventListener("abort", stop, { once: true });
+      if (signal?.aborted) stop();
+      let failed = false;
+      const exit = new Promise<number | null>(done => {
+        child.once("close", done);
+        child.once("error", () => { failed = true; });
+      });
+      const diagnostics = createInterface({ input: child.stderr });
+      diagnostics.on("line", row => {
+        if (/^\[event\] ready (?:event_key|event_count)=/.test(row)) ready();
+      });
+      const lines = createInterface({ input: child.stdout });
+      try {
+        for await (const row of lines) {
+          if (!row.trim()) continue;
+          try { yield JSON.parse(row) as unknown; } catch { throw new Error("DingTalk event stream returned invalid NDJSON"); }
+        }
+        const status = await exit;
+        if (!signal?.aborted && (failed || status !== 0)) throw new Error("DingTalk event connection closed");
+      } finally {
+        lines.close();
+        diagnostics.close();
+        signal?.removeEventListener("abort", stop);
+        stop();
+      }
+    }
+  };
+}
+
+function dedupeKey(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 32);
+}
+
+function attachmentData(message: Record<string, unknown>): Attachment[] {
+  const entries = [...(Array.isArray(message.resourceRefs) ? message.resourceRefs : []),
+    ...(Array.isArray(message.resource_refs) ? message.resource_refs : [])];
+  const out = new Map<string, Attachment>();
+  function add(value: unknown): void {
+    const r = fields(value);
+    const resourceType = r.type === "fileId" || r.resourceType === "fileId" || !!text(r.fileId, r.file_id) ? "fileId" : "mediaId";
+    const id = text(r.resourceId, r.resource_id, r.mediaId, r.media_id, r.fileId, r.file_id);
+    if (!id) return;
+    const kind = text(r.kind, r.msgType, r.messageType, r.type);
+    const category = kind === "video" || kind === "audio" || kind === "image" || kind === "file" ? kind
+      : resourceType === "fileId" ? "file" : "image";
+    const name = text(r.fileName, r.file_name, r.name);
+    out.set(id, { id, kind: category, resourceType, ...(name ? { name } : {}) });
+  }
+  for (const entry of entries) add(entry);
+  add(fields(message.content));
+  add(message);
+  return [...out.values()];
+}
+
+function messageBody(input: unknown): string {
+  if (typeof input !== "string") {
+    const v = fields(input);
+    return text(v.text, v.content, v.title) ?? "";
+  }
+  if (!input.startsWith("{")) return input;
+  try { return messageBody(JSON.parse(input)); } catch { return input; }
+}
+
+function delivery(data: Record<string, unknown>, base: DeliveryReceipt): DeliveryReceipt {
+  const send = fields(data.sendReceipt);
+  data = { ...fields(data.result), ...send, ...data };
+  const reference = fields(data.messageRef);
+  const providerId = text(data.openTaskId, data.taskId, base.providerId);
+  const messageId = text(data.openMessageId, data.messageId, data.msgId, reference.openMessageId);
+  const actualConversation = text(data.openConversationId, data.conversationId, reference.openConversationId);
+  const status = text(data.deliveryStatus, data.sendStatus, data.status)?.toLowerCase();
+  if (actualConversation && actualConversation !== base.conversationId) return { ...base, state: "unknown" };
+  const tracked = { ...base, ...(providerId ? { providerId } : {}) };
+  if (status === "failed" || status === "failure" || status === "rejected") return { ...tracked, state: "failed" };
+  if (status === "processing" || status === "pending" || status === "accepted" || status === "submitted") {
+    return { ...tracked, state: "pending" };
+  }
+  if (messageId && (status === undefined || ["success", "sent", "delivered"].includes(status))) {
+    return { ...tracked, messageId, state: "sent" };
+  }
+  return { ...tracked, state: providerId ? "pending" : "unknown" };
+}
+
+function outcome(value: unknown): { data: Record<string, unknown>; success: boolean; pending: boolean; error?: Record<string, unknown> } {
+  const v = fields(value);
+  return { data: fields(v.data ?? v.result ?? v), success: v.ok === true || v.success === true || v.outcome === "success",
+    pending: v.outcome === "pending",
+    ...(record(v.error) ? { error: fields(v.error) } : {}) };
+}
+
+async function tempDirectory<T>(use: (directory: string) => Promise<T>): Promise<T> {
+  const parent = resolve(tmpdir());
+  const directory = await mkdtemp(join(parent, "cc-bot-dws-"));
+  try { return await use(directory); } finally {
+    if (dirname(resolve(directory)) === parent && basename(directory).startsWith("cc-bot-dws-")) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+}
+
+export interface DingTalkOptions {
+  id?: string;
+  binary?: string;
+  profile?: string;
+  selfSenderId: string;
+  directPeers?: Readonly<Record<string, string>>;
+  transport?: DingTalkTransport;
+}
+
+export type DingTalkSubscription =
+  | { kind: "group"; conversationId: string }
+  | { kind: "direct"; conversationId: string; peerId: string }
+  | { kind: "all-group" | "all-direct" };
+
+export class DingTalkChannel implements ChannelAdapter {
+  readonly id: string;
+  readonly #transport: DingTalkTransport;
+  readonly #self: string;
+  readonly #peers: Map<string, string>;
+
+  constructor(options: DingTalkOptions) {
+    this.id = options.id ?? "dingtalk";
+    this.#self = options.selfSenderId;
+    this.#peers = new Map(Object.entries(options.directPeers ?? {}));
+    this.#transport = options.transport ?? processTransport(options.binary ?? "dws", options.profile);
+  }
+
+  message(value: unknown, fallbackConversation?: string): InboundMessage | undefined {
+    const m = fields(value), data = fields(m.payload);
+    const type = text(m.type, m.event_type) ?? "";
+    const conversationId = text(m.conversation_id, m.conversationId, m.openConversationId, data.conversation_id, fallbackConversation);
+    const messageId = text(m.message_id, m.messageId, m.openMessageId, data.message_id);
+    if (!conversationId || !messageId) return undefined;
+    const sender = fields(m.sender);
+    const senderId = text(m.sender_open_dingtalk_id, m.senderId, m.senderOpenDingTalkId,
+      m.recaller_open_dingtalk_id, m.operator_open_dingtalk_id, sender.openDingTalkId, data.sender_open_dingtalk_id) ?? "";
+    if (type.includes("_o2o") && senderId && senderId !== this.#self) this.#peers.set(conversationId, senderId);
+    const kind = type.includes("recall") ? "recall" : type.includes("reaction") ? "reaction" : "message";
+    if (type.includes("_read")) return undefined;
+    const ai = [m.aiSend, m.ai_send, m.messageAiSendFlag, m.message_ai_send_flag, data.ai_send,
+      data.message_ai_send_flag, fields(m.platformFlags).aiSend].some(value => value === true || value === 1);
+    const quoted = fields(m.quoted_message ?? m.quotedMessage ?? m.referencedMessage);
+    const replyTo = text(quoted.message_id, quoted.messageId, quoted.openMessageId, m.replyToMessageId);
+    const attachments = attachmentData(m);
+    const tagged = m.mentions ?? m.at_users ?? m.atUsers ?? data.at_users;
+    const mentions = (Array.isArray(tagged) ? tagged : []).flatMap(tag => {
+      const v = fields(tag);
+      const id = text(tag, v.open_dingtalk_id, v.openDingTalkId, v.user_id, v.userId);
+      return id ? [id] : [];
+    });
+    const revision = kind === "message"
+      ? String(m.edit_time ?? m.editTime ?? m.version ?? "original")
+      : text(m.event_id, m.eventId) ?? JSON.stringify([senderId, m.reaction_name, m.operation_type, m.operation_time, m.recall_time]);
+    return {
+      channel: this.id, conversationId, messageId, senderId, kind, revision,
+      text: messageBody(m.content ?? m.text ?? data.content),
+      occurredAt: timestamp(m.create_time, m.createTime, m.recall_time, m.operation_time, m.event_time, m.timestamp),
+      ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments } : {}),
+      ...(mentions.length ? { mentions } : {}),
+      ...(kind === "reaction" ? { reaction: {
+        name: text(m.reaction_name, m.reaction_text) ?? "", operation: text(m.operation_type) ?? ""
+      } } : {}),
+      ...(kind === "message" && ai && senderId === this.#self ? { own: true } : {})
+    };
+  }
+
+  async listen(subscription: DingTalkSubscription, receive: (message: InboundMessage) => void | Promise<void>, options: {
+    recover?: () => Promise<unknown>;
+    onDisconnect?: (error: unknown) => void;
+    signal?: AbortSignal;
+  } = {}): Promise<void> {
+    const args = ["event", "consume"];
+    if (subscription.kind === "group") {
+      args.push("user_im_message_receive_group", "user_im_message_recall_group", "user_im_message_reaction_group",
+        "--group", subscription.conversationId);
+    } else if (subscription.kind === "direct") {
+      this.#peers.set(subscription.conversationId, subscription.peerId);
+      args.push("user_im_message_receive_o2o", "user_im_message_recall_o2o", "user_im_message_reaction_o2o",
+        "--open-dingtalk-id", subscription.peerId);
+    } else {
+      args.push(subscription.kind === "all-group" ? "user_im_message_receive_group_all" : "user_im_message_receive_o2o_all");
+    }
+    args.push("--flatten");
+    while (!options.signal?.aborted) {
+      let recover: Promise<void> | undefined;
+      try {
+        for await (const row of this.#transport.events(args, () => {
+          recover ??= Promise.resolve().then(options.recover).then(() => undefined);
+          void recover.catch(() => undefined);
+        }, options.signal)) {
+          await recover;
+          const message = this.message(row, "conversationId" in subscription ? subscription.conversationId : undefined);
+          if (message) await receive({ ...message, origin: "live" });
+        }
+        await recover;
+        if (!options.signal?.aborted) options.onDisconnect?.(new Error("DingTalk event connection ended"));
+      } catch (error) {
+        if (options.signal?.aborted) return;
+        if (!options.onDisconnect) throw error;
+        options.onDisconnect(error);
+      }
+      if (options.signal?.aborted) return;
+      await pause(1000, undefined, { signal: options.signal }).catch(error => {
+        if (!options.signal?.aborted) throw error;
+      });
+    }
+  }
+
+  #recipient(conversationId: string): string[] {
+    const peer = this.#peers.get(conversationId);
+    return peer ? ["--open-dingtalk-id", peer] : ["--group", conversationId];
+  }
+
+  async send(intent: SendIntent): Promise<DeliveryReceipt> {
+    const base: DeliveryReceipt = { id: intent.id, channel: this.id, conversationId: intent.conversationId, state: "unknown" };
+    const target = this.#recipient(intent.conversationId);
+    const key = dedupeKey(intent.id);
+    const mentions = intent.mentions?.length && target[0] === "--group" ? ["--at-open-dingtalk-ids", intent.mentions.join(",")] : [];
+    const plain = (withContent: string[], cwd?: string) => this.#transport.run(
+      ["chat", "+messages-send", "--as", "user", ...target, ...withContent, ...mentions, "--idempotency-key", key, "--yes"], cwd);
+    let output: unknown;
+    if (intent.file) {
+      const file = intent.file;
+      try {
+        output = await tempDirectory(async cwd => {
+          if (file.kind === "image") {
+            const name = "image" + extname(file.path).replace(/[^.a-zA-Z0-9]/g, "");
+            await copyFile(file.path, join(cwd, name));
+            return plain(["--markdown", [intent.text, "![](" + name + ")"].filter(Boolean).join("\n\n")], cwd);
+          }
+          const name = basename(file.path);
+          await copyFile(file.path, join(cwd, name));
+          return plain(["--file", name], cwd);
+        });
+      } catch { return base; }
+    } else if (intent.replyTo) {
+      output = await this.#transport.run(["chat", "+messages-reply", ...target, "--message-id", intent.replyTo,
+        "--content", intent.text, ...mentions, "--idempotency-key", key, "--yes"]);
+      const result = outcome(output);
+      if (!result.success && ["RESOURCE_NOT_FOUND", "message_not_found"].includes(String(result.error?.code ?? ""))) {
+        output = await plain(["--text", intent.text]);
+      }
+    } else output = await plain(["--text", intent.text]);
+    const result = outcome(output);
+    return result.success || result.pending ? delivery(result.data, base) : base;
+  }
+
+  async status(receipt: DeliveryReceipt): Promise<DeliveryReceipt> {
+    if (!receipt.providerId) return receipt;
+    const result = outcome(await this.#transport.run(["chat", "+messages-query-send-status", "--open-task-id", receipt.providerId]));
+    return result.success || result.pending ? delivery(result.data, receipt) : receipt;
+  }
+
+  async recall(receipt: DeliveryReceipt): Promise<DeliveryReceipt> {
+    if (!receipt.messageId) return receipt;
+    const result = outcome(await this.#transport.run(["chat", "+messages-recall", "--conversation-id", receipt.conversationId,
+      "--msg-id", receipt.messageId, "--yes"]));
+    return result.success ? { ...receipt, state: "recalled" } : { ...receipt, state: "recall-unknown" };
+  }
+
+  async history(conversationId: string, from: number, to: number): Promise<InboundMessage[]> {
+    const start = new Date(Math.floor(from / 1000) * 1000).toISOString();
+    const end = new Date(Math.ceil(to / 1000) * 1000).toISOString();
+    const result = outcome(await this.#transport.run(["chat", "+chat-messages", ...this.#recipient(conversationId),
+      "--start", start, "--end", end, "--order", "asc", "--page-all"]));
+    const list = result.data.messages ?? fields(result.data.result).messages;
+    if (!result.success || !Array.isArray(list) || result.data.complete === false
+      || result.data.truncated === true || result.data.hasMore === true) {
+      throw new Error("DingTalk history was not returned completely");
+    }
+    return list.flatMap(source => {
+      const message = this.message(source, conversationId);
+      if (!message || message.occurredAt < from || message.occurredAt >= to) return [];
+      return [{ ...message, origin: "history" }];
+    });
+  }
+
+  receiveResource({ conversationId, messageId, attachment }: ReceiveResource): Promise<Uint8Array> {
+    return tempDirectory(async cwd => {
+      const output = "download-" + randomUUID();
+      const result = outcome(await this.#transport.run(["chat", "+messages-resource-download",
+        "--type", attachment.resourceType ?? "mediaId", "--resource-id", attachment.id,
+        "--message-id", messageId, "--open-conversation-id", conversationId, "--output", output], cwd));
+      if (!result.success) throw new Error("DingTalk did not confirm the resource download");
+      const children = await readdir(cwd, { withFileTypes: true });
+      if (children.length !== 1) throw new Error("DingTalk resource download did not yield one file");
+      const only = children[0]!;
+      if (only.isFile()) return readFile(join(cwd, only.name));
+      if (only.isDirectory()) {
+        const files = await readdir(join(cwd, only.name), { withFileTypes: true });
+        if (files.length === 1 && files[0]!.isFile()) return readFile(join(cwd, only.name, files[0]!.name));
+      }
+      throw new Error("DingTalk resource download did not yield one file");
+    });
+  }
+}

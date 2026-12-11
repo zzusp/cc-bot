@@ -1,0 +1,64 @@
+export interface Destination {
+  channel: string;
+  conversationId: string;
+}
+
+export interface Attachment {
+  id: string;
+  kind: "image" | "file" | "audio" | "video";
+  name?: string;
+  resourceType?: "mediaId" | "fileId";
+}
+
+export interface InboundMessage extends Destination {
+  messageId: string;
+  senderId: string;
+  text: string;
+  occurredAt: number;
+  revision: string;
+  kind: "message" | "recall" | "reaction";
+  replyTo?: string;
+  origin?: "live" | "history";
+  mentions?: string[];
+  attachments?: Attachment[];
+  reaction?: { name: string; operation: string };
+  own?: true;
+}
+
+export interface InboxEntry {
+  sequence: number;
+  message: InboundMessage;
+  receivedAt: number;
+  storedAt: number;
+  handedOffAt?: number;
+}
+
+export interface SendIntent extends Destination {
+  id: string;
+  text: string;
+  replyTo?: string;
+  mentions?: string[];
+  file?: { path: string; kind: "image" | "file" };
+}
+
+export interface DeliveryReceipt extends Destination {
+  id: string;
+  state: "pending" | "sent" | "unknown" | "failed" | "recalled" | "recall-unknown";
+  messageId?: string;
+  providerId?: string;
+  reason?: string;
+}
+
+export interface ReceiveResource extends Destination {
+  messageId: string;
+  attachment: Attachment;
+}
+
+export interface ChannelAdapter {
+  id: string;
+  send(intent: SendIntent): Promise<DeliveryReceipt>;
+  status?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
+  recall?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
+  history?(conversationId: string, from: number, to: number): Promise<InboundMessage[]>;
+  receiveResource?(resource: ReceiveResource): Promise<Uint8Array>;
+}
