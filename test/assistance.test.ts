@@ -41,7 +41,7 @@ test("Router asks before Work, records only confirmed assistance and associates 
   };
   const run: ApplicationOptions["run"] = async ({ role }, turn) => {
     assert.equal(role, "router");
-    if (turn.message === "Ask the person") return decision({ action: "assist", taskId: "original-task", assistance });
+    if (turn.message === "Ask the person") return decision({ action: "assist", title: "Original release", assistance });
     if (turn.message === "Ask on the failed task") return decision({ action: "assist", taskId: "failed-task",
       assistance: { ...assistance, text: "Known failure" } });
     if (turn.message === "Helper answer") assistanceReplyEvidence = turn.evidence ?? [];
@@ -56,39 +56,40 @@ test("Router asks before Work, records only confirmed assistance and associates 
   }
   let service = open();
   t.after(async () => { service.close(); await rm(dir, { recursive: true, force: true }); });
-  service.ledger.createTask({ id: "original-task", title: "Original release", source });
   service.ledger.createTask({ id: "failed-task", title: "Another task", source });
   service.channels.receive(incoming("known-quote", "Ask the person"));
   service.channels.receive(incoming("failure-quote", "Ask on the failed task"));
   await service.app.poll();
+  const task = service.ledger.tasks().find(task => task.title === "Original release")!;
+  assert.equal(task.source?.messageId, "known-quote");
   assert.equal(sends.length, 2);
   assert.equal(sends[0].conversationId, "helper-room");
   assert.deepEqual(sends[0].mentions, ["helper"]);
   assert.equal(sends[0].replyTo, undefined);
-  assert.equal(service.ledger.task("original-task")?.work, undefined);
-  assert.equal(service.ledger.task("original-task")?.followUp, undefined);
+  assert.equal(task.work, undefined);
+  assert.equal(task.followUp, undefined);
   assert.equal(service.ledger.receipt(sends[1].id)?.outcome, "failed");
   assert.equal(service.ledger.task("failed-task")?.followUp, undefined);
   assert.equal(service.ledger.task("failed-task")?.interruption?.reason, "assistance-failed");
   await service.app.reconcileAssistance();
-  assert.equal(service.ledger.task("original-task")?.followUp, undefined);
+  assert.equal(service.ledger.task(task.id)?.followUp, undefined);
   service.close();
 
   verified = true;
   service = open();
   await service.app.reconcileAssistance();
   assert.equal(sends.length, 2);
-  assert.deepEqual(service.ledger.task("original-task")?.followUp?.plan, { kind: "person", receiptId: sends[0].id,
+  assert.deepEqual(service.ledger.task(task.id)?.followUp?.plan, { kind: "person", receiptId: sends[0].id,
     assignee: "helper", nextStep: assistance.nextStep, checkAt: assistance.checkAt });
-  assert.equal(service.ledger.task("original-task")?.phase, "queued");
+  assert.equal(service.ledger.task(task.id)?.phase, "queued");
   assert.equal(service.ledger.task("failed-task")?.followUp, undefined);
   assert.deepEqual(service.ledger.tasksForMessage({ ...source, messageId: "confirmed-request" }), []);
   service.channels.receive(incoming("answer", "Helper answer", "helper-room", "confirmed-request"));
   await service.app.poll();
-  assert.ok(assistanceReplyEvidence.some(line => line.includes('"id":"original-task"')));
+  assert.ok(assistanceReplyEvidence.some(line => line.includes(`"id":"${task.id}"`)));
   assert.ok(assistanceReplyEvidence.every(line => !line.includes('"id":"failed-task"')));
   await service.app.reconcileAssistance();
-  assert.equal(service.ledger.events("original-task").filter(event => event.kind === "follow-up").length, 1);
+  assert.equal(service.ledger.events(task.id).filter(event => event.kind === "follow-up").length, 1);
 });
 
 test("patrol hands Router the due predecessor facts and resumes the original Work", async t => {

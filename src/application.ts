@@ -235,8 +235,11 @@ export class CCApplication {
       this.#startWork(task, [decision.instruction ?? text, ...attachments].join("\n"));
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
-    } else if (decision.action === "assist" && task && decision.assistance) {
+    } else if (decision.action === "assist" && decision.assistance) {
+      const isNew = !task;
+      task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
       if (!task.source) task = this.ledger.record(task.id, {kind:"add-source",source});
+      if (isNew && decision.expectedAt) this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
       await this.#assist(task, task.source ?? source, decision.assistance, operation + ":assistance");
     } else if (decision.action === "close" && task) {
       this.ledger.record(task.id, {kind:"close",reason:decision.instruction ?? decision.text ?? "No work remains"});
