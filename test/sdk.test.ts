@@ -61,7 +61,7 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
   t.after(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   });
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE|CLAUDE_CONFIG_DIR|CC_BOT_)/i.test(key)
@@ -250,6 +250,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     }
   }] });
   const app = new CCApplication({ ...f, channels, ledger });
+  t.after(() => app.close());
   channels.receive({
     channel: "fixture", conversationId: "fixture-room", messageId: "fixture-original",
     senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message",
@@ -257,9 +258,28 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   });
   assert.equal(await app.poll(), 1);
   await app.waitForWork();
+  await app.close();
   assert.deepEqual(delivered, ["Verified fixture"]);
   const [task] = ledger.tasks();
   assert.equal(task!.phase, "delivered");
   assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
   assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
+});
+
+test("resident SDK runner serves two turns without reopening the process", { timeout: 45000 }, async t => {
+  const f = await fixture(t, (_, n) => ({ type: "text", text: "Result " + n }));
+  const { openRoleRunner } = await import("../src/role-runner.ts");
+  const runner = openRoleRunner({ ...f, role: "router" });
+  t.after(() => runner.close());
+  const first = await runner.run({objective:"Answer",message:"First turn"});
+  const firstPid = (await runner.initialization()).pid;
+  const second = await runner.run({objective:"Continue",message:"Second turn"});
+  const secondPid = (await runner.initialization()).pid;
+  await runner.close();
+  assert.equal(first.sessionId, second.sessionId);
+  assert.ok(firstPid);
+  assert.equal(firstPid, secondPid);
+  assert.equal(first.text, "Result 1");
+  assert.equal(second.text, "Result 2");
+  assert.match(JSON.stringify(f.requests[1].messages), /First turn/);
 });
