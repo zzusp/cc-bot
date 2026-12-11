@@ -33,3 +33,17 @@ await ding.listen({ kind: "group", conversationId }, (message) => {
 - 钉钉支持原生文本、引用、图片图文和文件发送，订阅消息/撤回/表情回应；飞书支持文本、引用、图/文件发送，回调覆盖消息和撤回。两边都能按已有资源引用提取附件。部分平台消息既无稳定资源引用也无补充记录时，无法仅凭正文下载。
 
 资料：[钉钉 IM 事件](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/skills/multi/dingtalk-event/references/event-im-output.md)、[钉钉媒体](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/skills/multi/dingtalk-chat/references/chat/message-media.md)、[飞书回调 SDK](https://github.com/larksuite/node-sdk/blob/main/dispatcher/request-handle.ts)、[飞书发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create)。
+
+## 暂停和恢复接纳
+
+使用和正在运行的实例相同的 `CC_BOT_DATA_DIR`（默认 `data`），传入该实例配置的渠道 ID，不需要重启：
+
+```sh
+node src/operators/channels.ts status dingtalk
+node src/operators/channels.ts pause dingtalk
+node src/operators/channels.ts resume dingtalk
+```
+
+暂停保留已经排队的消息，Router 会继续处理它们和其他渠道。此后到达的该渠道消息仍直接写入 SQLite，但暂不交给 Router；进程重启也不会解除暂停。恢复后，这些消息按入库顺序补投，与新消息一起使用原先的去重键。平台链接不因暂停而断开；钉钉实际断线时仍按原历史游标补拉。
+
+确认交付回执入账后，即使任务状态来不及更新就重启，服务也会凭原回执补记交付，不会再次发送。若状态查询明确返回失败，则记录失败，任务不标成交付。

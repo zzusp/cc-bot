@@ -29,4 +29,4 @@ jobs:
             }
             process.exit(1);
           '
-          docker run --rm --network none --mount "type=bind,source=$(pwd)/test,target=/opt/cc-bot/test,readonly" --entrypoint node cc-bot:fixture --test --test-name-pattern 'durable ledger deliver|native peer messaging|native Workflow|resident SDK runner' test/sdk.test.ts
+          docker run --rm --network none --mount "type=bind,source=$(pwd)/test,target=/opt/cc-bot/test,readonly" --entrypoint node cc-bot:fixture --test --test-name-pattern 'durable ledger deliver|native peer messaging|native Workflow|resident SDK runner|cancelled native Work' test/sdk.test.ts

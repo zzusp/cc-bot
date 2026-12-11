@@ -1,0 +1,20 @@
+# Independent UAT deployment
+
+Keep the first rollout separate from any existing Bot. Use an approved UAT model identity and a dedicated test account or app for each channel you want to exercise. Connection settings live in the environment's secret store, not in this repository; do not mount another Bot's configuration or data. CC Bot uses its own SQLite files and needs no additional PostgreSQL or Redis instance.
+
+## Start with a clean image
+
+1. Build the reviewed commit and record the commit SHA and resulting image digest. Use that digest for the acceptance run. The repository's `Container smoke` check proves the image starts without providers or channels; it is not tenant acceptance.
+2. Allocate a fresh persistent volume writable by the image's `node` account and mount it at `/opt/cc-bot/data`. Start with a single replica. Keep the original service unchanged.
+3. Keep the console on a private interface or behind an authenticated HTTPS endpoint. Set `CC_BOT_CONSOLE_TOKEN` when allowing access beyond loopback.
+4. Set `CC_BOT_MODEL` and the official SDK provider variables through the runtime secret store. Run `npm run probe -- "Reply with CC Bot ready."` from the image before attaching a channel. Verify a streamed answer with the intended provider and model.
+5. Enable one test channel at a time. Use [Channel adapters](channels.md) for the exact DWS subscription or Feishu callback settings. Supply DWS executable and its independent account configuration only for DingTalk. Restrict a Feishu test app and the subscribed DingTalk conversations to their test audience.
+
+## Accept on the real route
+
+- Send one status request with a known result in the same test conversation and one new task that requires Work. Observe Router take the message, dispatch the work, review the outcome and send back to the intended conversation. Capture channel message IDs, SDK session ID, task events and confirmed delivery status without including credentials or private message bodies.
+- Send two related updates, restart while one is queued, and check that the queued record is processed once and already completed deliveries are not repeated. Check Work resumes using its original SDK session ID. If a send effect is still unknown, reconcile the existing effect before considering any replacement.
+- Record a real native compaction only when it happens. Verify the subsequent turn still resolves the original task and uses the surviving facts and references. Do not infer provider trigger thresholds from a local estimate.
+- Before switching any real conversation, record the current deployed digest and its volume, then rehearse a rollback on the dedicated UAT instance: stop the candidate, restore the previous compatible image without starting both readers, and confirm no delivered reply is repeated. If no compatible previous release exists, stop the candidate and leave its volume intact without attaching it to the old system.
+
+The isolated image checks use synthetic responses and local transports. A live UAT result requires credentials for the specific provider and channel and the receipts above.

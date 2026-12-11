@@ -78,7 +78,16 @@ export class TaskLedger {
 
   pendingDeliveries(): RecordedReceipt[] {
     const rows = this.#db.prepare(`
-      SELECT body FROM receipts WHERE json_extract(body, '$.final')=1 AND json_extract(body, '$.outcome')='unknown'
+      SELECT r.body FROM receipts r
+      JOIN tasks t ON t.id=json_extract(r.body, '$.taskId')
+      WHERE json_extract(r.body, '$.purpose')='reply' AND json_extract(r.body, '$.final')=1 AND (
+        json_extract(r.body, '$.outcome')='unknown' OR (
+          json_extract(r.body, '$.outcome')='sent'
+          AND json_extract(t.body, '$.phase')='completed'
+          AND json_extract(t.body, '$.work.eventId')=json_extract(r.body, '$.workEventId')
+          AND coalesce(json_extract(t.body, '$.review.accepted'), 1)<>0
+        )
+      )
     `).all() as BodyRow[];
     return rows.map(row => bodyOf<RecordedReceipt>(row)!);
   }
