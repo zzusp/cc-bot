@@ -28,8 +28,13 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
       }
     }];
     if (event.type === "message_delta" && event.usage.output_tokens !== undefined) return [{
-      ...context, id: message.uuid, kind: "model.output", label: "模型输出用量",
-      usage: { source: "provider", outputTokens: event.usage.output_tokens }
+      ...context, id: message.uuid, kind: "model.output", label: "本响应累计用量",
+      usage: {
+        source: "provider", outputTokens: event.usage.output_tokens,
+        inputTokens: event.usage.input_tokens ?? undefined,
+        cacheReadTokens: event.usage.cache_read_input_tokens ?? undefined,
+        cacheWriteTokens: event.usage.cache_creation_input_tokens ?? undefined
+      }
     }];
     if (event.type === "message_stop") return [{
       ...context, id: message.uuid, kind: "model.end", label: "模型响应结束"
@@ -66,4 +71,32 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
     default:
       return [];
   }
+}
+
+export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId">) {
+  const streams = new Map<string, { id: string; started: number; firstContent?: true } | null>();
+  return (message: SDKMessage): ConsoleEvent[] => {
+    const context = { ...scope, at: new Date().toISOString() };
+    if (message.type !== "stream_event") return summarizeSdkEvent(message, context);
+
+    const { event, session_id, parent_tool_use_id } = message;
+    const lane = JSON.stringify([session_id, parent_tool_use_id]);
+    const now = performance.now();
+    if (event.type === "message_start") {
+      streams.set(lane, streams.has(lane) ? null : { id: message.uuid, started: now });
+      return summarizeSdkEvent(message, { ...context, requestId: message.uuid });
+    }
+    const stream = streams.get(lane);
+    if (!stream) return summarizeSdkEvent(message, context);
+    const scoped = { ...context, requestId: stream.id };
+    const elapsed = { timingMs: Math.round(now - stream.started), timingSource: "host" as const };
+    if (event.type === "content_block_delta" && !stream.firstContent) {
+      stream.firstContent = true;
+      return [{ ...scoped, ...elapsed, id: message.uuid, kind: "model.first-content", label: "流开始至首个内容增量" }];
+    }
+    const rows = summarizeSdkEvent(message, scoped);
+    if (event.type !== "message_stop") return rows;
+    streams.delete(lane);
+    return rows.map(row => ({ ...row, ...elapsed, label: "流开始至结束" }));
+  };
 }

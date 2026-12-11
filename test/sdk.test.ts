@@ -38,12 +38,12 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
         ["message_start", { message: {
           id: "msg_fixture_" + n, type: "message", role: "assistant", content: [],
           model: body.model, stop_reason: null, stop_sequence: null,
-          usage: { input_tokens: 30, output_tokens: 1 }
+          usage: { input_tokens: 30 + n, cache_read_input_tokens: 100 + n, output_tokens: 1 }
         } }],
         ["content_block_start", { index: 0, content_block: block }],
         ["content_block_delta", { index: 0, delta }],
         ["content_block_stop", { index: 0 }],
-        ["message_delta", { delta: { stop_reason: textBlock ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 8 } }],
+        ["message_delta", { delta: { stop_reason: textBlock ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 8, input_tokens: 60 + n, cache_read_input_tokens: 120 + n } }],
         ["message_stop", {}]
       ];
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -264,6 +264,33 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   assert.equal(task!.phase, "delivered");
   assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
   assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
+  const { startConsole } = await import("../src/console/index.ts");
+  const console = await startConsole({ snapshot: () => app.snapshot() });
+  t.after(() => console.close());
+  const snapshot = await (await fetch(console.url + "/api/snapshot")).json() as ReturnType<typeof app.snapshot>;
+  const observed = snapshot.events ?? [];
+  const starts = observed.filter(event => event.kind === "model.response");
+  assert.ok(starts.filter(event => event.role === "router").length >= 2);
+  assert.ok(starts.some(event => event.role === "work"));
+  assert.equal(new Set(starts.map(event => event.requestId)).size, starts.length);
+  for (const start of starts) {
+    assert.ok(start.requestId);
+    const same = observed.filter(event => event.requestId === start.requestId);
+    const first = same.find(event => event.kind === "model.first-content");
+    const output = same.find(event => event.kind === "model.output");
+    const end = same.find(event => event.kind === "model.end");
+    assert.equal(start.usage?.source, "provider");
+    assert.ok(start.usage?.inputTokens && start.usage.inputTokens > 30);
+    assert.equal(start.usage.cacheReadTokens, start.usage.inputTokens + 70);
+    assert.deepEqual(output?.usage, {
+      source: "provider", outputTokens: 8,
+      inputTokens: start.usage.inputTokens + 30, cacheReadTokens: start.usage.cacheReadTokens + 20
+    });
+    assert.ok(first?.timingSource === "host" && first.timingMs !== undefined && first.timingMs >= 0);
+    assert.ok(end?.timingSource === "host" && end.timingMs !== undefined && end.timingMs >= first.timingMs);
+    assert.ok(same.every(event => event.role === start.role));
+  }
+  assert.ok(!JSON.stringify(snapshot).includes("The requested fixture was verified."));
 });
 
 test("resident SDK runner serves two turns without reopening the process", { timeout: 45000 }, async t => {

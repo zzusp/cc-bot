@@ -128,7 +128,7 @@ function renderEvents() {
   const seen = new Set();
   const events = [...current, ...archived].filter(e => !seen.has(e.id) && seen.add(e.id));
   items("events", events.map(e => {
-    const details = [time(e.at), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && "请求 " + e.requestId,
+    const details = [time(e.at), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && (e.kind.startsWith("model.") ? "响应 " : "请求 ") + e.requestId,
       e.callId && "调用 " + e.callId,
       typeof e.timingMs === "number" && (e.timingSource ? map(e.timingSource, sources) + " " : "") + count(e.timingMs) + " ms",
       e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)

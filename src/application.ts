@@ -5,7 +5,7 @@ import { basename, extname, join } from "node:path";
 import type { InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, openRoleRunner, runRole } from "./role-runner.ts";
-import { summarizeSdkEvent } from "./console/index.ts";
+import { observeSdkEvents } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
 import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
@@ -346,8 +346,9 @@ export class CCApplication {
         resources: resources?.sdk, guidance: [input.guidance, ...(resources?.indexes ?? [])].filter(Boolean).join("\n"),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined
       };
+      const project = observeSdkEvents({ role, taskId: input.taskId });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
-        this.#lastEvents.push(...summarizeSdkEvent(event, { at: new Date().toISOString(), role, taskId: input.taskId }));
+        this.#lastEvents.push(...project(event));
         if (this.#lastEvents.length > 100) this.#lastEvents.splice(0, this.#lastEvents.length - 100);
         if (input.taskId && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
