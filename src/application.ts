@@ -4,7 +4,7 @@ import { mkdir, lstat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import type { InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
-import { RoleRunError, runRole } from "./role-runner.ts";
+import { RoleRunError, openRoleRunner, runRole } from "./role-runner.ts";
 import { summarizeSdkEvent } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
 import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
@@ -72,6 +72,7 @@ export class CCApplication {
   readonly #activeRoles = new Map<Role, number>();
   readonly #receipts: { id: string; kind: "reply" | "delivery"; state: "prepared" | "sent" | "failed" | "unknown"; at: string }[] = [];
   #routerId?: string;
+  #router?: ReturnType<typeof openRoleRunner>;
   #busy = false;
   #routerTurn: Promise<unknown> = Promise.resolve();
 
@@ -147,6 +148,8 @@ export class CCApplication {
       }
     }
   }
+
+  async close() { await this.#router?.close(); }
 
   snapshot(): ConsoleSnapshot {
     return {
@@ -337,21 +340,29 @@ export class CCApplication {
     this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 0) + 1);
     this.#event("role.start", "SDK session started", role, input.taskId);
     try {
-      const output = await run({
+      const options: RoleRunOptions = {
         role, workspace, dataDir, model, env, abortController, resume: input.resume,
         sessionName: "cc-" + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12),
         resources: resources?.sdk, guidance: [input.guidance, ...(resources?.indexes ?? [])].filter(Boolean).join("\n"),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined
-      }, turn, event => {
+      };
+      const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
         this.#lastEvents.push(...summarizeSdkEvent(event, { at: new Date().toISOString(), role, taskId: input.taskId }));
         if (this.#lastEvents.length > 100) this.#lastEvents.splice(0, this.#lastEvents.length - 100);
         if (input.taskId && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
         }
-      });
+      };
+      const output = role === "router" && !this.#options.run
+        ? await (this.#router ??= openRoleRunner(options)).run(turn, observe)
+        : await run(options, turn, observe);
       this.#event("role.complete", "SDK session produced a result", role, input.taskId, output.durationMs);
       return output;
     } catch (error) {
+      if (role === "router") {
+        await this.#router?.close();
+        this.#router = undefined;
+      }
       if (error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
     } finally {

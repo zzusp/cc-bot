@@ -92,6 +92,7 @@ export async function startService(options: ServiceOptions) {
       clearInterval(timer);
       await active;
       await app.waitForWork();
+      await app.close();
       await web?.close();
       inbox.close();
       ledger.close();
