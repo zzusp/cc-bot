@@ -25,11 +25,14 @@ test("persist, deduplicate, preserve versions and don't skip a conversation boun
     assert.ok(gateway.receive({ ...msg("a", "chat-a", "edited"), attachments: [{ id: "img", kind: "image" }] }));
     assert.ok(gateway.receive(msg("b", "chat-b")));
     assert.ok(gateway.receive(msg("c")));
+    assert.equal(store.pendingCount(), 4);
+    assert.equal(store.message("fixture", "chat-a", "a")?.handedOffAt, undefined);
     const first = gateway.nextBatch(1);
     assert.equal(first[0]?.message.replyTo, "unavailable");
     assert.equal(first[0]?.receivedAt, moment);
     assert.ok(first[0]?.handedOffAt);
     gateway.acknowledge(first.map(e => e.sequence));
+    assert.equal(store.pendingCount(), 3);
     store.close();
 
     const reopened = new ChannelStore(path);

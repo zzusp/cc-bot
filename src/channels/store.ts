@@ -71,6 +71,11 @@ export class ChannelStore {
     }
   }
 
+  pendingCount(): number {
+    return (this.#db.prepare("SELECT count(*) AS count FROM channel_inbox WHERE acknowledged = 0")
+      .get() as { count: number }).count;
+  }
+
   nextBatch(limit: number): InboxEntry[] {
     if (!Number.isSafeInteger(limit) || limit < 1) return [];
     return this.#transaction(() => {
