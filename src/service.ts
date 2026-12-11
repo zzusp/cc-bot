@@ -51,6 +51,7 @@ export async function startService(options: ServiceOptions) {
     active = (async () => {
       const now = Date.now();
       await app.reconcileDeliveries();
+      await app.reconcileAssistance();
       if (ledger.modelAvailability() !== "available") {
         if (now < nextProbe) return;
         nextProbe = now + 60000;

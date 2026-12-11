@@ -83,6 +83,14 @@ export class TaskLedger {
     return rows.map(row => bodyOf<RecordedReceipt>(row)!);
   }
 
+  pendingAssistance(): RecordedReceipt[] {
+    const rows = this.#db.prepare(`
+      SELECT body FROM receipts
+      WHERE json_extract(body, '$.assistance') IS NOT NULL AND json_extract(body, '$.outcome')='unknown'
+    `).all() as BodyRow[];
+    return rows.map(row => bodyOf<RecordedReceipt>(row)!);
+  }
+
   tasksForMessage(source: SourceRef): Task[] {
     const rows = this.#db.prepare(`
       SELECT t.body
@@ -96,9 +104,8 @@ export class TaskLedger {
         SELECT 1 FROM receipts r
         WHERE json_extract(r.body, '$.taskId')=t.id
           AND json_extract(r.body, '$.outcome')='sent'
-          AND json_extract(r.body, '$.purpose')='reply'
-          AND json_extract(r.body, '$.source.channel')=?
-          AND json_extract(r.body, '$.source.conversationId')=?
+          AND coalesce(json_extract(r.body, '$.assistance.channel'), json_extract(r.body, '$.source.channel'))=?
+          AND coalesce(json_extract(r.body, '$.assistance.conversationId'), json_extract(r.body, '$.source.conversationId'))=?
           AND json_extract(r.body, '$.messageId')=?
       )
       ORDER BY t.rowid
@@ -131,22 +138,24 @@ export class TaskLedger {
   }
 
   record(taskId: string, event: TaskEvent): Task {
-    return this.#transaction(() => {
-      const task = this.#requireTask(taskId);
-      const id = event.id ?? randomUUID();
-      const old = this.#db.prepare("SELECT task_id FROM task_events WHERE id=?").get(id);
-      if (old) {
-        if (old.task_id !== taskId) throw new Error("Event belongs to a different task");
-        return task;
-      }
-      const at = timestamp(event.at);
-      const operation = { ...event, id, at, taskId } as LedgerEvent;
-      this.#apply(task, operation);
-      task.updatedAt = at;
-      this.#db.prepare("UPDATE tasks SET body=? WHERE id=?").run(JSON.stringify(task), taskId);
-      this.#append(operation);
+    return this.#transaction(() => this.#record(this.#requireTask(taskId), event));
+  }
+
+  #record(task: Task, event: TaskEvent): Task {
+    const taskId = task.id;
+    const id = event.id ?? randomUUID();
+    const old = this.#db.prepare("SELECT task_id FROM task_events WHERE id=?").get(id);
+    if (old) {
+      if (old.task_id !== taskId) throw new Error("Event belongs to a different task");
       return task;
-    });
+    }
+    const at = timestamp(event.at);
+    const operation = { ...event, id, at, taskId } as LedgerEvent;
+    this.#apply(task, operation);
+    task.updatedAt = at;
+    this.#db.prepare("UPDATE tasks SET body=? WHERE id=?").run(JSON.stringify(task), taskId);
+    this.#append(operation);
+    return task;
   }
 
   receipt(id: string): RecordedReceipt | undefined {
@@ -161,6 +170,7 @@ export class TaskLedger {
       if (current && (
         current.taskId !== next.taskId || current.purpose !== next.purpose ||
         !sameSource(current.source, next.source) ||
+        (current.assistance && next.assistance && !isDeepStrictEqual(current.assistance, next.assistance)) ||
         (current.recipientId !== undefined && next.recipientId !== undefined &&
           current.recipientId !== next.recipientId)
       )) {
@@ -171,6 +181,7 @@ export class TaskLedger {
         throw new Error("A sent receipt requires the channel message ID");
       }
       if (current?.recipientId && !next.recipientId) next.recipientId = current.recipientId;
+      if (current?.assistance) next.assistance = current.assistance;
       if (next.purpose === "reply") {
         const workEventId = current?.workEventId ?? next.workEventId;
         next.final = current?.final ?? next.final;
@@ -179,6 +190,16 @@ export class TaskLedger {
       if (current && isDeepStrictEqual({ ...next, at: current.at }, current)) return current;
       this.#db.prepare(`INSERT INTO receipts (id,body) VALUES (?,?)
         ON CONFLICT(id) DO UPDATE SET body=excluded.body`).run(next.id, JSON.stringify(next));
+      if (next.purpose === "assistance" && next.assistance && next.recipientId && !isTerminal(task)) {
+        if (next.outcome === "sent") {
+          const { nextStep, checkAt } = next.assistance;
+          this.#record(task, { id: "assistance:" + next.id, at: next.at, kind: "follow-up",
+            plan: { kind: "person", receiptId: next.id, assignee: next.recipientId, nextStep, checkAt } });
+        } else if (next.outcome === "failed") {
+          this.#record(task, { id: "assistance-failure:" + next.id, at: next.at, kind: "interrupted",
+            reason: "assistance-failed", detail: "Assistance to " + next.recipientId + " was not sent." });
+        }
+      }
       return next;
     });
   }
@@ -352,6 +373,7 @@ export class TaskLedger {
         if (plan.kind === "person") {
           const receipt = this.#sentReceipt(task, plan.receiptId, "assistance");
           if (receipt.recipientId !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
+          if (task.interruption?.reason === "assistance-failed") task.interruption = undefined;
         }
         if (plan.kind === "prerequisite") {
           if (plan.taskId === task.id) throw new Error("A task cannot depend on itself");
