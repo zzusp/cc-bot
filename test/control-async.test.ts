@@ -190,3 +190,24 @@ test("provider quota preserves both deferred and new original messages without a
     assert.equal(f.store.pendingControl(2, [])[0]?.result, undefined);
   } finally { await f.close(); }
 });
+
+test("an empty callback reply does not acknowledge the original or rerun the lookup", async t => {
+  const { open, sent } = await fixture(t);
+  let lookups = 0, callbacks = 0;
+  const f = open(async (opts, turn) => {
+    if (opts.role === "control") { lookups++; return result("control", "A facts"); }
+    if (!turn.evidence?.includes("A facts")) return lookup;
+    callbacks++;
+    return result("router", "", { action: "reply" });
+  });
+  try {
+    f.channels.receive(incoming("room-a", "A"));
+    assert.equal(await f.app.poll(), 1);
+    await f.app.waitForControl();
+    assert.equal(f.store.pendingCount(), 1);
+    assert.deepEqual(sent, []);
+    assert.equal(await f.app.poll(), 0);
+    await f.app.waitForControl();
+    assert.deepEqual([lookups, callbacks], [1, 1]);
+  } finally { await f.close(); }
+});

@@ -208,7 +208,8 @@ export class CCApplication {
     }, true);
     if (!this.#available()) return;
     if (!original()) return acknowledge();
-    await this.#applyDecision(entry, candidates, decision);
+    if ((decision.action === "reply" && !decision.text?.trim()) || !await this.#applyDecision(entry, candidates, decision))
+      throw new Error("No reply or task action was applied");
     acknowledge();
   }
 
@@ -335,7 +336,7 @@ export class CCApplication {
 
   async #applyDecision(entry: InboxEntry, candidates: Task[], decision: Decision) {
     const source = sourceOf(entry), text = entry.message.text;
-    if (decision.action === "ignore") return;
+    if (decision.action === "ignore") return true;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
     const operation = operationOf(entry);
     if (decision.action === "work") {
@@ -361,7 +362,8 @@ export class CCApplication {
       await this.#reply(source, decision.text, operation + ":reply", task);
     } else if (decision.action === "control") {
       throw new Error("Router has not decided how to use the Control result");
-    }
+    } else return false;
+    return true;
   }
 
   #controlEvidence(task: Task, source: SourceRef, exact: boolean, quote: boolean) {
