@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { script, page, style } from "./page.ts";
 
-export { summarizeSdkEvent } from "./sdk.ts";
+export { observeSdkEvents, summarizeSdkEvent } from "./sdk.ts";
 
 export const eventPageSize = 50;
 
