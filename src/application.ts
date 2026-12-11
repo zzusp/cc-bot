@@ -138,9 +138,18 @@ export class CCApplication {
 
   async reconcileDeliveries() {
     for (const receipt of this.ledger.pendingDeliveries()) {
-      const current = await this.channels.refresh(receipt.id);
-      if (current?.state !== "sent" || !current.messageId) continue;
-      this.ledger.recordReceipt({ ...receipt, outcome: "sent", messageId: current.messageId, at: new Date().toISOString() });
+      if (receipt.outcome !== "sent") {
+        const current = await this.channels.refresh(receipt.id);
+        if (current?.state === "failed") {
+          this.ledger.recordReceipt({ ...receipt, outcome: "failed", at: new Date().toISOString() });
+          this.#rememberReceipt(receipt.id, "delivery", "failed");
+          this.#event("channel.reply", "Channel rejected prior delivery", "router", receipt.taskId);
+          continue;
+        }
+        if (current?.state !== "sent" || !current.messageId) continue;
+        this.ledger.recordReceipt({ ...receipt, outcome: "sent", messageId: current.messageId, at: new Date().toISOString() });
+      }
+      this.#rememberReceipt(receipt.id, "delivery", "sent");
       const task = this.ledger.task(receipt.taskId);
       if (task?.phase === "completed" && task.work?.eventId === receipt.workEventId && task.review?.accepted !== false) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
@@ -311,8 +320,7 @@ export class CCApplication {
     const kind = delivery ? "delivery" : "reply";
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
-    this.#receipts.push({ id: receipt.id, kind, state, at: new Date().toISOString() });
-    if (this.#receipts.length > 100) this.#receipts.shift();
+    this.#rememberReceipt(receipt.id, kind, state);
     if (task) this.ledger.recordReceipt({
       id: receipt.id, taskId: task.id, source,
       outcome: state === "sent" ? "sent" : state === "failed" ? "failed" : "unknown",
@@ -320,6 +328,15 @@ export class CCApplication {
     });
     this.#event("channel.reply", state === "sent" ? "Channel confirmed delivery" : state, "router", task?.id);
     return receipt;
+  }
+
+  #rememberReceipt(
+    id: string, kind: "reply" | "delivery", state: "prepared" | "sent" | "failed" | "unknown"
+  ) {
+    const previous = this.#receipts.findIndex(receipt => receipt.id === id);
+    if (previous !== -1) this.#receipts.splice(previous, 1);
+    this.#receipts.push({ id, kind, state, at: new Date().toISOString() });
+    if (this.#receipts.length > 100) this.#receipts.shift();
   }
 
   #taskWorkspace(taskId: string) {
