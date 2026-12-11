@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { DeliveryReceipt, InboxEntry, InboundMessage } from "./types.ts";
+import type { ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage } from "./types.ts";
 
 type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null };
 
@@ -30,6 +30,12 @@ export class ChannelStore {
         UNIQUE (channel, conversation_id, message_id, kind, revision)
       );
       CREATE INDEX IF NOT EXISTS channel_inbox_pending ON channel_inbox (sequence) WHERE acknowledged = 0;
+      CREATE TABLE IF NOT EXISTS channel_control_lookup (
+        sequence INTEGER PRIMARY KEY,
+        intent TEXT NOT NULL,
+        result TEXT,
+        retry_at INTEGER NOT NULL DEFAULT 0
+      );
       CREATE TABLE IF NOT EXISTS channel_intake_pause (
         channel TEXT PRIMARY KEY, after_sequence INTEGER NOT NULL, paused_at INTEGER NOT NULL
       );
@@ -103,7 +109,9 @@ export class ChannelStore {
     return this.#transaction(() => {
       const rows = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at
         FROM channel_inbox AS inbox
-        WHERE acknowledged = 0 AND NOT EXISTS (
+        WHERE acknowledged = 0
+        AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)
+        AND NOT EXISTS (
           SELECT 1 FROM channel_intake_pause AS paused
           WHERE paused.channel = inbox.channel AND inbox.sequence > paused.after_sequence
         )
@@ -126,8 +134,45 @@ export class ChannelStore {
   acknowledge(sequences: readonly number[]): void {
     this.#transaction(() => {
       const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE sequence = ? AND handed_off_at IS NOT NULL`);
-      for (const sequence of sequences) accept.run(sequence);
+      const remove = this.#db.prepare("DELETE FROM channel_control_lookup WHERE sequence = ?");
+      for (const sequence of sequences) {
+        if (accept.run(sequence).changes) remove.run(sequence);
+      }
     });
+  }
+
+  deferControl(sequence: number, intent: ControlLookup): void {
+    this.#db.prepare(`INSERT INTO channel_control_lookup (sequence, intent)
+      SELECT sequence, ? FROM channel_inbox WHERE sequence = ? AND acknowledged = 0 AND handed_off_at IS NOT NULL
+      ON CONFLICT (sequence) DO NOTHING`).run(JSON.stringify(intent), sequence);
+  }
+
+  pendingControl(limit: number, active: readonly number[]) {
+    const rows = this.#db.prepare(`SELECT inbox.sequence, body, received_at, stored_at, handed_off_at, intent, result
+      FROM channel_control_lookup AS lookup JOIN channel_inbox AS inbox USING(sequence)
+      WHERE acknowledged = 0 AND retry_at <= ?
+        AND inbox.sequence NOT IN (SELECT value FROM json_each(?))
+      ORDER BY inbox.sequence LIMIT ?`).all(Date.now(), JSON.stringify(active), limit) as (Row & { intent: string; result: string | null })[];
+    return rows.map(row => ({ entry: entry(row), intent: JSON.parse(row.intent) as ControlLookup,
+      result: row.result === null ? undefined : JSON.parse(row.result) as ControlLookupResult }));
+  }
+
+  saveControlResult(sequence: number, result: ControlLookupResult): void {
+    this.#db.prepare("UPDATE channel_control_lookup SET result = ? WHERE sequence = ? AND result IS NULL")
+      .run(JSON.stringify(result), sequence);
+  }
+
+  delayControl(sequence: number, retryAt: number): void {
+    this.#db.prepare("UPDATE channel_control_lookup SET retry_at = ? WHERE sequence = ?").run(retryAt, sequence);
+  }
+
+  currentControlSource(sequence: number): boolean {
+    return !!this.#db.prepare(`SELECT 1 FROM channel_inbox AS original WHERE sequence = ? AND acknowledged = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM channel_inbox AS later WHERE later.channel = original.channel
+          AND later.conversation_id = original.conversation_id AND later.message_id = original.message_id
+          AND later.sequence > original.sequence AND original.kind = 'message' AND later.kind IN ('message', 'recall')
+      )`).get(sequence);
   }
 
   message(channel: string, conversationId: string, messageId: string): InboxEntry | undefined {

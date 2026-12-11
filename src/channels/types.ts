@@ -33,6 +33,17 @@ export interface InboxEntry {
   handedOffAt?: number;
 }
 
+export interface ControlLookup {
+  instruction: string;
+  candidates: { id: string; exact: boolean; quote: boolean }[];
+  taskId?: string;
+}
+
+export interface ControlLookupResult {
+  text: string;
+  at: string;
+}
+
 export interface SendIntent extends Destination {
   id: string;
   text: string;

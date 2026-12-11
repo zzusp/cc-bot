@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, lstat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
-import type { InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
+import type { ControlLookup, ControlLookupResult, InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
@@ -82,6 +82,12 @@ const reviewGuide = "Compare the Work report to the original request and require
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const sourceOf = ({ message }: InboxEntry): SourceRef =>
   ({ channel: message.channel, conversationId: message.conversationId, messageId: message.messageId });
+const quoteOf = (entry: InboxEntry) => entry.message.replyTo
+  ? { ...sourceOf(entry), messageId: entry.message.replyTo } : undefined;
+const requestReference = (entry: InboxEntry) => "Original channel request: " +
+  JSON.stringify({ source: sourceOf(entry), revision: entry.message.revision, quote: quoteOf(entry) });
+const operationOf = ({ message }: InboxEntry) =>
+  id([message.channel, message.conversationId, message.messageId, message.revision]);
 const inConversation = (a: SourceRef, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId;
 const taskSummary = (task: Task) => ({
@@ -96,6 +102,7 @@ type WorkObservation = { sessionId: string; observedAt: string; excerpt: string 
 export class CCApplication {
   readonly #options: ApplicationOptions;
   readonly #inFlight = new Map<string, Promise<void>>();
+  readonly #controlInFlight = new Map<number, Promise<void>>();
   readonly #lastEvents: ConsoleEvent[] = [];
   readonly #activeRoles = new Map<Role, number>();
   readonly #workObservations = new Map<string, WorkObservation>();
@@ -103,6 +110,7 @@ export class CCApplication {
   #routerId?: string;
   #router?: ReturnType<typeof openRoleRunner>;
   #busy = false;
+  #closed = false;
   #routerTurn: Promise<unknown> = Promise.resolve();
 
   constructor(options: ApplicationOptions) {
@@ -119,20 +127,89 @@ export class CCApplication {
   get channels() { return this.#options.channels; }
 
   async poll(limit = 15): Promise<number> {
-    if (this.#busy || this.ledger.modelAvailability() !== "available") return 0;
+    if (this.#busy || !this.#available()) return 0;
     this.#busy = true;
     try {
+      this.#wakeControl();
       const batch = this.channels.nextBatch(limit);
+      let processed = 0;
       for (const entry of batch) {
+        if (!this.#available()) break;
         this.#event("channel.inbox", "Message accepted from channel", undefined, undefined, entry.storedAt - entry.receivedAt);
         this.#event("router.queue", "Inbox to Router handoff", "router", undefined, Date.now() - entry.storedAt);
-        await this.#routeEntry(entry);
-        this.channels.acknowledge([entry.sequence]);
+        if (await this.#routeEntry(entry)) this.channels.acknowledge([entry.sequence]);
+        this.#wakeControl();
+        processed++;
       }
-      return batch.length;
+      return processed;
     } finally {
       this.#busy = false;
     }
+  }
+
+  #available(): boolean {
+    return !this.#closed && !this.#options.abortController?.signal.aborted && this.ledger.modelAvailability() === "available";
+  }
+
+  #wakeControl() {
+    const slots = 2 - this.#controlInFlight.size;
+    if (slots <= 0 || !this.#available()) return;
+    const store = this.channels.store;
+    for (const { entry, intent, result } of store.pendingControl(slots, [...this.#controlInFlight.keys()])) {
+      const running = this.#finishControl(entry, intent, result).catch(error => {
+        if (this.#available()) store.delayControl(entry.sequence, Date.now() + 60_000);
+        this.#event("control.error", error instanceof RoleRunError ? error.code : "Control request remains pending", "control", intent.taskId);
+      }).finally(() => this.#controlInFlight.delete(entry.sequence));
+      this.#controlInFlight.set(entry.sequence, running);
+    }
+  }
+
+  async #finishControl(entry: InboxEntry, intent: ControlLookup, prior: ControlLookupResult | undefined) {
+    const store = this.channels.store, { sequence } = entry;
+    const original = () => store.currentControlSource(sequence);
+    const acknowledge = () => this.channels.acknowledge([sequence]);
+    const operation = operationOf(entry);
+    if (!original() || store.receipt(operation + ":reply") || store.receipt(operation + ":assistance")) return acknowledge();
+    const source = sourceOf(entry), reference = requestReference(entry);
+    const snapshot = () => intent.candidates.flatMap(match => {
+      const task = this.ledger.task(match.id);
+      return task ? [{ task, evidence: this.#controlEvidence(task, source, match.exact, match.quote) }] : [];
+    });
+    const text = entry.message.text;
+    let result = prior;
+    if (!result) {
+      let answer: string;
+      try {
+        const checked = await this.#role("control", {
+          objective: intent.instruction, message: text, evidence: [reference, ...snapshot().map(x => x.evidence)]
+        }, { taskId: intent.taskId });
+        if (intent.taskId) this.ledger.record(intent.taskId, {
+          id: operation + ":control-session", kind: "link-session", role: "control", sessionId: checked.sessionId
+        });
+        answer = checked.text;
+      } catch (error) {
+        if (!this.#available()) return;
+        answer = "The read-only query did not return verified facts: " + (error instanceof RoleRunError ? error.code : "lookup-failed");
+      }
+      result = { text: answer, at: new Date().toISOString() };
+      store.saveControlResult(sequence, result);
+    }
+    if (!this.#available()) return;
+    if (!original()) return acknowledge();
+    const facts = snapshot(), candidates = facts.map(x => x.task), quote = quoteOf(entry);
+    const decision = await this.#askRouter({
+      objective: "Use the completed Control lookup to address this exact original question, not any newer message.",
+      message: text, evidence: [
+        reference, ...facts.map(x => x.evidence),
+        ...this.#recipientEvidence([source, ...(quote ? [quote] : []), ...candidates.flatMap(task => task.sources)]),
+        "Control answered the original request above at " + result.at + ". An observed Work excerpt is not a verified outcome.",
+        result.text
+      ]
+    }, true);
+    if (!this.#available()) return;
+    if (!original()) return acknowledge();
+    await this.#applyDecision(entry, candidates, decision);
+    acknowledge();
   }
 
   async patrol(at?: string): Promise<DueNotice | undefined> {
@@ -193,7 +270,15 @@ export class CCApplication {
     }
   }
 
-  async close() { await this.#router?.close(); }
+  async waitForControl() {
+    while (this.#controlInFlight.size) await Promise.all(this.#controlInFlight.values());
+  }
+
+  async close() {
+    this.#closed = true;
+    await this.waitForControl();
+    await this.#router?.close();
+  }
 
   async reconcileAssistance() {
     for (const pending of this.ledger.pendingAssistance()) {
@@ -221,7 +306,7 @@ export class CCApplication {
     const source = sourceOf(entry);
     const text = entry.message.text;
     const exact = this.ledger.tasksForMessage(source);
-    const quoteSource = entry.message.replyTo ? { ...source, messageId: entry.message.replyTo } : undefined;
+    const quoteSource = quoteOf(entry);
     const quote = quoteSource ? this.ledger.tasksForMessage(quoteSource) : [];
     const terms = text.normalize("NFKC").toLowerCase().match(/[a-z0-9_-]{2,}|[\p{Script=Han}]{2}/gu) ?? [];
     const candidatesByTitle = this.ledger.tasksInScope(source).sort((a, b) => {
@@ -229,32 +314,30 @@ export class CCApplication {
       return score(b) - score(a) || b.updatedAt.localeCompare(a.updatedAt);
     }).slice(0, 8);
     const candidates = [...new Map([...exact, ...quote, ...candidatesByTitle].map(task => [task.id, task])).values()];
-    const request = JSON.stringify({ source, revision: entry.message.revision, quote: quoteSource });
-    const requestReference = "Original channel request: " + request;
     const recipients = this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []), ...candidates.flatMap(task => task.sources)]);
     const turn: Turn = { objective: "Understand and process this channel message.", message: text,
-      evidence: [...candidates.map(describe), requestReference, ...recipients] };
-    let decision = await this.#askRouter(turn);
+      evidence: [...candidates.map(describe), requestReference(entry), ...recipients] };
+    const decision = await this.#askRouter(turn, true);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
-      const facts = (selected ? [selected, ...candidates.filter(x => x !== selected)] : candidates).map(candidate =>
-        this.#controlEvidence(this.ledger.task(candidate.id) ?? candidate, source,
-          exact.some(task => task.id === candidate.id), quote.some(task => task.id === candidate.id))
-      );
-      const result = await this.#role("control", {
-        objective: decision.instruction ?? "Find the appropriate recorded task and latest facts for this request. Combine the available independent facts and return a concise evidence summary.",
-        message: text, evidence: [requestReference, ...facts]
-      }, { taskId: selected?.id });
-      if (selected) this.ledger.record(selected.id, { kind: "link-session", role: "control", sessionId: result.sessionId });
-      decision = await this.#askRouter({ ...turn, evidence: [
-        requestReference, ...facts, ...recipients,
-        "Control answered the original request above. Treat its answer as evidence; an observed Work excerpt is not a verified outcome.",
-        result.text
-      ] });
+      this.channels.store.deferControl(entry.sequence, {
+        taskId: selected?.id,
+        instruction: decision.instruction ?? "Find the appropriate recorded task and latest facts for this request. Combine the available independent facts and return a concise evidence summary.",
+        candidates: (selected ? [selected, ...candidates.filter(x => x !== selected)] : candidates).map(candidate => ({
+          id: candidate.id, exact: exact.some(x => x.id === candidate.id), quote: quote.some(x => x.id === candidate.id)
+        }))
+      });
+      return false;
     }
+    await this.#applyDecision(entry, candidates, decision);
+    return true;
+  }
+
+  async #applyDecision(entry: InboxEntry, candidates: Task[], decision: Decision) {
+    const source = sourceOf(entry), text = entry.message.text;
     if (decision.action === "ignore") return;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
-    const operation = id([source.channel, source.conversationId, source.messageId, entry.message.revision]);
+    const operation = operationOf(entry);
     if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
@@ -367,8 +450,9 @@ export class CCApplication {
       }
     }));
   }
-  #askRouter(turn: Turn): Promise<Decision> {
+  #askRouter(turn: Turn, requireAvailable = false): Promise<Decision> {
     const next = this.#routerTurn.then(async () => {
+      if (requireAvailable && !this.#available()) throw new RoleRunError("router-paused");
       const result = await this.#role("router", turn, {
         resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide
       });
