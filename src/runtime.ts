@@ -1,0 +1,66 @@
+import { isAbsolute, join } from "node:path";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { Query, SDKUserMessage, Options } from "@anthropic-ai/claude-agent-sdk";
+
+const read = ["Read", "Glob", "Grep", "Skill"] as const;
+const peer = ["ListAgents", "SendMessage"] as const;
+const parallel = ["Agent", "Workflow"] as const;
+
+const roles = {
+  router: {
+    tools: [...read, ...peer],
+    instructions: "You are Router. Interpret the request, choose the task or next action, and decide what to communicate. Ask Control for facts or approved task operations; give business work to Work."
+  },
+  control: {
+    tools: [...read, ...peer, ...parallel],
+    instructions: "You are Control. Find the facts and carry out the stated task administration. Return evidence or a real receipt; do not decide for Router or communicate externally."
+  },
+  work: {
+    tools: [...read, ...peer, ...parallel, "Write", "Edit", "Bash"],
+    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. Use parallel agents for independent parts; keep shared writes in one place."
+  },
+  review: {
+    tools: [...read, ...peer, ...parallel],
+    instructions: "You are a temporary reviewer. Check the result against the user's request. Return an accepted result to Router, or return the specific gap to the original Work."
+  }
+} as const;
+
+export type Role = keyof typeof roles;
+
+export interface SessionOptions {
+  role: Role;
+  workspace: string;
+  dataDir: string;
+  input: string | AsyncIterable<SDKUserMessage>;
+  model?: string;
+  resume?: string;
+  env?: NodeJS.ProcessEnv;
+  abortController?: AbortController;
+  maxTurns?: number;
+}
+
+export function startSession({
+  role, workspace, dataDir, input, model, resume, env = process.env, abortController, maxTurns
+}: SessionOptions): Query {
+  if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
+    throw new TypeError("workspace and dataDir must be absolute paths");
+  }
+  const profile = roles[role];
+  const options: Options = {
+    cwd: workspace,
+    env: { ...env, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
+    settingSources: [],
+    systemPrompt: { type: "preset", preset: "claude_code", append: profile.instructions },
+    tools: [...profile.tools],
+    allowedTools: ["Read", "Glob", "Grep"],
+    permissionMode: "default",
+    permissionPrompts: "none",
+    includePartialMessages: true,
+    ...(model && { model }),
+    ...(resume && { resume }),
+    ...(abortController && { abortController }),
+    ...(maxTurns !== undefined && { maxTurns })
+  };
+
+  return query({ prompt: input, options });
+}

@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { startSession } from "../src/runtime.ts";
+
+async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>) {
+  const dataDir = await mkdtemp(join(tmpdir(), "cc-bot-sdk-"));
+  const workspace = join(dataDir, "work");
+  await mkdir(workspace);
+  const requests: any[] = [];
+  const server = createServer(async (req, res) => {
+    try {
+      if (!req.url?.startsWith("/v1/messages")) {
+        res.writeHead(404).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (req.url.startsWith("/v1/messages/count_tokens")) {
+        res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":30}');
+        return;
+      }
+      const n = requests.push(body);
+      const content = response(body, n);
+      const textBlock = content.type === "text";
+      const block = textBlock ? { type: "text", text: "" } : { ...content, input: {} };
+      const delta = textBlock
+        ? { type: "text_delta", text: content.text }
+        : { type: "input_json_delta", partial_json: JSON.stringify(content.input) };
+      const events = [
+        ["message_start", { message: {
+          id: "msg_fixture_" + n, type: "message", role: "assistant", content: [],
+          model: body.model, stop_reason: null, stop_sequence: null,
+          usage: { input_tokens: 30, output_tokens: 1 }
+        } }],
+        ["content_block_start", { index: 0, content_block: block }],
+        ["content_block_delta", { index: 0, delta }],
+        ["content_block_stop", { index: 0 }],
+        ["message_delta", { delta: { stop_reason: textBlock ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 8 } }],
+        ["message_stop", {}]
+      ];
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      for (const [type, event] of events) {
+        res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event as object }) + "\n\n");
+      }
+      res.end();
+    } catch {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE|CLAUDE_CONFIG_DIR|CC_BOT_)/i.test(key)
+    && !/^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$/i.test(key)));
+  Object.assign(env, {
+    ANTHROPIC_BASE_URL: "http://127.0.0.1:" + (server.address() as AddressInfo).port,
+    ANTHROPIC_API_KEY: "sk-ant-local-fixture",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_TELEMETRY: "1",
+    NO_PROXY: "127.0.0.1"
+  });
+  return { workspace, dataDir, env, requests, model: "claude-sonnet-4-6" };
+}
+
+test("official SDK streams a native Read result and keeps the SDK session ID on resume", { timeout: 60000 }, async (t) => {
+  let path: string;
+  const f = await fixture(t, (_, n) => {
+    if (n === 1) return { type: "tool_use", id: "toolu_fixture_read", name: "Read", input: { file_path: path } };
+    return { type: "text", text: n === 2 ? "Read finished" : "Resumed" };
+  });
+  path = join(f.workspace, "sample.txt");
+  await writeFile(path, "cc-bot-real-read-fixture\n");
+  const first = startSession({ ...f, role: "work", input: "Read sample.txt", maxTurns: 4 });
+  let id: string | undefined;
+  let result: string | undefined;
+  let sawStream = false;
+  for await (const e of first) {
+    if (e.type === "system" && e.subtype === "init") id = e.session_id;
+    if (e.type === "stream_event") sawStream = true;
+    if (e.type === "result" && e.subtype === "success") result = e.result;
+  }
+  assert.ok(id);
+  assert.equal(result, "Read finished");
+  assert.ok(sawStream);
+  assert.ok(f.requests[0].tools.some((x: { name: string }) => x.name === "Read"));
+  assert.ok(f.requests[0].tools.every((x: { name: string }) => !x.name.startsWith("mcp__")));
+  assert.match(JSON.stringify(f.requests[1].messages), /cc-bot-real-read-fixture/);
+  let resumed: string | undefined;
+  for await (const e of startSession({ ...f, role: "work", resume: id, input: "Continue the same session" })) {
+    if (e.type === "system" && e.subtype === "init") assert.equal(e.session_id, id);
+    if (e.type === "result" && e.subtype === "success") resumed = e.result;
+  }
+  assert.equal(resumed, "Resumed");
+  assert.match(JSON.stringify(f.requests[2].messages), /Read finished/);
+});
+
+test("the review role does not offer shell or write tools to the model", { timeout: 60000 }, async (t) => {
+  const f = await fixture(t, () => ({ type: "text", text: "Review connected" }));
+  let result: string | undefined;
+  for await (const event of startSession({ ...f, role: "review", input: "Confirm the review role" })) {
+    if (event.type === "result" && event.subtype === "success") result = event.result;
+  }
+  assert.equal(result, "Review connected");
+  const toolNames = f.requests[0].tools.map((x: { name: string }) => x.name);
+  assert.ok(toolNames.includes("Read"));
+  assert.equal(toolNames.some((name: string) => /^(Bash|Write|Edit|mcp__)/.test(name)), false);
+});
