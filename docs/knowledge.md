@@ -1,0 +1,27 @@
+# Knowledge in a CC Bot instance
+
+The instance data directory contains three independent sources:
+
+| Path under `knowledge/` | Canonical records |
+| --- | --- |
+| `memory/entries/` | Shared Markdown entries, one durable topic per file |
+| `contacts/people/` | Private Markdown profiles, one stable person ID per file |
+| `skillset/skills/` | Native SDK skills, one `<slug>/SKILL.md` per skill |
+
+Start from empty directories. No files or data from another bot are required. The source Markdown file is authoritative. Memory and contact records put a title and a short lookup description before the body:
+
+```md
+# Example topic
+
+> A brief description for the index.
+
+The record begins here.
+```
+
+Use the same contact file when a known person's details change rather than adding a second file. Keep verified identity, roles and preferences in a profile; team-wide conventions belong in memory, and temporary assignments in the task ledger. The Router can use the matching facts in a response; the private profile body is not a message attachment.
+
+`openKnowledge(dataDir)` creates the directories and derives the two `index.md` files from the record headers. Read the applicable index with native Read/Grep, then open only relevant records. Change the record with native Write/Edit; after a maintenance operation completes, the host calls `refreshIndexes()`. Do not edit a generated index or put the corpus into the system prompt.
+
+`knowledge.session(role)` provides native SDK configuration and `indexPaths` to mention in the prompt. Pass the configuration keys to the existing session entry, retaining `settingSources: []` and the built-in `Skill` tool. This opts into the instance's local skill plugin without importing personal settings or MCP definitions. Skill names are namespaced as `cc-bot-knowledge:<slug>`; metadata comes from the SDK's normal discovery and the body is loaded when the skill is invoked. For a long-running session, use the SDK's native reload method after changing skills, or resume with the same plugin.
+
+The contact index and directory are supplied only to Router. This is a context boundary, not OS-level workspace isolation.
