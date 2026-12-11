@@ -1,0 +1,192 @@
+export const page = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CC Bot 运行看板</title>
+<link rel="stylesheet" href="/console.css">
+<script src="/console.js" defer></script>
+</head>
+<body>
+<main>
+<header class="masthead">
+<div><p class="eyebrow">CC BOT / OPERATOR</p><h1>运行看板</h1></div>
+<p id="connection" class="tag" role="status">正在连接</p>
+</header>
+<section aria-labelledby="role-heading">
+<h2 id="role-heading">会话角色</h2><div id="roles" class="grid"></div>
+</section>
+<div class="overview">
+<section aria-labelledby="inbox-heading">
+<h2 id="inbox-heading">收件箱</h2><div id="inbox" class="grid"></div>
+</section>
+<section aria-labelledby="receipt-heading">
+<h2 id="receipt-heading">渠道回执</h2><ul id="receipts" class="records"></ul>
+</section>
+</div>
+<section aria-labelledby="task-heading">
+<h2 id="task-heading">近期任务</h2><ul id="tasks" class="records"></ul>
+</section>
+<section aria-labelledby="event-heading">
+<div class="section-head"><h2 id="event-heading">事件与耗时</h2><button id="earlier" hidden>查看更早事件</button></div>
+<p id="history-status" role="status"></p><ul id="events" class="records"></ul>
+</section>
+</main>
+</body>
+</html>`;
+
+export const style = `
+:root{
+color-scheme:light dark;--bg:#f3f5f2;--surface:#fff;--ink:#182522;--muted:#526360;--line:#d7e1dc;
+--accent:#006d59;--accent-bg:#e5f4ef;--bad:#9f2c3d;--bad-bg:#faecee;--pending:#86530a;--pending-bg:#fff1d6;
+font-family:system-ui,-apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif;
+}
+@media(prefers-color-scheme:dark){:root{--bg:#111817;--surface:#18221f;--ink:#e7f0ec;--muted:#a5b9af;--line:#35443e;--accent:#7cdbbf;--accent-bg:#233e34;--bad:#ffb9c1;--bad-bg:#49252d;--pending:#ffd695;--pending-bg:#47391f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);line-height:1.5}
+main{width:min(1120px,100%);margin:auto;padding:36px 24px 64px}
+.masthead,.section-head,.record{display:flex;justify-content:space-between;align-items:flex-start;gap:18px}
+.masthead{border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:28px}
+.eyebrow{color:var(--accent);font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.12em;margin:0 0 8px}
+h1{font-size:36px;line-height:1.15;margin:0;letter-spacing:-.035em}
+h2{font-size:17px;margin:0 0 12px}
+section{margin:0 0 24px;min-width:0}
+.grid,.overview{display:grid;gap:12px}
+.grid{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+.overview{grid-template-columns:minmax(210px,1fr) minmax(280px,2fr);gap:20px}
+.card,.record,.empty{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.card{display:grid;gap:4px}
+.card strong{font-size:19px}
+small,.meta,.empty,#history-status{color:var(--muted)}
+.records{list-style:none;display:grid;gap:8px;padding:0;margin:0}
+.record strong,.meta{overflow-wrap:anywhere}
+.record aside{flex-shrink:0;text-align:right}
+.meta{font-size:13px;line-height:1.6}
+.tag{display:inline-block;background:var(--accent-bg);color:var(--accent);font-weight:600;font-size:12px;padding:3px 8px;border-radius:5px;margin:0;white-space:nowrap}
+.tag[data-tone="bad"]{background:var(--bad-bg);color:var(--bad)}
+.tag[data-tone="pending"]{background:var(--pending-bg);color:var(--pending)}
+button{font:inherit;background:var(--surface);color:var(--accent);border:1px solid var(--line);border-radius:7px;padding:4px 10px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.65;cursor:default}
+#history-status:empty{display:none}
+@media(max-width:620px){main{padding:24px 14px 48px}.overview{grid-template-columns:1fr;gap:0}h1{font-size:29px}.record{gap:8px}.record aside{text-align:left;white-space:normal}}
+`;
+
+export const script = `
+"use strict";
+const $ = id => document.getElementById(id);
+const map = (value, options) => Object.hasOwn(options, value) ? options[value] : value;
+const roles = {router:"Router",control:"Control",work:"Work",review:"审核"};
+const roleState = {idle:"空闲",running:"运行中",starting:"启动中",stopped:"已停止",paused:"已暂停",failed:"失败"};
+const taskState = {queued:"已入队",running:"执行中",working:"执行中",reviewing:"待审",completed:"执行完成",closed:"已关闭",cancelled:"已取消",waiting:"待跟进",delivered:"已交付"};
+const receiptKind = {reply:"回复",assistance:"协助",delivery:"交付"};
+const receiptState = {prepared:"仅已登记",sent:"渠道确认发送",failed:"发送失败",unknown:"效果未确认"};
+const eventState = {running:"运行中",completed:"已完成",failed:"失败",stopped:"已停止"};
+const sources = {provider:"供应商",sdk:"SDK",host:"应用",estimated:"估算"};
+const time = value => value ? new Date(value).toLocaleString("zh-CN", {hour12:false}) : "";
+const count = n => n.toLocaleString("zh-CN");
+const el = (tag, value, cls) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (value !== undefined) node.textContent = value;
+  return node;
+};
+function status(label, kind) {
+  const node = el("span", label, "tag");
+  if (kind === "failed") node.dataset.tone = "bad";
+  if (["prepared", "unknown", "waiting", "queued", "stopped"].includes(kind)) node.dataset.tone = "pending";
+  return node;
+}
+function card(name, value, note) {
+  const item = el("div", undefined, "card");
+  item.append(el("small", name), el("strong", value));
+  if (note) item.append(el("small", note));
+  return item;
+}
+function row(label, details, badge) {
+  const item = el("li", undefined, "record");
+  const content = el("div");
+  content.append(el("strong", label));
+  if (details.length) content.append(el("div", details.join(" · "), "meta"));
+  item.append(content);
+  if (badge) {
+    const side = el("aside");
+    side.append(badge);
+    item.append(side);
+  }
+  return item;
+}
+const tokens = usage => {
+  if (!usage) return [];
+  const fields = [["inputTokens","输入"],["outputTokens","输出"],["cacheReadTokens","缓存读取"],["cacheWriteTokens","缓存写入"]];
+  return fields.filter(([key]) => typeof usage[key] === "number")
+    .map(([key, label]) => map(usage.source, sources) + label + " " + count(usage[key]) + " tokens");
+};
+const items = (id, rows, empty, tag = "li") => $(id).replaceChildren(...(rows.length ? rows : [el(tag, empty, "empty")]));
+let etag = null, current = [], archived = [], before, loadedHistory = false;
+function renderEvents() {
+  const seen = new Set();
+  const events = [...current, ...archived].filter(e => !seen.has(e.id) && seen.add(e.id));
+  items("events", events.map(e => {
+    const details = [time(e.at), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && "请求 " + e.requestId,
+      e.callId && "调用 " + e.callId,
+      typeof e.timingMs === "number" && (e.timingSource ? map(e.timingSource, sources) + " " : "") + count(e.timingMs) + " ms",
+      e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)
+        + (typeof e.compact.afterTokens === "number" ? " → " + count(e.compact.afterTokens) : "") + " tokens",
+      e.code, ...tokens(e.usage)].filter(Boolean);
+    return row(e.label, details, e.state ? status(map(e.state, eventState), e.state) : null);
+  }), "暂无运行事件");
+}
+function render(value) {
+  items("roles", value.roles.map(r => card(map(r.role, roles), map(r.status, roleState), time(r.since))), "暂无会话状态", "div");
+  items("inbox", value.inbox ? [card("排队中", count(value.inbox.queued)), card("处理中", count(value.inbox.processing))] : [], "暂无队列信息", "div");
+  items("tasks", value.tasks.map(t => row(t.title, [t.id, time(t.updatedAt)].filter(Boolean), status(map(t.status, taskState), t.status))), "暂无任务");
+  items("receipts", value.receipts.map(r => row(map(r.kind, receiptKind), [time(r.at), r.id].filter(Boolean), status(map(r.state, receiptState), r.state))), "暂无渠道回执");
+  if (loadedHistory) {
+    const ids = new Set(value.events.map(e => e.id));
+    archived = current.filter(e => !ids.has(e.id)).concat(archived);
+  }
+  current = value.events;
+  if (!loadedHistory) before = current.at(-1)?.id;
+  $("earlier").hidden = !value.hasHistory || loadedHistory && !before;
+  renderEvents();
+}
+async function refresh() {
+  try {
+    const response = await fetch("/api/snapshot", {headers: etag ? {"If-None-Match":etag} : {}});
+    if (response.status !== 304) {
+      if (!response.ok) throw Error("Unavailable");
+      render(await response.json());
+      etag = response.headers.get("ETag");
+    }
+    $("connection").textContent = "在线";
+    $("connection").dataset.tone = "";
+  } catch {
+    $("connection").textContent = "暂无法刷新";
+    $("connection").dataset.tone = "bad";
+  } finally {
+    setTimeout(refresh, 2500);
+  }
+}
+$("earlier").addEventListener("click", async () => {
+  $("earlier").disabled = true;
+  const recent = current;
+  try {
+    const response = await fetch("/api/events" + (before ? "?before=" + encodeURIComponent(before) : ""));
+    if (!response.ok) throw Error("Unavailable");
+    const page = await response.json();
+    if (!loadedHistory) archived = recent.concat(archived);
+    archived.push(...page.events);
+    before = page.nextCursor;
+    loadedHistory = true;
+    $("earlier").hidden = !before;
+    $("history-status").textContent = before ? "" : "已到最早可读事件";
+    renderEvents();
+  } catch {
+    $("history-status").textContent = "暂无法读取历史";
+  } finally {
+    $("earlier").disabled = false;
+  }
+});
+refresh();
+`;

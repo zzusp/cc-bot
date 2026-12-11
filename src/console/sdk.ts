@@ -1,0 +1,69 @@
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ConsoleEvent } from "./index.ts";
+
+type EventContext = Pick<ConsoleEvent, "at" | "role" | "taskId" | "requestId">;
+
+export function summarizeSdkEvent(message: SDKMessage, context: EventContext): ConsoleEvent[] {
+  if (message.type === "assistant") {
+    return message.message.content.flatMap(block => block.type === "tool_use" ? [{
+      ...context, id: message.uuid + ":" + block.id, kind: "tool.call", label: block.name,
+      callId: block.id, state: "running" as const
+    }] : []);
+  }
+  if (message.type === "user" && Array.isArray(message.message.content)) {
+    return message.message.content.flatMap(block => block.type === "tool_result" ? [{
+      ...context, id: "result:" + block.tool_use_id, kind: "tool.result", label: "工具结果",
+      callId: block.tool_use_id, state: block.is_error ? "failed" as const : "completed" as const
+    }] : []);
+  }
+  if (message.type === "stream_event") {
+    const event = message.event;
+    if (event.type === "message_start") return [{
+      ...context, id: message.uuid, kind: "model.response", label: "模型响应开始",
+      timingMs: message.ttft_ms, timingSource: "sdk",
+      usage: {
+        source: "provider", inputTokens: event.message.usage.input_tokens,
+        cacheReadTokens: event.message.usage.cache_read_input_tokens ?? undefined,
+        cacheWriteTokens: event.message.usage.cache_creation_input_tokens ?? undefined
+      }
+    }];
+    if (event.type === "message_delta" && event.usage.output_tokens !== undefined) return [{
+      ...context, id: message.uuid, kind: "model.output", label: "模型输出用量",
+      usage: { source: "provider", outputTokens: event.usage.output_tokens }
+    }];
+    if (event.type === "message_stop") return [{
+      ...context, id: message.uuid, kind: "model.end", label: "模型响应结束"
+    }];
+    return [];
+  }
+  if (message.type === "result") return [{
+    ...context, id: message.uuid, kind: "session.result", label: "SDK 回合结束",
+    state: message.subtype === "success" && !message.is_error ? "completed" : "failed",
+    code: message.subtype === "success" ? undefined : message.subtype,
+    timingMs: message.duration_ms, timingSource: "sdk"
+  }];
+  if (message.type !== "system") return [];
+  switch (message.subtype) {
+    case "init":
+      return [{ ...context, id: message.uuid, kind: "session.start", label: "会话已启动" }];
+    case "task_started":
+    case "task_notification": {
+      const state = message.subtype === "task_started" ? "running" : message.status;
+      return [{
+        ...context, id: message.uuid, kind: "sdk." + message.subtype, label: "SDK 后台工作",
+        callId: message.tool_use_id, state
+      }];
+    }
+    case "compact_boundary":
+      return [{
+        ...context, id: message.uuid, kind: "session.compact", label: "SDK 上下文压缩",
+        timingMs: message.compact_metadata.duration_ms, timingSource: "sdk",
+        compact: {
+          trigger: message.compact_metadata.trigger, beforeTokens: message.compact_metadata.pre_tokens,
+          afterTokens: message.compact_metadata.post_tokens
+        }
+      }];
+    default:
+      return [];
+  }
+}
