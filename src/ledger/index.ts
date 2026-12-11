@@ -43,6 +43,8 @@ export class TaskLedger {
       );
       CREATE INDEX IF NOT EXISTS task_events_task ON task_events (task_id, seq);
       CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS receipts_task_recent
+        ON receipts (json_extract(body, '$.taskId'), json_extract(body, '$.at') DESC);
       CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS due_acknowledgements (id TEXT PRIMARY KEY, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS model_availability (
@@ -169,6 +171,17 @@ export class TaskLedger {
 
   receipt(id: string): RecordedReceipt | undefined {
     return bodyOf<RecordedReceipt>(this.#db.prepare("SELECT body FROM receipts WHERE id=?").get(id) as BodyRow | undefined);
+  }
+
+  recentReceiptsInScope(taskId: string, scope: Pick<SourceRef, "channel" | "conversationId">): RecordedReceipt[] {
+    const rows = this.#db.prepare(`
+      SELECT body FROM receipts
+      WHERE json_extract(body, '$.taskId')=?
+        AND coalesce(json_extract(body, '$.assistance.channel'), json_extract(body, '$.source.channel'))=?
+        AND coalesce(json_extract(body, '$.assistance.conversationId'), json_extract(body, '$.source.conversationId'))=?
+      ORDER BY json_extract(body, '$.at') DESC, rowid DESC LIMIT 4
+    `).all(taskId, scope.channel, scope.conversationId) as BodyRow[];
+    return rows.map(row => bodyOf<RecordedReceipt>(row)!);
   }
 
   recordReceipt(receipt: Receipt): RecordedReceipt {

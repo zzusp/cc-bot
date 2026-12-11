@@ -46,6 +46,8 @@ test("work, review and real delivery are separate durable facts", async t => {
   assert.throws(() => db.record("t", { kind: "delivered", receiptId: "wrong-room" }), /No confirmed/);
   const receipt = db.recordReceipt({ id: "send", taskId: "t", source, outcome: "sent",
     messageId: "reply", at: at(8) });
+  assert.deepEqual(db.recentReceiptsInScope("t", source).map(({ id, outcome }) => [id, outcome]),
+    [["send", "sent"], ["late", "unknown"]]);
 
   assert.equal(db.task("t")?.phase, "completed");
   assert.throws(() => db.record("elsewhere", { kind: "delivered", receiptId: receipt.id }), /No confirmed/);

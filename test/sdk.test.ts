@@ -266,19 +266,26 @@ test("SDK structured output returns the role decision to the Host", { timeout: 4
 });
 
 test("actual SDK roles and durable ledger deliver a channel work result end to end", { timeout: 60000 }, async t => {
+  const progressQuestion = "What is the latest verified fixture progress?";
+  const controlAnswer = "Control found the confirmed channel result.";
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     if (system.includes("You are Work")) return { type: "text", text: "The requested fixture was verified." };
+    if (system.includes("You are Control")) return { type: "text", text: controlAnswer };
     if (system.includes("You are a temporary reviewer")) return {
       type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
       input: { accepted: true, reason: "The original fixture is verified." }
     };
-    const afterReview = JSON.stringify(request.messages).includes("passed temporary review");
+    const current = JSON.stringify(request.messages.at(-1));
+    const afterReview = current.includes("passed temporary review");
+    const progress = current.includes(progressQuestion);
     return {
       type: "tool_use",
-      id: afterReview ? "toolu_deliver_001" : "toolu_route_001",
+      id: progress ? "toolu_progress_" + Number(current.includes(controlAnswer)) : afterReview ? "toolu_deliver_001" : "toolu_route_001",
       name: "StructuredOutput",
-      input: afterReview ? { action: "reply", text: "Verified fixture" } :
+      input: progress ? current.includes(controlAnswer) ? { action: "reply", text: "The fixture was verified and delivered." } :
+        { action: "control", instruction: "Look at original Work and the confirmed channel receipt." } :
+        afterReview ? { action: "reply", text: "Verified fixture" } :
         { action: "work", title: "Fixture", instruction: "Verify the fixture" }
     };
   });
@@ -290,11 +297,14 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   const ledger = new TaskLedger(join(ledgerDir, "tasks.sqlite"));
   t.after(async () => { store.close(); ledger.close(); await rm(ledgerDir, { recursive: true, force: true }); });
   const delivered: string[] = [];
+  const replyTargets: (string | undefined)[] = [];
   const channels = new ChannelGateway({ store, adapters: [{
     id: "fixture",
     async send(intent) {
       delivered.push(intent.text);
-      return { id: intent.id, state: "sent", messageId: "native-result", channel: intent.channel, conversationId: intent.conversationId };
+      replyTargets.push(intent.replyTo);
+      return { id: intent.id, state: "sent", messageId: delivered.length === 1 ? "native-result" : "native-progress-reply",
+        channel: intent.channel, conversationId: intent.conversationId };
     }
   }] });
   const app = new CCApplication({ ...f, channels, ledger });
@@ -306,7 +316,6 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   });
   assert.equal(await app.poll(), 1);
   await app.waitForWork();
-  await app.close();
   assert.deepEqual(delivered, ["Verified fixture"]);
   const [task] = ledger.tasks();
   assert.equal(task!.phase, "delivered");
@@ -339,6 +348,26 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     assert.ok(same.every(event => event.role === start.role));
   }
   assert.ok(!JSON.stringify(snapshot).includes("The requested fixture was verified."));
+  ledger.createTask({ id: "different-room-task", title: "Unrelated private fixture",
+    source: { channel: "fixture", conversationId: "other-room", messageId: "private-original" } });
+  channels.receive({
+    channel: "fixture", conversationId: "fixture-room", messageId: "fixture-progress", replyTo: "native-result",
+    senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: progressQuestion
+  });
+  assert.equal(await app.poll(), 1);
+  assert.deepEqual(delivered, ["Verified fixture", "The fixture was verified and delivered."]);
+  assert.deepEqual(replyTargets, ["fixture-original", "fixture-progress"]);
+  const control = f.requests.find(request => JSON.stringify(request.system).includes("You are Control"));
+  assert.ok(control);
+  const facts = JSON.stringify(control.messages);
+  assert.match(facts, /fixture-progress/);
+  assert.match(facts, /quoted-message-or-sent-receipt/);
+  assert.match(facts, /workEventId/);
+  assert.match(facts, /native-result/);
+  assert.match(facts, /The requested fixture was verified/);
+  assert.doesNotMatch(facts, /different-room-task|private-original/);
+  assert.ok(control.tools.every((tool: {name: string}) => !tool.name.startsWith("mcp__")));
+  await app.close();
 });
 
 test("resident SDK runner serves two turns without reopening the process", { timeout: 45000 }, async t => {
