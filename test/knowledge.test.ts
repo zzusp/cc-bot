@@ -142,6 +142,14 @@ test("the native SDK discovers instance skill metadata and reads the body only w
   assert.ok(!requests[0].includes(bodyMarker));
   assert.ok(requests[1].includes(bodyMarker));
   assert.ok(!requests[0].includes("mcp__"));
+  const writeResults = requests.slice(2).flatMap((raw) => {
+    const blocks = JSON.parse(raw).messages.flatMap((message: { content: unknown }) =>
+      Array.isArray(message.content) ? message.content : []);
+    return blocks.filter((block: { type: string; tool_use_id?: string }) =>
+      block.type === "tool_result" && ["toolu_fixture_2", "toolu_fixture_3"].includes(block.tool_use_id ?? ""));
+  });
+  assert.equal(new Set(writeResults.map((block) => block.tool_use_id)).size, 2);
+  assert.deepEqual(writeResults.filter((block) => block.is_error).map((block) => block.content), []);
   await k.refreshIndexes();
   assert.match(await readFile(k.memoryIndexPath, "utf8"), /Native entry.*Demo memory/);
   assert.match(await readFile(k.contactsIndexPath, "utf8"), /Native person.*Demo contact/);
