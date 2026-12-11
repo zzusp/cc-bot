@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CCApplication } from "../src/application.ts";
 import { ChannelGateway, ChannelStore } from "../src/channels/index.ts";
 import type { ChannelAdapter, SendIntent, InboundMessage } from "../src/channels/index.ts";
@@ -113,4 +114,52 @@ test("model quota pauses Router but does not lose intake", async t => {
   f.ledger.setModelAvailability("available");
   assert.equal(await f.app.poll(), 2);
   assert.equal(calls, 3);
+});
+
+test("Control sees a bounded current Work observation, not a completion or a child transcript", async t => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const waiting = "One fixture check passed; the actual verification is still running.";
+  let controlFacts: any;
+  const f = await fixture(t, async (options, turn, observe) => {
+    if (options.role === "work") {
+      observe?.({ type: "system", subtype: "init", session_id: "live-work" } as SDKMessage);
+      observe?.({ type: "assistant", session_id: "live-work", parent_tool_use_id: null,
+        message: { content: [{ type: "text", text: waiting + " ".repeat(820) + "TRUNCATED_END" }] } } as SDKMessage);
+      observe?.({ type: "assistant", session_id: "live-work", parent_tool_use_id: "child",
+        message: { content: [{ type: "text", text: "CHILD_ONLY_TRANSCRIPT" }] } } as SDKMessage);
+      started.resolve();
+      await release.promise;
+      return result("live-work", "Synthetic final result");
+    }
+    if (options.role === "control") {
+      controlFacts = JSON.parse(turn.evidence!.find(line => line.startsWith("{"))!);
+      return result("control", "Current native Work is running; no completion receipt.");
+    }
+    if (options.role === "review") return result("review", "", { accepted: true });
+    if (turn.message === "Perform synthetic fixture check")
+      return result("router", "", { action: "work", title: "Synthetic fixture check" });
+    if (turn.evidence?.includes("Current native Work is running; no completion receipt."))
+      return result("router", "", { action: "reply", text: "The check is still running." });
+    if (turn.objective.includes("passed temporary review"))
+      return result("router", "", { action: "close" });
+    return result("router", "", { action: "control" });
+  });
+  try {
+    f.channels.receive(message("start-current", "Perform synthetic fixture check"));
+    await f.app.poll();
+    await started.promise;
+    f.channels.receive(message("ask-current", "What is the latest progress?", "start-current"));
+    assert.equal(await f.app.poll(), 1);
+    assert.equal(f.sent.at(-1)?.replyTo, "ask-current");
+    assert.equal(controlFacts.status, "running");
+    assert.equal(controlFacts.recordedWork, undefined);
+    assert.equal(controlFacts.nativeWorkObservation.sessionId, "live-work");
+    assert.ok(controlFacts.nativeWorkObservation.excerpt.startsWith(waiting));
+    assert.ok(controlFacts.nativeWorkObservation.excerpt.length <= 800);
+    assert.doesNotMatch(JSON.stringify(controlFacts), /TRUNCATED_END|CHILD_ONLY_TRANSCRIPT/);
+  } finally {
+    release.resolve();
+    await f.app.waitForWork();
+  }
 });

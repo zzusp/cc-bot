@@ -82,17 +82,23 @@ const reviewGuide = "Compare the Work report to the original request and require
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const sourceOf = ({ message }: InboxEntry): SourceRef =>
   ({ channel: message.channel, conversationId: message.conversationId, messageId: message.messageId });
-const describe = (task: Task) => JSON.stringify({
+const inConversation = (a: SourceRef, b: SourceRef) =>
+  a.channel === b.channel && a.conversationId === b.conversationId;
+const taskSummary = (task: Task) => ({
   id: task.id, title: task.title, status: task.phase, updatedAt: task.updatedAt,
   result: task.work?.result.slice(0, 2400), review: task.review,
   closure: task.closure, followUp: task.followUp?.plan, interruption: task.interruption
 });
+const describe = (task: Task) => JSON.stringify(taskSummary(task));
+
+type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 
 export class CCApplication {
   readonly #options: ApplicationOptions;
   readonly #inFlight = new Map<string, Promise<void>>();
   readonly #lastEvents: ConsoleEvent[] = [];
   readonly #activeRoles = new Map<Role, number>();
+  readonly #workObservations = new Map<string, WorkObservation>();
   readonly #receipts: { id: string; kind: "reply" | "delivery"; state: "prepared" | "sent" | "failed" | "unknown"; at: string }[] = [];
   #routerId?: string;
   #router?: ReturnType<typeof openRoleRunner>;
@@ -223,18 +229,28 @@ export class CCApplication {
       return score(b) - score(a) || b.updatedAt.localeCompare(a.updatedAt);
     }).slice(0, 8);
     const candidates = [...new Map([...exact, ...quote, ...candidatesByTitle].map(task => [task.id, task])).values()];
+    const request = JSON.stringify({ source, revision: entry.message.revision, quote: quoteSource });
+    const requestReference = "Original channel request: " + request;
+    const recipients = this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []), ...candidates.flatMap(task => task.sources)]);
     const turn: Turn = { objective: "Understand and process this channel message.", message: text,
-      evidence: [...candidates.map(describe),
-        ...this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []), ...candidates.flatMap(task => task.sources)])] };
+      evidence: [...candidates.map(describe), requestReference, ...recipients] };
     let decision = await this.#askRouter(turn);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
+      const facts = (selected ? [selected, ...candidates.filter(x => x !== selected)] : candidates).map(candidate =>
+        this.#controlEvidence(this.ledger.task(candidate.id) ?? candidate, source,
+          exact.some(task => task.id === candidate.id), quote.some(task => task.id === candidate.id))
+      );
       const result = await this.#role("control", {
         objective: decision.instruction ?? "Find the appropriate recorded task and latest facts for this request. Combine the available independent facts and return a concise evidence summary.",
-        message: text, evidence: (selected ? [selected, ...candidates.filter(x => x !== selected)] : candidates).map(describe)
+        message: text, evidence: [requestReference, ...facts]
       }, { taskId: selected?.id });
       if (selected) this.ledger.record(selected.id, { kind: "link-session", role: "control", sessionId: result.sessionId });
-      decision = await this.#askRouter({ ...turn, evidence: [...(turn.evidence ?? []), result.text] });
+      decision = await this.#askRouter({ ...turn, evidence: [
+        requestReference, ...facts, ...recipients,
+        "Control answered the original request above. Treat its answer as evidence; an observed Work excerpt is not a verified outcome.",
+        result.text
+      ] });
     }
     if (decision.action === "ignore") return;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
@@ -263,6 +279,25 @@ export class CCApplication {
     } else if (decision.action === "control") {
       throw new Error("Router has not decided how to use the Control result");
     }
+  }
+
+  #controlEvidence(task: Task, source: SourceRef, exact: boolean, quote: boolean) {
+    const sources = task.sources.filter(ref => inConversation(ref, source));
+    const nativeWorkObservation = sources.length && task.phase === "running" && !task.interruption
+      ? this.#workObservations.get(task.id) : undefined;
+    const recentReceipts = this.ledger.recentReceiptsInScope(task.id, source).map(receipt => ({
+      id: receipt.id, purpose: receipt.purpose, outcome: receipt.outcome, at: receipt.at,
+      final: receipt.final, messageId: receipt.messageId, workEventId: receipt.workEventId
+    }));
+    return JSON.stringify({
+      ...taskSummary(task),
+      matchedBy: exact ? "request" : quote ? "quoted-message-or-sent-receipt" : "current-conversation-candidate",
+      sources: sources.slice(-3),
+      expectedAt: task.expectedAt,
+      recordedWork: task.work && { eventId: task.work.eventId, sessionId: task.work.sessionId, at: task.work.at },
+      nativeWorkObservation: nativeWorkObservation?.sessionId === task.sessions.work ? nativeWorkObservation : undefined,
+      recentReceipts
+    });
   }
 
   #observedRecipient({ channel, conversationId, messageId }: SourceRef) {
@@ -462,6 +497,11 @@ export class CCApplication {
         if (input.taskId && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
         }
+        if (role === "work" && input.taskId && event.type === "assistant" && !event.parent_tool_use_id && !event.error) {
+          const excerpt = event.message.content.flatMap(block => block.type === "text" ? [block.text] : [])
+            .join("\n").trim().slice(0, 800);
+          if (excerpt) this.#workObservations.set(input.taskId, { sessionId: event.session_id, observedAt: new Date().toISOString(), excerpt });
+        }
       };
       const output = role === "router" && !this.#options.run
         ? await (this.#router ??= openRoleRunner(options)).run(turn, observe)
@@ -476,6 +516,7 @@ export class CCApplication {
       if (error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
     } finally {
+      if (role === "work" && input.taskId) this.#workObservations.delete(input.taskId);
       this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 1) - 1);
     }
   }
