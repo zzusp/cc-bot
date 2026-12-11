@@ -20,6 +20,7 @@ export class ChannelStore {
     this.#db = new DatabaseSync(path);
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 1000;
       CREATE TABLE IF NOT EXISTS channel_inbox (
         sequence INTEGER PRIMARY KEY,
         channel TEXT NOT NULL, conversation_id TEXT NOT NULL, message_id TEXT NOT NULL,
@@ -29,6 +30,9 @@ export class ChannelStore {
         UNIQUE (channel, conversation_id, message_id, kind, revision)
       );
       CREATE INDEX IF NOT EXISTS channel_inbox_pending ON channel_inbox (sequence) WHERE acknowledged = 0;
+      CREATE TABLE IF NOT EXISTS channel_intake_pause (
+        channel TEXT PRIMARY KEY, after_sequence INTEGER NOT NULL, paused_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS channel_receipt (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS channel_receipt_message ON channel_receipt
         (json_extract(body, '$.channel'), json_extract(body, '$.conversationId'), json_extract(body, '$.messageId'));
@@ -71,6 +75,24 @@ export class ChannelStore {
     }
   }
 
+  intake(channel: string): { channel: string; paused: boolean; pausedAt?: number } {
+    const pause = this.#db.prepare("SELECT paused_at FROM channel_intake_pause WHERE channel = ?")
+      .get(channel) as { paused_at: number } | undefined;
+    return pause ? { channel, paused: true, pausedAt: pause.paused_at } : { channel, paused: false };
+  }
+
+  pauseIntake(channel: string): ReturnType<ChannelStore["intake"]> {
+    this.#db.prepare(`INSERT INTO channel_intake_pause (channel, after_sequence, paused_at)
+      SELECT ?, coalesce(max(sequence), 0), ? FROM channel_inbox WHERE 1
+      ON CONFLICT (channel) DO NOTHING`).run(channel, Date.now());
+    return this.intake(channel);
+  }
+
+  resumeIntake(channel: string): ReturnType<ChannelStore["intake"]> {
+    this.#db.prepare("DELETE FROM channel_intake_pause WHERE channel = ?").run(channel);
+    return this.intake(channel);
+  }
+
   pendingCount(): number {
     return (this.#db.prepare("SELECT count(*) AS count FROM channel_inbox WHERE acknowledged = 0")
       .get() as { count: number }).count;
@@ -80,7 +102,12 @@ export class ChannelStore {
     if (!Number.isSafeInteger(limit) || limit < 1) return [];
     return this.#transaction(() => {
       const rows = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at
-        FROM channel_inbox WHERE acknowledged = 0 ORDER BY sequence LIMIT ?`).all(limit) as Row[];
+        FROM channel_inbox AS inbox
+        WHERE acknowledged = 0 AND NOT EXISTS (
+          SELECT 1 FROM channel_intake_pause AS paused
+          WHERE paused.channel = inbox.channel AND inbox.sequence > paused.after_sequence
+        )
+        ORDER BY sequence LIMIT ?`).all(limit) as Row[];
       if (!rows.length) return [];
       const head = entry(rows[0]!).message;
       const stamp = Date.now();
