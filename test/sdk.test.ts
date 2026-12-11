@@ -455,16 +455,17 @@ test("Router continues an open task through native foreground compaction and ser
     }
   };
   const start = () => startService({ ...f, adapters: [adapter], console: { port: 0 } });
+  const { openKnowledge } = await import("../src/knowledge/index.ts");
+  const knowledge = await openKnowledge(f.dataDir);
+  contactIndex = knowledge.contactsIndexPath;
+  memoryIndex = knowledge.memoryIndexPath;
+  contactFile = join(knowledge.contactsEntriesDir, "casey-fixture.md");
+  const profile = "# Casey Fixture\n\n> Coordinates test reviews.\n\n";
+  await writeFile(contactFile, profile + "fixture-old-contact\n");
+  await writeFile(join(knowledge.memoryEntriesDir, "smoke.md"),
+    "# Smoke check\n\n> Verify the smoke run before publishing.\n");
   let service = await start();
   try {
-    contactIndex = service.knowledge.contactsIndexPath;
-    memoryIndex = service.knowledge.memoryIndexPath;
-    contactFile = join(service.knowledge.contactsEntriesDir, "casey-fixture.md");
-    const profile = "# Casey Fixture\n\n> Coordinates test reviews.\n\n";
-    await writeFile(contactFile, profile + "fixture-old-contact\n");
-    await writeFile(join(service.knowledge.memoryEntriesDir, "smoke.md"),
-      "# Smoke check\n\n> Verify the smoke run before publishing.\n");
-    await service.knowledge.refreshIndexes();
     service.ledger.createTask({ id: task, title: "Fixture release", source: {
       channel: "fixture", conversationId: "compact-room", messageId: "original-work"
     } });
