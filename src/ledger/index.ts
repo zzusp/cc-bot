@@ -1,0 +1,393 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import type {
+  DueNotice, FollowUp, LedgerEvent, ModelAvailability, Receipt, RecordedReceipt,
+  Schedule, ScheduleSpec, SourceRef, Task, TaskEvent
+} from "./types.ts";
+
+export type * from "./types.ts";
+
+type BodyRow = { body: string };
+const bodyOf = <T>(row: BodyRow | undefined): T | undefined =>
+  row ? JSON.parse(row.body) as T : undefined;
+const timestamp = (at?: string) => at === undefined ? new Date().toISOString() : new Date(at).toISOString();
+const sameSource = (a: SourceRef, b: SourceRef) =>
+  a.channel === b.channel && a.conversationId === b.conversationId && a.messageId === b.messageId;
+const isTerminal = (task: Task) => task.phase === "delivered" || task.phase === "closed";
+
+function followUpDetails(plan: FollowUp): FollowUp {
+  if (!plan.nextStep.trim() || !plan.assignee.trim()) {
+    throw new Error("Follow-up requires a next step and an assignee");
+  }
+  return { ...plan, checkAt: timestamp(plan.checkAt) };
+}
+
+export class TaskLedger {
+  readonly #db: DatabaseSync;
+
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.#db = new DatabaseSync(path);
+    this.#db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 1000;
+      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_events (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        task_id TEXT NOT NULL,
+        body TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS task_events_task ON task_events (task_id, seq);
+      CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS due_acknowledgements (id TEXT PRIMARY KEY, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS model_availability (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        status TEXT NOT NULL,
+        at TEXT NOT NULL
+      );
+    `);
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  task(id: string): Task | undefined {
+    return bodyOf<Task>(this.#db.prepare("SELECT body FROM tasks WHERE id=?").get(id) as BodyRow | undefined);
+  }
+
+  tasks(): Task[] {
+    return (this.#db.prepare("SELECT body FROM tasks ORDER BY rowid").all() as BodyRow[])
+      .map(row => bodyOf<Task>(row)!);
+  }
+
+  tasksForMessage(source: SourceRef): Task[] {
+    const rows = this.#db.prepare(`
+      SELECT t.body
+      FROM tasks t
+      WHERE EXISTS (
+        SELECT 1 FROM json_each(t.body, '$.sources') s
+        WHERE json_extract(s.value, '$.channel')=?
+          AND json_extract(s.value, '$.conversationId')=?
+          AND json_extract(s.value, '$.messageId')=?
+      ) OR EXISTS (
+        SELECT 1 FROM receipts r
+        WHERE json_extract(r.body, '$.taskId')=t.id
+          AND json_extract(r.body, '$.outcome')='sent'
+          AND json_extract(r.body, '$.purpose')='reply'
+          AND json_extract(r.body, '$.source.channel')=?
+          AND json_extract(r.body, '$.source.conversationId')=?
+          AND json_extract(r.body, '$.messageId')=?
+      )
+      ORDER BY t.rowid
+    `).all(source.channel, source.conversationId, source.messageId,
+      source.channel, source.conversationId, source.messageId) as BodyRow[];
+    return rows.map(row => bodyOf<Task>(row)!);
+  }
+
+  events(taskId?: string): LedgerEvent[] {
+    const rows = taskId === undefined
+      ? this.#db.prepare("SELECT body FROM task_events ORDER BY seq").all()
+      : this.#db.prepare("SELECT body FROM task_events WHERE task_id=? ORDER BY seq").all(taskId);
+    return (rows as BodyRow[]).map(row => bodyOf<LedgerEvent>(row)!);
+  }
+
+  createTask(input: { id?: string; title: string; source?: SourceRef; at?: string }): Task {
+    const id = input.id ?? randomUUID();
+    const at = timestamp(input.at);
+    return this.#transaction(() => {
+      const previous = this.task(id);
+      if (previous) return previous;
+      const task: Task = {
+        id, title: input.title, phase: "queued", source: input.source,
+        sources: input.source ? [input.source] : [], sessions: {}, createdAt: at, updatedAt: at
+      };
+      this.#db.prepare("INSERT INTO tasks (id,body) VALUES (?,?)").run(id, JSON.stringify(task));
+      this.#append({ id: randomUUID(), taskId: id, at, kind: "created", title: task.title, source: input.source });
+      return task;
+    });
+  }
+
+  record(taskId: string, event: TaskEvent): Task {
+    return this.#transaction(() => {
+      const task = this.#requireTask(taskId);
+      const id = event.id ?? randomUUID();
+      const old = this.#db.prepare("SELECT task_id FROM task_events WHERE id=?").get(id);
+      if (old) {
+        if (old.task_id !== taskId) throw new Error("Event belongs to a different task");
+        return task;
+      }
+      const at = timestamp(event.at);
+      const operation = { ...event, id, at, taskId } as LedgerEvent;
+      this.#apply(task, operation);
+      task.updatedAt = at;
+      this.#db.prepare("UPDATE tasks SET body=? WHERE id=?").run(JSON.stringify(task), taskId);
+      this.#append(operation);
+      return task;
+    });
+  }
+
+  receipt(id: string): RecordedReceipt | undefined {
+    return bodyOf<RecordedReceipt>(this.#db.prepare("SELECT body FROM receipts WHERE id=?").get(id) as BodyRow | undefined);
+  }
+
+  recordReceipt(receipt: Receipt): RecordedReceipt {
+    return this.#transaction(() => {
+      const task = this.#requireTask(receipt.taskId);
+      const current = this.receipt(receipt.id);
+      const next: RecordedReceipt = { ...receipt, purpose: receipt.purpose ?? "reply", at: timestamp(receipt.at) };
+      if (current && (
+        current.taskId !== next.taskId || current.purpose !== next.purpose ||
+        !sameSource(current.source, next.source) ||
+        (current.recipientId !== undefined && next.recipientId !== undefined &&
+          current.recipientId !== next.recipientId)
+      )) {
+        throw new Error("Receipt belongs to a different delivery");
+      }
+      if (current?.outcome === "sent") return current;
+      if (next.outcome === "sent" && !next.messageId?.trim()) {
+        throw new Error("A sent receipt requires the channel message ID");
+      }
+      if (current?.recipientId && !next.recipientId) next.recipientId = current.recipientId;
+      if (next.purpose === "reply") {
+        const workEventId = current?.workEventId ?? next.workEventId ??
+          (!current && task.work && next.at >= task.work.at ? task.work.eventId : undefined);
+        if (workEventId !== undefined) next.workEventId = workEventId;
+      }
+      if (current && isDeepStrictEqual({ ...next, at: current.at }, current)) return current;
+      this.#db.prepare(`INSERT INTO receipts (id,body) VALUES (?,?)
+        ON CONFLICT(id) DO UPDATE SET body=excluded.body`).run(next.id, JSON.stringify(next));
+      return next;
+    });
+  }
+
+  setModelAvailability(status: ModelAvailability, at?: string): void {
+    this.#db.prepare(`INSERT INTO model_availability (singleton,status,at) VALUES (1,?,?)
+      ON CONFLICT(singleton) DO UPDATE SET status=excluded.status, at=excluded.at`)
+      .run(status, timestamp(at));
+  }
+
+  modelAvailability(): ModelAvailability {
+    const current = this.#db.prepare("SELECT status FROM model_availability WHERE singleton=1").get();
+    return (current?.status ?? "available") as ModelAvailability;
+  }
+
+  saveSchedule(input: ScheduleSpec, at?: string): Schedule {
+    return this.#transaction(() => {
+      const current = this.#schedule(input.id);
+      const taskId = input.taskId === undefined ? current?.taskId : input.taskId ?? undefined;
+      if (taskId) this.#requireTask(taskId);
+      const spec = { id: input.id, instruction: input.instruction, checkAt: timestamp(input.checkAt),
+        ...(taskId === undefined ? {} : { taskId }), enabled: input.enabled ?? current?.enabled ?? true };
+      if (current && isDeepStrictEqual(
+        spec,
+        { id: current.id, instruction: current.instruction, checkAt: current.checkAt,
+          ...(current.taskId === undefined ? {} : { taskId: current.taskId }), enabled: current.enabled }
+      )) return this.#withScheduleAcknowledgement(current);
+      const schedule: Schedule = { ...spec, revision: randomUUID(), updatedAt: timestamp(at) };
+      this.#db.prepare(`INSERT INTO schedules (id,body) VALUES (?,?)
+        ON CONFLICT(id) DO UPDATE SET body=excluded.body`).run(input.id, JSON.stringify(schedule));
+      return schedule;
+    });
+  }
+
+  schedules(): Schedule[] {
+    const rows = this.#db.prepare("SELECT body FROM schedules ORDER BY rowid").all() as BodyRow[];
+    return rows.map(row => this.#withScheduleAcknowledgement(bodyOf<Schedule>(row)!));
+  }
+
+  nextDue(at?: string): DueNotice | undefined {
+    if (this.modelAvailability() !== "available") return undefined;
+    const now = timestamp(at);
+    const unresolved: DueNotice[] = [];
+    const add = (notice: DueNotice) => { if (notice.dueAt <= now) unresolved.push(notice); };
+    const acknowledgement = this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=?");
+    const tasks = this.#db.prepare(`
+      SELECT body FROM tasks
+      WHERE json_extract(body, '$.phase') NOT IN ('closed', 'delivered')
+        AND (json_type(body, '$.interruption') IS NOT NULL OR json_type(body, '$.followUp') IS NOT NULL)
+      ORDER BY rowid
+    `).all() as BodyRow[];
+    for (const row of tasks) {
+      const task = bodyOf<Task>(row)!;
+      if (task.interruption) {
+        const { eventId, at: dueAt, reason } = task.interruption;
+        add({ id: "interruption:" + eventId, kind: "interruption", taskId: task.id, dueAt, reason });
+      }
+      if (task.followUp) {
+        const { eventId, plan } = task.followUp;
+        const predecessor = plan.kind === "prerequisite" ? this.task(plan.taskId) : undefined;
+        const disposition = predecessor?.phase === "delivered" ? predecessor.delivery : predecessor?.closure;
+        const timerId = "follow-up:" + eventId;
+        if (disposition && disposition.at <= now) {
+          const dueAt = plan.checkAt < disposition.at && !acknowledgement.get(timerId)
+            ? plan.checkAt : disposition.at;
+          add({ id: timerId + ":" + disposition.eventId, kind: "follow-up",
+            taskId: task.id, plan, dueAt, trigger: "prerequisite" });
+        } else {
+          add({ id: timerId, kind: "follow-up", taskId: task.id, plan, dueAt: plan.checkAt, trigger: "time" });
+        }
+      }
+    }
+    const schedules = this.#db.prepare("SELECT body FROM schedules ORDER BY rowid").all() as BodyRow[];
+    for (const row of schedules) {
+      const schedule = bodyOf<Schedule>(row)!;
+      if (!schedule.enabled) continue;
+      add({ id: "schedule:" + schedule.revision, kind: "schedule", dueAt: schedule.checkAt,
+        scheduleId: schedule.id, taskId: schedule.taskId, instruction: schedule.instruction });
+    }
+    return unresolved.sort((a, b) => a.dueAt.localeCompare(b.dueAt))
+      .find(notice => !acknowledgement.get(notice.id));
+  }
+
+  acknowledgeDue(notice: DueNotice, at?: string): void {
+    this.#db.prepare("INSERT OR IGNORE INTO due_acknowledgements (id,at) VALUES (?,?)")
+      .run(notice.id, timestamp(at));
+  }
+
+  #apply(task: Task, event: LedgerEvent): void {
+    const { at } = event;
+    switch (event.kind) {
+      case "created":
+        return;
+      case "add-source":
+        if (!task.sources.some(source => sameSource(source, event.source))) {
+          task.sources.push(event.source);
+          task.source ??= event.source;
+        }
+        return;
+      case "link-session":
+        task.sessions[event.role] = event.sessionId;
+        return;
+      case "start":
+        if (isTerminal(task)) throw new Error("Resume the closed task before starting");
+        task.phase = "running";
+        task.interruption = undefined;
+        task.followUp = undefined;
+        return;
+      case "work-complete":
+        if (isTerminal(task)) throw new Error("Resume the closed task before recording work");
+        this.#sameSession(task, "work", event.sessionId);
+        task.phase = "completed";
+        task.work = { eventId: event.id, sessionId: event.sessionId, result: event.result, at };
+        task.review = undefined;
+        task.interruption = undefined;
+        task.followUp = undefined;
+        return;
+      case "review":
+        if (task.phase !== "completed" || !task.work ||
+          (event.workEventId && event.workEventId !== task.work.eventId)) {
+          throw new Error("Review has no matching work result");
+        }
+        this.#sameSession(task, "review", event.sessionId);
+        task.review = { sessionId: event.sessionId, accepted: event.accepted, reason: event.reason, at };
+        return;
+      case "interrupted":
+        if (isTerminal(task)) throw new Error("Cannot interrupt a closed task");
+        this.#sameSession(task, "work", event.sessionId);
+        task.interruption = { eventId: event.id, sessionId: event.sessionId, reason: event.reason,
+          detail: event.detail, at };
+        return;
+      case "resume":
+        task.phase = "queued";
+        task.interruption = undefined;
+        task.followUp = undefined;
+        task.delivery = undefined;
+        task.closure = undefined;
+        task.review = undefined;
+        return;
+      case "delivered": {
+        const receipt = this.#sentReceipt(task, event.receiptId, "reply");
+        if (!task.work || task.phase !== "completed" || task.review?.accepted === false) {
+          throw new Error("There is no work result ready for delivery");
+        }
+        if (receipt.at < task.work.at || (receipt.workEventId && receipt.workEventId !== task.work.eventId)) {
+          throw new Error("Receipt belongs to an earlier work result");
+        }
+        task.phase = "delivered";
+        task.delivery = { eventId: event.id, receiptId: receipt.id, at };
+        task.followUp = undefined;
+        return;
+      }
+      case "close":
+      case "cancel":
+        task.phase = "closed";
+        task.closure = { eventId: event.id, reason: event.reason, cancelled: event.kind === "cancel", at };
+        task.followUp = undefined;
+        task.interruption = undefined;
+        return;
+      case "follow-up": {
+        if (!event.plan) {
+          task.followUp = undefined;
+          return;
+        }
+        if (isTerminal(task)) throw new Error("Cannot follow up a closed task");
+        const plan = followUpDetails(event.plan);
+        if (plan.kind === "person") {
+          const receipt = this.#sentReceipt(task, plan.receiptId, "assistance");
+          if (receipt.recipientId !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
+        }
+        if (plan.kind === "prerequisite") {
+          if (plan.taskId === task.id) throw new Error("A task cannot depend on itself");
+          this.#requireTask(plan.taskId);
+        }
+        if (!isDeepStrictEqual(plan, task.followUp?.plan)) task.followUp = { eventId: event.id, plan };
+        return;
+      }
+    }
+  }
+
+  #sameSession(task: Task, role: "work" | "review", sessionId: string): void {
+    if (task.sessions[role] && task.sessions[role] !== sessionId) {
+      throw new Error(role + " result belongs to a different session");
+    }
+    task.sessions[role] = sessionId;
+  }
+
+  #sentReceipt(task: Task, id: string, purpose: "reply" | "assistance"): RecordedReceipt {
+    const receipt = this.receipt(id);
+    if (!receipt || receipt.taskId !== task.id || receipt.purpose !== purpose || receipt.outcome !== "sent" ||
+      !task.sources.some(source => sameSource(source, receipt.source))) {
+      throw new Error("No confirmed " + purpose + " receipt for this task and source");
+    }
+    return receipt;
+  }
+
+  #requireTask(id: string): Task {
+    const task = this.task(id);
+    if (!task) throw new Error("Task not found: " + id);
+    return task;
+  }
+
+  #schedule(id: string): Schedule | undefined {
+    return bodyOf<Schedule>(this.#db.prepare("SELECT body FROM schedules WHERE id=?").get(id) as BodyRow | undefined);
+  }
+
+  #withScheduleAcknowledgement(schedule: Schedule): Schedule {
+    const acknowledgement = this.#db.prepare("SELECT at FROM due_acknowledgements WHERE id=?")
+      .get("schedule:" + schedule.revision);
+    return acknowledgement ? { ...schedule, acknowledgedAt: acknowledgement.at as string } : schedule;
+  }
+
+  #append(event: LedgerEvent): void {
+    this.#db.prepare("INSERT INTO task_events (id,task_id,body) VALUES (?,?,?)")
+      .run(event.id, event.taskId, JSON.stringify(event));
+  }
+
+  #transaction<T>(run: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = run();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
