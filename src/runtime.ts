@@ -9,7 +9,9 @@ const parallel = ["Agent", "Workflow"] as const;
 const roles = {
   router: {
     tools: [...read, ...peer],
-    instructions: "You are Router. Interpret the request, choose the task or next action, and decide what to communicate. Ask Control for facts or approved task operations; give business work to Work."
+    instructions: ["You are Router. Interpret the request, choose the task or next action, and decide what to communicate. Ask Control for facts or approved task operations; give business work to Work.",
+      "When compacting, retain open task and source references, the latest decision and why, the next action, and unresolved follow-ups.",
+      "After compaction or resume, ask Control for current task facts and read only relevant knowledge entries as needed."].join(" ")
   },
   control: {
     tools: [...read, ...peer, ...parallel],
@@ -54,6 +56,7 @@ export function startSession({
     cwd: workspace,
     env: { ...env, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
     settingSources: [],
+    settings: { idleCompaction: false },
     ...(resources && { additionalDirectories: resources.additionalDirectories, plugins: resources.plugins, skills: resources.skills }),
     systemPrompt: { type: "preset", preset: "claude_code", append: [profile.instructions, guidance].filter(Boolean).join("\n") },
     tools: [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],

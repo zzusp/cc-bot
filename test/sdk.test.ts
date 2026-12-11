@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
 
 async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>) {
-  const dataDir = await mkdtemp(join(tmpdir(), "cc-bot-sdk-"));
+  const dataDir = await mkdtemp(join(await realpath(tmpdir()), "cc-bot-sdk-"));
   const workspace = join(dataDir, "work");
   await mkdir(workspace);
   const requests: any[] = [];
@@ -28,7 +28,7 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
         return;
       }
       const n = requests.push(body);
-      const content = response(body, n);
+      const { inputTokens, hold, ...content } = response(body, n);
       const textBlock = content.type === "text";
       const block = textBlock ? { type: "text", text: "" } : { ...content, input: {} };
       const delta = textBlock
@@ -38,16 +38,16 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
         ["message_start", { message: {
           id: "msg_fixture_" + n, type: "message", role: "assistant", content: [],
           model: body.model, stop_reason: null, stop_sequence: null,
-          usage: { input_tokens: 30 + n, cache_read_input_tokens: 100 + n, output_tokens: 1 }
+          usage: { input_tokens: inputTokens ?? 30 + n, cache_read_input_tokens: 100 + n, output_tokens: 1 }
         } }],
         ["content_block_start", { index: 0, content_block: block }],
         ["content_block_delta", { index: 0, delta }],
         ["content_block_stop", { index: 0 }],
-        ["message_delta", { delta: { stop_reason: textBlock ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 8, input_tokens: 60 + n, cache_read_input_tokens: 120 + n } }],
+        ["message_delta", { delta: { stop_reason: textBlock ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 8, input_tokens: inputTokens ?? 60 + n, cache_read_input_tokens: 120 + n } }],
         ["message_stop", {}]
       ];
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      if (content.hold) {
+      if (hold) {
         const [type, event] = events[0];
         res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event as object }) + "\n\n");
         return;
@@ -357,4 +357,112 @@ test("resident SDK runner serves two turns without reopening the process", { tim
   assert.equal(first.text, "Result 1");
   assert.equal(second.text, "Result 2");
   assert.match(JSON.stringify(f.requests[1].messages), /First turn/);
+});
+
+test("Router continues an open task through native foreground compaction and service restart", { timeout: 60000 }, async t => {
+  const task = "fixture-release-R42";
+  const decision = "defer publishing until smoke passes";
+  const next = "verify smoke with Casey Fixture";
+  const retired = "retired-history-fixture-marker";
+  const handoff = [task, decision, next].join("; ");
+  const compose = (text: string, id: string, inputTokens?: number) =>
+    ({ type: "tool_use", id, name: "StructuredOutput", input: { action: "reply", text }, inputTokens });
+  const lookup = (file_path: string, id: string) =>
+    ({ type: "tool_use", id, name: "Read", input: { file_path } });
+  const last = (request: any) => JSON.stringify(request.messages.at(-1)?.content ?? "");
+  const isSummary = (request: any) => last(request).includes("create a detailed summary of the conversation");
+  let contactIndex: string;
+  let memoryIndex: string;
+  let contactFile: string;
+  const f = await fixture(t, request => {
+    const input = last(request);
+    if (isSummary(request)) return { type: "text", text: "<summary>" + handoff + "</summary>" };
+    if (input.includes(retired)) return compose("Old work acknowledged.", "toolu_retired");
+    if (input.includes("Record the current handoff:")) return compose("Handoff noted.", "toolu_handoff", 194000);
+    if (input.includes("Continue after restart.")) return lookup(contactFile, "toolu_latest_contact");
+    if (input.includes("What is the next action?")) return lookup(contactIndex, "toolu_contact_index");
+    if (input.includes("toolu_contact_index")) return lookup(memoryIndex, "toolu_memory_index");
+    if (input.includes("toolu_latest_contact")) return compose(next + " using fixture-new-contact.", "toolu_restarted");
+    if (input.includes("toolu_memory_index")) return compose(next + ".", "toolu_compacted");
+    return compose("Unexpected fixture request.", "toolu_unexpected");
+  });
+  delete f.env.DISABLE_COMPACT;
+  delete f.env.DISABLE_AUTO_COMPACT;
+  f.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "100000";
+  const { startService } = await import("../src/service.ts");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const delivered: string[] = [];
+  const adapter: import("../src/channels/index.ts").ChannelAdapter = {
+    id: "fixture",
+    async send(intent) {
+      delivered.push(intent.text);
+      return { id: intent.id, state: "sent", messageId: "sent-" + delivered.length,
+        channel: intent.channel, conversationId: intent.conversationId };
+    }
+  };
+  const start = () => startService({ ...f, adapters: [adapter], console: { port: 0 } });
+  let service = await start();
+  try {
+    contactIndex = service.knowledge.contactsIndexPath;
+    memoryIndex = service.knowledge.memoryIndexPath;
+    contactFile = join(service.knowledge.contactsEntriesDir, "casey-fixture.md");
+    const profile = "# Casey Fixture\n\n> Coordinates test reviews.\n\n";
+    await writeFile(contactFile, profile + "fixture-old-contact\n");
+    await writeFile(join(service.knowledge.memoryEntriesDir, "smoke.md"),
+      "# Smoke check\n\n> Verify the smoke run before publishing.\n");
+    await service.knowledge.refreshIndexes();
+    service.ledger.createTask({ id: task, title: "Fixture release", source: {
+      channel: "fixture", conversationId: "compact-room", messageId: "original-work"
+    } });
+    service.ledger.record(task, { kind: "follow-up", plan: { kind: "time", nextStep: next,
+      assignee: "Casey Fixture", checkAt: new Date(Date.now() + 3600000).toISOString() } });
+
+    const send = async (text: string) => {
+      const number = delivered.length + 1;
+      service.channels.receive({ channel: "fixture", conversationId: "compact-room", messageId: "incoming-" + number,
+        senderId: "fixture-reviewer", occurredAt: Date.now(), revision: "1", kind: "message", text });
+      for (let i = 0; i < 150 && (delivered.length < number || service.channels.store.pendingCount()); i++) await delay(100);
+      assert.equal(service.channels.store.pendingCount(), 0);
+      assert.equal(delivered.length, number);
+    };
+    await send(retired + " " + "previous closed work ".repeat(2000));
+    await send("Record the current handoff: " + handoff);
+    await send("What is the next action?");
+    const events = (service.app.snapshot().events ?? []).filter(event => event.kind === "session.compact");
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.compact?.trigger, "auto");
+    assert.equal(events[0]?.role, "router");
+    assert.ok(events[0]?.compact?.beforeTokens && events[0].compact.afterTokens &&
+      events[0].compact.afterTokens < events[0].compact.beforeTokens);
+
+    const sessionPath = join(f.dataDir, "router-session");
+    const sessionId = await readFile(sessionPath, "utf8");
+    await service.close();
+    service = await start();
+    await writeFile(contactFile, profile + "fixture-new-contact\n");
+    await send("Continue after restart.");
+    assert.equal(await readFile(sessionPath, "utf8"), sessionId);
+    assert.equal(service.ledger.task(task)?.followUp?.plan.nextStep, next);
+    assert.deepEqual(delivered, ["Old work acknowledged.", "Handoff noted.", next + ".", next + " using fixture-new-contact."]);
+
+    const summarizing = f.requests.filter(isSummary);
+    assert.equal(summarizing.length, 1);
+    const after = f.requests.slice(f.requests.indexOf(summarizing[0]) + 1);
+    for (const request of [summarizing[0], ...after]) {
+      const instructions = JSON.stringify(request.system).replaceAll("\\\\", "\\");
+      assert.ok(instructions.includes("Ask Control for facts") && instructions.includes("give business work to Work"));
+      assert.ok(instructions.includes("the latest decision and why") && instructions.includes(contactIndex) &&
+        instructions.includes(memoryIndex));
+    }
+    for (const request of [after[0], after.find(r => last(r).includes("Continue after restart."))]) {
+      const history = JSON.stringify(request.messages);
+      assert.ok(history.includes(handoff), "open task, decision and next action survive in the native summary");
+      assert.ok(!history.includes(retired), "full pre-compaction history should not reappear");
+    }
+    assert.ok(after.some(r => last(r).includes("[Casey Fixture](<people/casey-fixture.md>)")));
+    assert.ok(after.some(r => last(r).includes("[Smoke check](<entries/smoke.md>)")));
+    assert.ok(after.some(r => last(r).includes("fixture-new-contact")));
+  } finally {
+    await service.close();
+  }
 });
