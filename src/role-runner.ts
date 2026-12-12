@@ -39,7 +39,8 @@ interface Pending {
   start: number;
   first?: number;
   error?: string;
-  background: Set<string>;
+  background: Map<string, { runId?: string; parallel: boolean; wakesRole: boolean }>;
+  nativeWakePending?: boolean;
   peer?: { reference: string; received: boolean; publisher: AbortController; sending?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
   observe?: Observer;
   resolve(result: RoleResult): void;
@@ -77,8 +78,11 @@ export function openRoleRunner(options: RoleRunOptions) {
   const consume = async () => {
     try {
       for await (const event of handle.session) {
-        if (event.type === "system" && event.subtype === "init") sessionId = event.session_id;
         const turn = pending;
+        if (event.type === "system" && event.subtype === "init") {
+          sessionId = event.session_id;
+          if (turn) turn.nativeWakePending = false;
+        }
         if (!turn) continue;
         if (turn.peer && !turn.peer.received) {
           if (event.type === "user" && event.origin?.kind === "peer" && event.origin.body?.includes(turn.peer.reference)) {
@@ -94,11 +98,20 @@ export function openRoleRunner(options: RoleRunOptions) {
         }
         if (event.type === "assistant" && event.error) turn.error = event.error;
         turn.observe?.(event);
-        if (event.type === "system" && event.subtype === "task_started") turn.background.add(event.task_id);
-        if (event.type === "system" && event.subtype === "task_notification" && turn.background.delete(event.task_id)) {
-          if (event.status !== "completed") {
-            take();
-            rejectTurn(turn, new RoleRunError("background-" + event.status, undefined, sessionId));
+        if (event.type === "system" && event.subtype === "task_started") {
+          const parallel = event.task_type === "local_agent" || event.task_type === "local_workflow";
+          turn.background.set(event.task_id, {
+            runId: event.run_id, parallel, wakesRole: parallel && event.is_backgrounded !== false
+          });
+        }
+        if (event.type === "system" && event.subtype === "task_notification") {
+          const task = turn.background.get(event.task_id);
+          if (task && (!task.runId || !event.run_id || task.runId === event.run_id)) {
+            turn.background.delete(event.task_id);
+            if (event.status !== "completed" && (!task.parallel || event.reason)) {
+              take();
+              rejectTurn(turn, new RoleRunError("background-" + event.status, undefined, sessionId));
+            } else if (task.wakesRole && !event.reason) turn.nativeWakePending = true;
           }
         }
         if (event.type !== "result") continue;
@@ -107,7 +120,7 @@ export function openRoleRunner(options: RoleRunOptions) {
           rejectTurn(turn, new RoleRunError(turn.error ?? event.subtype, providerAvailability(turn.error), event.session_id));
           continue;
         }
-        if (turn.background.size) continue;
+        if (turn.background.size || turn.nativeWakePending) continue;
         take();
         turn.resolve({
           sessionId: event.session_id, output: event.structured_output, text: event.result,
@@ -130,7 +143,7 @@ export function openRoleRunner(options: RoleRunOptions) {
       if (closed) return Promise.reject(closed);
       if (pending) return Promise.reject(new Error("A role turn is still running"));
       return new Promise<RoleResult>((resolve, reject) => {
-        pending = { start: performance.now(), background: new Set(), observe, resolve, reject };
+        pending = { start: performance.now(), background: new Map(), observe, resolve, reject };
         handle.send(formatTurn(turn));
       });
     },
@@ -139,7 +152,7 @@ export function openRoleRunner(options: RoleRunOptions) {
       if (pending) return Promise.reject(new Error("A role turn is still running"));
       return new Promise<RoleResult>((resolve, reject) => {
         const peer: NonNullable<Pending["peer"]> = { reference, received: false, publisher: new AbortController() };
-        const turn = pending = { start: performance.now(), peer, background: new Set(), observe, resolve, reject };
+        const turn = pending = { start: performance.now(), peer, background: new Map(), observe, resolve, reject };
         const fail = (error: unknown) => {
           if (pending !== turn || peer.received) return;
           end(error instanceof RoleRunError ? error : new RoleRunError("peer-not-received", undefined, sessionId));

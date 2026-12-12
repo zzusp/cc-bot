@@ -27,6 +27,16 @@ export const page = `<!doctype html>
 <section aria-labelledby="task-heading">
 <h2 id="task-heading">近期任务</h2><ul id="tasks" class="records"></ul>
 </section>
+<section aria-labelledby="model-heading">
+<h2 id="model-heading">近期模型请求与压缩</h2>
+<p class="note">按同一次响应整理，仅列最近事件。供应商的未缓存输入、缓存和输出分开统计。</p>
+<ul id="model-requests" class="records"></ul>
+<h3 id="compaction-heading">上下文压缩</h3><ul id="compactions" class="records" aria-labelledby="compaction-heading"></ul>
+</section>
+<section id="tracing" aria-labelledby="trace-heading" hidden>
+<h2 id="trace-heading">消息处理分段</h2><p class="note">只合并同一链路的观测。不用排队时间代替模型等待，也不补算未记录的阶段。</p>
+<ul id="traces" class="records"></ul>
+</section>
 <section aria-labelledby="event-heading">
 <div class="section-head"><h2 id="event-heading">事件与耗时</h2><button id="earlier" hidden>查看更早事件</button></div>
 <p id="history-status" role="status"></p><ul id="events" class="records"></ul>
@@ -50,6 +60,7 @@ main{width:min(1120px,100%);margin:auto;padding:36px 24px 64px}
 .eyebrow{color:var(--accent);font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.12em;margin:0 0 8px}
 h1{font-size:36px;line-height:1.15;margin:0;letter-spacing:-.035em}
 h2{font-size:17px;margin:0 0 12px}
+h3{font-size:14px;margin:15px 0 8px}.note{color:var(--muted);font-size:13px;margin:-4px 0 10px}
 section{margin:0 0 24px;min-width:0}
 .grid,.overview{display:grid;gap:12px}
 .grid{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
@@ -81,7 +92,7 @@ const roleState = {idle:"空闲",running:"运行中",starting:"启动中",stoppe
 const taskState = {queued:"已入队",running:"执行中",working:"执行中",reviewing:"待审",completed:"执行完成",closed:"已关闭",cancelled:"已取消",waiting:"待跟进",delivered:"已交付"};
 const receiptKind = {reply:"回复",assistance:"协助",delivery:"交付"};
 const receiptState = {prepared:"仅已登记",sent:"渠道确认发送",failed:"发送失败",unknown:"效果未确认"};
-const eventState = {running:"运行中",completed:"已完成",failed:"失败",stopped:"已停止"};
+const eventState = {running:"运行中",completed:"已完成",failed:"失败",stopped:"已停止",unknown:"效果未确认"};
 const sources = {provider:"供应商",sdk:"SDK",host:"应用",estimated:"估算"};
 const time = value => value ? new Date(value).toLocaleString("zh-CN", {hour12:false}) : "";
 const count = n => n.toLocaleString("zh-CN");
@@ -118,11 +129,33 @@ function row(label, details, badge) {
 }
 const tokens = usage => {
   if (!usage) return [];
-  const fields = [["inputTokens","输入"],["outputTokens","输出"],["cacheReadTokens","缓存读取"],["cacheWriteTokens","缓存写入"]];
+  const fields = [["inputTokens", usage.source === "provider" ? "未缓存输入" : "输入"],["outputTokens","输出"],["cacheReadTokens","缓存读取"],["cacheWriteTokens","缓存写入"]];
   return fields.filter(([key]) => typeof usage[key] === "number")
     .map(([key, label]) => map(usage.source, sources) + label + " " + count(usage[key]) + " tokens");
 };
 const items = (id, rows, empty, tag = "li") => $(id).replaceChildren(...(rows.length ? rows : [el(tag, empty, "empty")]));
+const duration = value => value ? map(value.source, sources) + " " + count(value.ms) + " ms" : "无记录";
+const traceStages = {"channel.inbox":"入库","router.queue":"排队至 Router","role.start":"会话开始","role.complete":"会话结束","channel.reply":"渠道回执","channel.assistance":"协助回执"};
+function renderTiming({modelRequests, compactions, traces}) {
+  items("model-requests", modelRequests.map(r => row("响应 " + r.requestId, [
+    time(r.at), r.role && map(r.role, roles), r.taskId && "任务 " + r.taskId,
+    "响应开始等待 " + duration(r.firstResponse),
+    "开始至首段 " + duration(r.firstContent),
+    "开始至流结束 " + duration(r.streamEnd),
+    ...r.usageBySource.flatMap(tokens), !r.usageBySource.length && "用量无记录"
+  ].filter(Boolean))), "暂无同请求观测");
+  items("compactions", compactions.map(c => row(c.trigger === "auto" ? "SDK 自动压缩" : "SDK 手动压缩", [
+    time(c.at), c.role && map(c.role, roles), c.taskId && "任务 " + c.taskId,
+    "SDK 压缩前 " + count(c.beforeTokens) + " tokens",
+    "SDK 压缩后 " + (typeof c.afterTokens === "number" ? count(c.afterTokens) + " tokens" : "无记录"),
+    "压缩耗时 " + duration(c.timing)
+  ].filter(Boolean))), "暂无 SDK 压缩记录");
+  $("tracing").hidden = !traces.length;
+  items("traces", traces.map(trace => row("链路 " + trace.traceId, trace.stages.map(stage => [
+    map(stage.kind, traceStages), stage.role && map(stage.role, roles), time(stage.at),
+    stage.timing && duration(stage.timing), stage.state && map(stage.state, eventState)
+  ].filter(Boolean).join(" ")))), "暂无同链路观测");
+}
 let etag = null, current = [], archived = [], before, loadedHistory = false;
 function renderEvents() {
   const seen = new Set();
@@ -142,6 +175,7 @@ function render(value) {
   items("inbox", value.inbox ? [card("排队中", count(value.inbox.queued)), card("处理中", count(value.inbox.processing))] : [], "暂无队列信息", "div");
   items("tasks", value.tasks.map(t => row(t.title, [t.id, time(t.updatedAt)].filter(Boolean), status(map(t.status, taskState), t.status))), "暂无任务");
   items("receipts", value.receipts.map(r => row(map(r.kind, receiptKind), [time(r.at), r.id].filter(Boolean), status(map(r.state, receiptState), r.state))), "暂无渠道回执");
+  renderTiming(value);
   if (loadedHistory) {
     const ids = new Set(value.events.map(e => e.id));
     archived = current.filter(e => !ids.has(e.id)).concat(archived);

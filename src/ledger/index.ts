@@ -90,7 +90,7 @@ export class TaskLedger {
           json_extract(r.body, '$.outcome')='sent'
           AND json_extract(t.body, '$.phase')='completed'
           AND json_extract(t.body, '$.work.eventId')=json_extract(r.body, '$.workEventId')
-          AND coalesce(json_extract(t.body, '$.review.accepted'), 1)<>0
+          AND json_extract(t.body, '$.review.accepted')=1
         )
       )
     `).all() as BodyRow[];
@@ -231,6 +231,12 @@ export class TaskLedger {
       if (current && isDeepStrictEqual({ ...next, at: current.at }, current)) return current;
       this.#db.prepare(`INSERT INTO receipts (id,body) VALUES (?,?)
         ON CONFLICT(id) DO UPDATE SET body=excluded.body`).run(next.id, JSON.stringify(next));
+      if (next.purpose === "reply" && next.final && next.outcome === "failed" &&
+        task.phase === "completed" && task.work?.eventId === next.workEventId && task.review?.accepted === true &&
+        !task.interruption && task.sources.some(source => sameSource(source, next.source))) {
+        this.#record(task, { id: "delivery-failure:" + next.id, at: next.at, kind: "interrupted",
+          reason: "delivery-failed", detail: "The channel did not deliver the approved result." });
+      }
       if (next.purpose === "assistance" && next.assistance && next.recipientId && !isTerminal(task)) {
         if (next.outcome === "sent") {
           const { nextStep, checkAt } = next.assistance;
@@ -388,16 +394,18 @@ export class TaskLedger {
         return;
       case "delivered": {
         const receipt = this.#sentReceipt(task, event.receiptId, "reply");
-        if (!task.work || task.phase !== "completed" || task.review?.accepted === false) {
+        if (!task.work || task.phase !== "completed") {
           throw new Error("There is no work result ready for delivery");
         }
         if (!receipt.final || !receipt.workEventId) throw new Error("No confirmed delivery for this work result");
         if (receipt.at < task.work.at || receipt.workEventId !== task.work.eventId) {
           throw new Error("Receipt belongs to an earlier work result");
         }
+        if (task.review?.accepted !== true) throw new Error("There is no approved review for this work result");
         task.phase = "delivered";
         task.delivery = { eventId: event.id, receiptId: receipt.id, at };
         task.followUp = undefined;
+        task.interruption = undefined;
         return;
       }
       case "close":

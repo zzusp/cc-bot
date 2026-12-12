@@ -281,3 +281,41 @@ test("quota stops queued review and patrol, then resumes results and stored mess
   assert.equal(await f.app.poll(), 0);
   assert.equal(await f.app.patrol(), undefined);
 });
+test("Bot-wide discovery keeps status checks read-only and resumes the quoted original Work", async t => {
+  const resumed: (string | undefined)[] = [];
+  let originalId = "";
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "work") {
+      resumed.push(options.resume);
+      return result("helix-work", "PRIVATE_SOURCE_RESULT");
+    }
+    if (options.role === "review") return result("review", "", { accepted: true });
+    if (turn.objective.includes("passed temporary review"))
+      return result("router", "", { action: "reply", text: "Helix round complete." });
+    if (turn.message === "Start Helix integration")
+      return result("router", "", { action: "work", title: "Dataset Helix acceptance" });
+    const packet = turn.evidence!.filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+    const candidate = packet.find(row => row.id === originalId);
+    assert.ok(candidate);
+    if (turn.message === "Helix 进度？") {
+      assert.ok(!JSON.stringify(packet).includes("PRIVATE_SOURCE_RESULT"));
+      return result("router", "", { action: "reply", text: "The task exists." });
+    }
+    return result("router", "", { action: "work", taskId: originalId, instruction: "Verify the added scenario" });
+  });
+  const original = message("start-helix", "Start Helix integration");
+  f.channels.receive(original);
+  await f.app.poll(); await f.app.waitForWork();
+  originalId = f.ledger.tasks()[0]!.id;
+  assert.equal(f.ledger.task(originalId)?.phase, "delivered");
+  const oldReply = "sent-1";
+  f.channels.receive({ ...message("cross-status", "Helix 进度？"), conversationId: "other-room", senderId: "different" });
+  await f.app.poll(); await f.app.waitForWork();
+  assert.equal(f.ledger.task(originalId)?.phase, "delivered");
+  assert.deepEqual(resumed, [undefined]);
+  assert.equal(f.sent.at(-1)?.conversationId, "other-room");
+  f.channels.receive({ ...message("append-scenario", "Please check one more case", oldReply), senderId: "teammate" });
+  await f.app.poll(); await f.app.waitForWork();
+  assert.deepEqual(resumed, [undefined, "helix-work"]);
+  assert.deepEqual(f.ledger.tasks().map(task => task.id), [originalId]);
+});

@@ -38,8 +38,8 @@ export async function startService(options: ServiceOptions) {
   const app = new CCApplication({
     dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, eventHistory,
     resources: role => {
-      const { indexPaths, ...sdk } = knowledge.session(role);
-      return { sdk, indexes: indexPaths.map(path => "Use SDK Read when needed for this index: " + path) };
+      const { indexPaths, guidance, hooks, ...sdk } = knowledge.session(role);
+      return { sdk, indexes: [guidance, ...indexPaths.map(path => "Use SDK Read when needed for this index: " + path)], hooks };
     }
   });
   const web = options.console && eventHistory && await startConsole({

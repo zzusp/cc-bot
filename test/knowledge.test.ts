@@ -21,9 +21,11 @@ test("an empty instance starts with distinct sources and no contact context in o
   assert.equal(await readFile(k.memoryIndexPath, "utf8"), "# Shared memory\n\n");
   assert.equal(await readFile(k.contactsIndexPath, "utf8"), "# Contacts\n\n");
   assert.deepEqual(k.session("router").indexPaths, [k.memoryIndexPath, k.contactsIndexPath]);
+  assert.match(k.session("router").guidance, /namesakes|same display name/);
   for (const role of ["control", "work", "review"] as const) {
     assert.deepEqual(k.session(role).indexPaths, [k.memoryIndexPath]);
     assert.deepEqual(k.session(role).additionalDirectories, [k.memoryDir]);
+    assert.doesNotMatch(k.session(role).guidance, /profile|contact/i);
   }
 });
 
@@ -49,7 +51,7 @@ test("maintenance and reopening rediscover the canonical source headers without 
   assert.equal(index.match(/person-a\.md/g)?.length, 1);
 });
 
-test("the native SDK discovers instance skill metadata and reads the body only when invoked, then writes distinct canonical records", { timeout: 45000 }, async (t) => {
+test("native SDK updates both indexes after writing and reuses the same contact file after editing", { timeout: 45000 }, async (t) => {
   const data = await instance(t);
   const k = await openKnowledge(data);
   const workspace = join(data, "work");
@@ -80,7 +82,11 @@ test("the native SDK discovers instance skill metadata and reads the body only w
     const operations = [
       { name: "Skill", input: { skill: "cc-bot-knowledge:fixture-preview" } },
       { name: "Write", input: { file_path: memory, content: "# Native entry\n\n> Demo memory\n\nLong note." } },
-      { name: "Write", input: { file_path: person, content: "# Native person\n\n> Demo contact\n\nPrivate facts." } }
+      { name: "Write", input: { file_path: person, content: "# Native person\n\n> Demo contact\n\nPRIVATE_PERSON_BODY" } },
+      { name: "Read", input: { file_path: k.contactsIndexPath } },
+      { name: "Read", input: { file_path: person } },
+      { name: "Edit", input: { file_path: person, old_string: "Demo contact", new_string: "Updated Verified Role" } },
+      { name: "Read", input: { file_path: k.contactsIndexPath } }
     ];
     const op = operations[turn - 1];
     const block = op
@@ -126,13 +132,14 @@ test("the native SDK discovers instance skill metadata and reads the body only w
     NO_PROXY: "127.0.0.1"
   });
 
-  const { indexPaths: _, ...options } = k.session("router");
+  const { indexPaths: _, guidance, ...options } = k.session("router");
   let result: string | undefined;
   for await (const event of query({
     prompt: "Invoke the fixture-preview skill and write the two demo records.",
     options: {
-      ...options, env, cwd: workspace, settingSources: [], tools: ["Skill", "Write"], allowedTools: ["Write"], permissionMode: "default",
-      permissionPrompts: "none", model: "claude-sonnet-4-6", maxTurns: 5
+      ...options, env, cwd: workspace, settingSources: [], tools: ["Skill", "Write", "Edit", "Read"],
+      allowedTools: ["Write", "Edit", "Read"], permissionMode: "default", systemPrompt: guidance,
+      permissionPrompts: "none", model: "claude-sonnet-4-6", maxTurns: 9
     }
   })) {
     if (event.type === "result" && event.subtype === "success") result = event.result;
@@ -142,16 +149,23 @@ test("the native SDK discovers instance skill metadata and reads the body only w
   assert.ok(!requests[0].includes(bodyMarker));
   assert.ok(requests[1].includes(bodyMarker));
   assert.ok(!requests[0].includes("mcp__"));
-  const writeResults = requests.slice(2).flatMap((raw) => {
-    const blocks = JSON.parse(raw).messages.flatMap((message: { content: unknown }) =>
-      Array.isArray(message.content) ? message.content : []);
-    return blocks.filter((block: { type: string; tool_use_id?: string }) =>
-      block.type === "tool_result" && ["toolu_fixture_2", "toolu_fixture_3"].includes(block.tool_use_id ?? ""));
-  });
-  assert.equal(new Set(writeResults.map((block) => block.tool_use_id)).size, 2);
-  assert.deepEqual(writeResults.filter((block) => block.is_error).map((block) => block.content), []);
-  await k.refreshIndexes();
+  const blocks = JSON.parse(requests.at(-1)!).messages.flatMap((message: { content: unknown }) =>
+    Array.isArray(message.content) ? message.content : []);
+  const resultFor = (turn: number) => {
+    const block = blocks.find((block: { type: string; tool_use_id?: string }) =>
+      block.type === "tool_result" && block.tool_use_id === "toolu_fixture_" + turn);
+    assert.ok(block, "missing native result for turn " + turn);
+    assert.notEqual(block.is_error, true, JSON.stringify(block.content));
+    return JSON.stringify(block.content);
+  };
+  assert.match(resultFor(4), /Native person.*Demo contact/);
+  assert.match(resultFor(5), /PRIVATE_PERSON_BODY/);
+  assert.match(resultFor(7), /Native person.*Updated Verified Role/);
+  assert.doesNotMatch(resultFor(7), /PRIVATE_PERSON_BODY|Demo contact/);
   assert.match(await readFile(k.memoryIndexPath, "utf8"), /Native entry.*Demo memory/);
-  assert.match(await readFile(k.contactsIndexPath, "utf8"), /Native person.*Demo contact/);
-  assert.doesNotMatch(await readFile(k.contactsIndexPath, "utf8"), /Private facts/);
+  const restarted = await openKnowledge(data);
+  const index = await readFile(restarted.contactsIndexPath, "utf8");
+  assert.match(index, /Native person.*Updated Verified Role/);
+  assert.doesNotMatch(index, /PRIVATE_PERSON_BODY|Demo contact/);
+  assert.equal(index.match(/native-person\.md/g)?.length, 1);
 });

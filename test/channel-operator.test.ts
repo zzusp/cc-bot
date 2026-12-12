@@ -75,6 +75,7 @@ test("a service restart closes already-confirmed delivery and persists explicit 
     operatorLedger.createTask({ id, title: id, source });
     operatorLedger.record(id, { kind: "link-session", role: "work", sessionId: "work-" + id });
     const task = operatorLedger.record(id, { kind: "work-complete", sessionId: "work-" + id, result: id });
+    operatorLedger.record(id, { kind: "review", sessionId: "review-" + id, workEventId: task.work!.eventId, accepted: true });
     operatorLedger.recordReceipt({
       id: "op-" + id, taskId: id, source, final: true, workEventId: task.work!.eventId,
       outcome: id === "confirmed" ? "sent" : "unknown", ...(id === "confirmed" && { messageId: "delivered-id" })
@@ -84,7 +85,7 @@ test("a service restart closes already-confirmed delivery and persists explicit 
   operatorChannels.close();
   operatorLedger.close();
 
-  const queries: string[] = [];
+  const queries: string[] = [], notices: string[] = [];
   let sends = 0;
   const adapter: ChannelAdapter = {
     id: "fixture",
@@ -96,12 +97,18 @@ test("a service restart closes already-confirmed delivery and persists explicit 
   };
   const service = await startService({
     dataDir, workspace: dataDir, adapters: [adapter],
-    async run() { return { sessionId: "router", text: "", output: { action: "ignore" }, durationMs: 1 }; }
+    async run(options, turn) {
+      if (options.role === "router" && turn.objective.includes("due item")) notices.push(JSON.parse(turn.message).reason);
+      return { sessionId: "router", text: "", output: { action: "ignore" }, durationMs: 1 };
+    }
   });
   try {
     await reached(() => service.ledger.receipt("op-rejected")?.outcome === "failed");
+    await reached(() => notices.length > 0);
+    assert.deepEqual(notices, ["delivery-failed"]);
     assert.equal(service.ledger.task("confirmed")?.phase, "delivered");
     assert.equal(service.ledger.task("rejected")?.phase, "completed");
+    assert.equal(service.ledger.task("rejected")?.interruption?.reason, "delivery-failed");
     assert.equal(service.ledger.receipt("op-confirmed")?.messageId, "delivered-id");
     assert.deepEqual(service.ledger.pendingDeliveries(), []);
     assert.deepEqual(queries, ["op-rejected"]);
