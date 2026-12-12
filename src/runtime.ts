@@ -42,11 +42,12 @@ export interface SessionOptions {
   maxTurns?: number;
   outputFormat?: Options["outputFormat"];
   resources?: Pick<Options, "additionalDirectories" | "plugins" | "skills">;
+  hooks?: Options["hooks"];
   guidance?: string;
 }
 
 export function startSession({
-  role, workspace, dataDir, input, model, resume, sessionName, env = process.env, abortController, maxTurns, outputFormat, resources, guidance
+  role, workspace, dataDir, input, model, resume, sessionName, env = process.env, abortController, maxTurns, outputFormat, resources, hooks, guidance
 }: SessionOptions): Query {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
@@ -65,9 +66,10 @@ export function startSession({
     permissionPrompts: "none",
     includePartialMessages: true,
     ...(outputFormat && { outputFormat }),
+    ...(hooks && { hooks }),
     ...(model && { model }),
     ...(resume && { resume }),
-    ...(sessionName && { extraArgs: { name: sessionName } }),
+    extraArgs: { "replay-user-messages": null, ...(sessionName && { name: sessionName }) },
     ...(abortController && { abortController }),
     ...(maxTurns !== undefined && { maxTurns })
   };

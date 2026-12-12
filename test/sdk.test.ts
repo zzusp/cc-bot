@@ -281,10 +281,19 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       slow.resolve();
       return { type: "text", text: controlAnswer, wait: release.promise };
     }
-    if (system.includes("You are a temporary reviewer")) return {
-      type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
-      input: { accepted: true, reason: "The original fixture is verified." }
-    };
+    if (system.includes("You are a temporary reviewer")) {
+      const all = JSON.stringify(request.messages);
+      if (all.includes("Relay the already recorded review verdict")) {
+        if (all.includes('"tool_use_id":"toolu_native_review"')) return { type: "text", text: "Review forwarded" };
+        const to = all.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+        const reference = all.match(/review-handoff:[a-f0-9-]+/)?.[0];
+        assert.ok(to && reference);
+        return { type: "tool_use", id: "toolu_native_review", name: "SendMessage",
+          input: { to, message: reference + " The attached work passed temporary review.", summary: "Verified fixture" } };
+      }
+      return { type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
+        input: { accepted: true, reason: "The original fixture is verified." } };
+    }
     if (current.includes(otherQuestion)) return {
       type: "tool_use", id: "toolu_b_" + Number(current.includes(otherAnswer)), name: "StructuredOutput",
       input: current.includes(otherAnswer) ? { action: "reply", text: "B verified first." } : { action: "control" }
@@ -307,7 +316,9 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   const ledgerDir = await mkdtemp(join(tmpdir(), "cc-app-ledger-"));
   const store = new ChannelStore(join(ledgerDir, "channels.sqlite"));
   const ledger = new TaskLedger(join(ledgerDir, "tasks.sqlite"));
-  t.after(async () => { store.close(); ledger.close(); await rm(ledgerDir, { recursive: true, force: true }); });
+  const { ConsoleHistory } = await import("../src/console/history.ts");
+  const history = new ConsoleHistory(join(ledgerDir, "events.sqlite"));
+  t.after(async () => { history.close(); store.close(); ledger.close(); await rm(ledgerDir, { recursive: true, force: true }); });
   const delivered: string[] = [];
   const replyTargets: (string | undefined)[] = [];
   const channels = new ChannelGateway({ store, adapters: [{
@@ -320,81 +331,89 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         channel: intent.channel, conversationId: intent.conversationId };
     }
   }] });
-  const app = new CCApplication({ ...f, channels, ledger });
-  t.after(() => app.close());
-  channels.receive({
-    channel: "fixture", conversationId: "fixture-room", messageId: "fixture-original",
-    senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message",
-    text: "Please verify the fixture."
-  });
-  assert.equal(await app.poll(), 1);
-  await app.waitForWork();
-  assert.deepEqual(delivered, ["Verified fixture"]);
-  const [task] = ledger.tasks();
-  assert.equal(task!.phase, "delivered");
-  assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
-  assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
-  const { startConsole } = await import("../src/console/index.ts");
-  const console = await startConsole({ snapshot: () => app.snapshot() });
-  t.after(() => console.close());
-  const snapshot = await (await fetch(console.url + "/api/snapshot")).json() as ReturnType<typeof app.snapshot>;
-  const observed = snapshot.events ?? [];
-  const starts = observed.filter(event => event.kind === "model.response");
-  assert.ok(starts.filter(event => event.role === "router").length >= 2);
-  assert.ok(starts.some(event => event.role === "work"));
-  assert.equal(new Set(starts.map(event => event.requestId)).size, starts.length);
-  for (const start of starts) {
-    assert.ok(start.requestId);
-    const same = observed.filter(event => event.requestId === start.requestId);
-    const first = same.find(event => event.kind === "model.first-content");
-    const output = same.find(event => event.kind === "model.output");
-    const end = same.find(event => event.kind === "model.end");
-    assert.equal(start.usage?.source, "provider");
-    assert.ok(start.usage?.inputTokens && start.usage.inputTokens > 30);
-    assert.equal(start.usage.cacheReadTokens, start.usage.inputTokens + 70);
-    assert.deepEqual(output?.usage, {
-      source: "provider", outputTokens: 8,
-      inputTokens: start.usage.inputTokens + 30, cacheReadTokens: start.usage.cacheReadTokens + 20
-    });
-    assert.ok(first?.timingSource === "host" && first.timingMs !== undefined && first.timingMs >= 0);
-    assert.ok(end?.timingSource === "host" && end.timingMs !== undefined && end.timingMs >= first.timingMs);
-    assert.ok(same.every(event => event.role === start.role));
-  }
-  assert.ok(!JSON.stringify(snapshot).includes("The requested fixture was verified."));
-  ledger.createTask({ id: "different-room-task", title: "Unrelated private fixture",
-    source: { channel: "fixture", conversationId: "other-room", messageId: "private-original" } });
-  channels.receive({
-    channel: "fixture", conversationId: "fixture-room", messageId: "fixture-progress", replyTo: "native-result",
-    senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: progressQuestion
-  });
-  assert.equal(await app.poll(), 1);
+  const app = new CCApplication({ ...f, channels, ledger, eventHistory: history });
+  const { eventPageSize, startConsole } = await import("../src/console/index.ts");
+  let dashboard: Awaited<ReturnType<typeof startConsole>> | undefined;
   try {
-    await slow.promise;
     channels.receive({
-      channel: "fixture", conversationId: "other-room", messageId: "fixture-b",
-      senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: otherQuestion
+      channel: "fixture", conversationId: "fixture-room", messageId: "fixture-original",
+      senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message",
+      text: "Please verify the fixture."
     });
     assert.equal(await app.poll(), 1);
-    await fastSent.promise;
-    assert.deepEqual(delivered, ["Verified fixture", "B verified first."]);
-    assert.equal(store.pendingControl(2, [])[0]?.entry.message.messageId, "fixture-progress");
-  } finally { release.resolve(); }
-  await app.waitForControl();
-  assert.deepEqual(delivered, ["Verified fixture", "B verified first.", "The fixture was verified and delivered."]);
-  assert.deepEqual(replyTargets, ["fixture-original", "fixture-b", "fixture-progress"]);
-  const control = f.requests.find(request => JSON.stringify(request.system).includes("You are Control"));
-  assert.ok(control);
-  const facts = JSON.stringify(control.messages);
-  assert.match(facts, /fixture-progress/);
-  assert.match(facts, /quoted-message-or-sent-receipt/);
-  assert.match(facts, /workEventId/);
-  assert.match(facts, /native-result/);
-  assert.match(facts, /The requested fixture was verified/);
-  assert.doesNotMatch(facts, /different-room-task|private-original/);
-  assert.ok(control.tools.every((tool: {name: string}) => !tool.name.startsWith("mcp__")));
-  await app.close();
+    await app.waitForWork();
+    assert.deepEqual(delivered, ["Verified fixture"]);
+    const [task] = ledger.tasks();
+    assert.equal(task!.phase, "delivered");
+    assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
+    assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
+    dashboard = await startConsole({ snapshot: () => app.snapshot(), history: before => history.page(before) });
+    const snapshot = await (await fetch(dashboard.url + "/api/snapshot")).json() as ReturnType<typeof app.snapshot>;
+    assert.ok((snapshot.events?.length ?? 0) <= eventPageSize);
+    const latest = await (await fetch(dashboard.url + "/api/events")).json() as ReturnType<typeof history.page>;
+    const earlier = latest.nextCursor
+      ? await (await fetch(dashboard.url + "/api/events?before=" + encodeURIComponent(latest.nextCursor))).json() as ReturnType<typeof history.page>
+      : { events: [] };
+    const observed = [...latest.events, ...earlier.events];
+    const starts = observed.filter(event => event.kind === "model.response");
+    assert.ok(starts.filter(event => event.role === "router").length >= 2);
+    assert.ok(starts.some(event => event.role === "work"));
+    assert.equal(new Set(starts.map(event => event.requestId)).size, starts.length);
+    for (const start of starts) {
+      assert.ok(start.requestId);
+      const same = observed.filter(event => event.requestId === start.requestId);
+      const first = same.find(event => event.kind === "model.first-content");
+      const output = same.find(event => event.kind === "model.output");
+      const end = same.find(event => event.kind === "model.end");
+      assert.equal(start.usage?.source, "provider");
+      assert.ok(start.usage?.inputTokens && start.usage.inputTokens > 30);
+      assert.equal(start.usage.cacheReadTokens, start.usage.inputTokens + 70);
+      assert.deepEqual(output?.usage, {
+        source: "provider", outputTokens: 8,
+        inputTokens: start.usage.inputTokens + 30, cacheReadTokens: start.usage.cacheReadTokens + 20
+      });
+      assert.ok(first?.timingSource === "host" && first.timingMs !== undefined && first.timingMs >= 0);
+      assert.ok(end?.timingSource === "host" && end.timingMs !== undefined && end.timingMs >= first.timingMs);
+      assert.ok(same.every(event => event.role === start.role));
+    }
+    assert.ok(!JSON.stringify(snapshot).includes("The requested fixture was verified."));
+    ledger.createTask({ id: "different-room-task", title: "Unrelated private fixture",
+      source: { channel: "fixture", conversationId: "other-room", messageId: "private-original" } });
+    channels.receive({
+      channel: "fixture", conversationId: "fixture-room", messageId: "fixture-progress", replyTo: "native-result",
+      senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: progressQuestion
+    });
+    assert.equal(await app.poll(), 1);
+    try {
+      await slow.promise;
+      channels.receive({
+        channel: "fixture", conversationId: "other-room", messageId: "fixture-b",
+        senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: otherQuestion
+      });
+      assert.equal(await app.poll(), 1);
+      await fastSent.promise;
+      assert.deepEqual(delivered, ["Verified fixture", "B verified first."]);
+      assert.equal(store.pendingControl(2, [])[0]?.entry.message.messageId, "fixture-progress");
+    } finally { release.resolve(); }
+    await app.waitForControl();
+    assert.deepEqual(delivered, ["Verified fixture", "B verified first.", "The fixture was verified and delivered."]);
+    assert.deepEqual(replyTargets, ["fixture-original", "fixture-b", "fixture-progress"]);
+    const control = f.requests.find(request => JSON.stringify(request.system).includes("You are Control"));
+    assert.ok(control);
+    const facts = JSON.stringify(control.messages);
+    assert.match(facts, /fixture-progress/);
+    assert.match(facts, /quoted-message-or-sent-receipt/);
+    assert.match(facts, /workEventId/);
+    assert.match(facts, /native-result/);
+    assert.match(facts, /The requested fixture was verified/);
+    assert.doesNotMatch(facts, /different-room-task|private-original/);
+    assert.ok(control.tools.every((tool: {name: string}) => !tool.name.startsWith("mcp__")));
+  } finally {
+    release.resolve();
+    try { await dashboard?.close(); }
+    finally { await app.close(); }
+  }
 });
-
 test("resident SDK runner serves two turns without reopening the process", { timeout: 45000 }, async t => {
   const f = await fixture(t, (_, n) => ({ type: "text", text: "Result " + n }));
   const { openRoleRunner } = await import("../src/role-runner.ts");
@@ -519,5 +538,168 @@ test("Router continues an open task through native foreground compaction and ser
     assert.ok(after.some(r => last(r).includes("fixture-new-contact")));
   } finally {
     await service.close();
+  }
+});
+
+
+test("temporary review returns natively to original Work and leaves a busy Router turn separate", { timeout: 60000 }, async t => {
+  const enteredOriginalWork = Promise.withResolvers<void>(), releaseWork = Promise.withResolvers<void>();
+  const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
+  const approvedReview = Promise.withResolvers<void>();
+  let reviewForRouter = 0, decoyReceipts = 0;
+  const decoyName = "cc-review-decoy-" + process.pid;
+  const f = await fixture(t, request => {
+    const system = JSON.stringify(request.system);
+    const all = JSON.stringify(request.messages);
+    const current = JSON.stringify(request.messages.at(-1));
+    if (system.includes("You are Control")) {
+      if (current.includes("decoy payload")) decoyReceipts++;
+      return { type:"text",text:"Decoy ready" };
+    }
+    if (system.includes("You are Work")) {
+      if (current.includes("review-handoff:")) {
+        assert.match(all, /Initial result preserved/);
+        assert.match(current, /Verify the missing criterion/);
+        assert.doesNotMatch(current, /decoy payload/);
+        enteredOriginalWork.resolve();
+        return { type:"text",text:"Full verified result",wait:releaseWork.promise };
+      }
+      return { type:"text",text:"Initial result preserved" };
+    }
+    if (system.includes("You are a temporary reviewer")) {
+      if (all.includes("Relay the already recorded review verdict")) {
+        if (all.includes('"tool_use_id":"toolu_native_review_return"')) return {type:"text",text:"Review forwarded"};
+        const to=all.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+        const reference=all.match(/review-handoff:[a-f0-9-]+/)?.[0];
+        assert.ok(to && reference);
+        const approved=all.includes('"accepted":true');
+        if (approved) reviewForRouter++;
+        return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
+          input:{to:decoyName,message:reference+" decoy payload",summary:"Review return"}};
+      }
+      const approved=current.includes("Full verified result");
+      if (approved) approvedReview.resolve();
+      return {type:"tool_use",id:"toolu_recorded_review",name:"StructuredOutput",
+        input:{accepted:approved,reason:approved?"Verified":"Verify the missing criterion."}};
+    }
+    if (current.includes("Unrelated ordinary question")) {
+      assert.doesNotMatch(current,/review-handoff:/);
+      ordinaryInModel.resolve();
+      return {type:"tool_use",id:"toolu_unrelated_ordinary",name:"StructuredOutput",
+        input:{action:"reply",text:"Unrelated answer"},wait:releaseOrdinary.promise};
+    }
+    const approved=current.includes("passed temporary review");
+    if (approved) assert.match(current,/review-handoff:/);
+    return {type:"tool_use",id:approved?"toolu_deliver_after_peer":"toolu_assign_work",name:"StructuredOutput",
+      input:approved?{action:"reply",text:"Delivered after review"}:{action:"work",title:"Original task",instruction:"Verify independently"}};
+  });
+  const { CCApplication }=await import("../src/application.ts");
+  const { ChannelGateway,ChannelStore }=await import("../src/channels/index.ts");
+  const { TaskLedger }=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const sent:{room:string;original:string|undefined;text:string}[]=[];
+  const channels=new ChannelGateway({store,adapters:[{
+    id:"fixture",async send(intent) {
+      sent.push({room:intent.conversationId,original:intent.replyTo,text:intent.text});
+      return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"delivery-"+sent.length};
+    }
+  }]});
+  const app=new CCApplication({...f,channels,ledger});
+  const { openRoleRunner } = await import("../src/role-runner.ts");
+  const decoy = openRoleRunner({ ...f, role: "control", sessionName: decoyName });
+  let ordinary: Promise<number>|undefined;
+  try {
+    await decoy.run({ objective:"Start the isolated decoy",message:"Observe only" });
+    const add=(room:string,id:string,text:string)=>channels.receive({channel:"fixture",conversationId:room,messageId:id,
+      senderId:"operator",text,kind:"message",revision:"1",occurredAt:Date.now()});
+    add("work-room","original","Complete the original task.");
+    assert.equal(await app.poll(),1);
+    await enteredOriginalWork.promise;
+    const initialId=ledger.tasks()[0]?.sessions.work;
+    const deniedReview=ledger.tasks()[0]?.sessions.review;
+    assert.ok(initialId && deniedReview);
+    add("other-room","ordinary","Unrelated ordinary question");
+    ordinary=app.poll();
+    await ordinaryInModel.promise;
+    releaseWork.resolve();
+    await approvedReview.promise;
+    assert.equal(reviewForRouter,0);
+    releaseOrdinary.resolve();
+    assert.equal(await ordinary,1);
+    await app.waitForWork();
+    assert.equal(reviewForRouter,1);
+    assert.equal(decoyReceipts,0);
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.sessions.work,initialId);
+    assert.notEqual(task.sessions.review,deniedReview);
+    assert.equal(task.phase,"delivered");
+    assert.deepEqual(sent,[{room:"other-room",original:"ordinary",text:"Unrelated answer"},
+      {room:"work-room",original:"original",text:"Delivered after review"}]);
+    await app.close();
+    const restarted = new CCApplication({ ...f, channels, ledger });
+    try {
+      assert.equal(await restarted.poll(), 0);
+      await restarted.waitForWork();
+      assert.equal(sent.length, 2);
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    releaseOrdinary.resolve();releaseWork.resolve();
+    await ordinary?.catch(()=>{});
+    await app.close();
+    await decoy.close();
+    ledger.close();store.close();
+  }
+});
+
+
+test("an unreceived native relay cancels its SDK sender before reopening the original receiver", { timeout: 30000 }, async t => {
+  const { openRoleRunner, runRole } = await import("../src/role-runner.ts");
+  const receiverName = "cc-timed-review-router-" + process.pid;
+  const reference = "review-handoff:deliberately-late-fixture";
+  const sending = Promise.withResolvers<void>(), releaseLate = Promise.withResolvers<void>();
+  let senderStopped = false;
+  const f = await fixture(t, request => {
+    const system = JSON.stringify(request.system);
+    const history = JSON.stringify(request.messages);
+    if (system.includes("You are a temporary reviewer")) {
+      sending.resolve();
+      return { type:"tool_use",id:"toolu_late_publish",name:"SendMessage",wait:releaseLate.promise,
+        input:{to:receiverName,message:reference,summary:"Late fixture review"} };
+    }
+    if (history.includes("ordinary after timeout")) {
+      assert.doesNotMatch(history, /deliberately-late-fixture/);
+      return { type:"text",text:"the ordinary turn stayed separate" };
+    }
+    return { type:"text",text:"receiver initialized" };
+  });
+  const receiver = openRoleRunner({ ...f, role:"router", sessionName:receiverName });
+  let reopened: ReturnType<typeof openRoleRunner> | undefined;
+  try {
+    const initial = await receiver.run({ objective:"Keep this original session",message:"Initialize Router" });
+    const handoff = receiver.receivePeer(reference, async publisher => {
+      try {
+        await runRole({ ...f, role:"review", abortController:publisher }, {
+          objective:"Return the isolated result",message:"Attempt native handoff"
+        });
+      } finally { senderStopped = true; }
+    }, undefined, 5000);
+    const timedOut = assert.rejects(handoff, { code:"peer-not-received" });
+    await Promise.race([sending.promise, timedOut.then(() => assert.fail("Sender never reached its model turn"))]);
+    await timedOut;
+    assert.equal(senderStopped, true);
+    await receiver.close();
+    reopened = openRoleRunner({ ...f, role:"router", sessionName:receiverName, resume:initial.sessionId });
+    releaseLate.resolve();
+    const ordinary = await reopened.run({ objective:"Handle a new ordinary turn",message:"ordinary after timeout" });
+    assert.equal(ordinary.sessionId, initial.sessionId);
+    assert.equal(ordinary.text, "the ordinary turn stayed separate");
+    assert.ok(!f.requests.some(request => JSON.stringify(request.messages).includes('"tool_use_id":"toolu_late_publish"')));
+  } finally {
+    releaseLate.resolve();
+    await reopened?.close();
+    await receiver.close();
   }
 });

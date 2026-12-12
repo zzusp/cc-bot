@@ -10,9 +10,10 @@ import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
 import type { ConsoleHistory } from "./console/history.ts";
 import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
+import { formatTurn } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 
-export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance"> {
+export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks"> {
   channels: ChannelGateway;
   ledger: TaskLedger;
   resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[] };
@@ -98,6 +99,8 @@ const taskSummary = (task: Task) => ({
 const describe = (task: Task) => JSON.stringify(taskSummary(task));
 
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
+type ReviewHandoff = { taskId: string; sessionId: string };
+type ReviewRelay = { to: string; message: string; summary: string };
 
 export class CCApplication {
   readonly #options: ApplicationOptions;
@@ -487,11 +490,11 @@ export class CCApplication {
       }
     }));
   }
-  #askRouter(turn: Turn, requireAvailable = false): Promise<Decision> {
+  #askRouter(turn: Turn, requireAvailable = false, handoff?: ReviewHandoff): Promise<Decision> {
     const next = this.#routerTurn.then(async () => {
       if (requireAvailable && !this.#available()) throw new RoleRunError("router-paused");
       const result = await this.#role("router", turn, {
-        resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide
+        resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide, handoff
       });
       this.#routerId = result.sessionId;
       writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
@@ -517,7 +520,7 @@ export class CCApplication {
     }
   }
 
-  #startWork(task: Task, instruction: string): void {
+  #startWork(task: Task, instruction: string, handoff?: ReviewHandoff): void {
     this.#trackWork(task.id, async () => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
@@ -532,7 +535,7 @@ export class CCApplication {
             ...(current.interruption?.reason === "unknown-effect"
               ? ["The prior turn's effect is unknown. Check what already happened before continuing; do not repeat it blindly."] : [])
           ]
-        }, { resume: current.sessions.work, taskId: task.id });
+        }, { resume: current.sessions.work, taskId: task.id, handoff });
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
         if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "work", sessionId });
@@ -572,13 +575,21 @@ export class CCApplication {
       this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
       judged = this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:work.eventId});
     }
-    if (!judged.review!.accepted) {
-      this.#startWork(judged, "Address this review in the original Work: " + judged.review!.reason);
+    const verdict = judged.review!;
+    const handoff = { taskId: task.id, sessionId: verdict.sessionId };
+    if (!verdict.accepted) {
+      this.#startWork(judged, "Address this review in the original Work: " + verdict.reason, handoff);
       return;
     }
     const delivery = await this.#askRouter({
       objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task.",
       message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
+    }, false, handoff).catch((error: unknown) => {
+      if (error instanceof RoleRunError && error.code === "peer-not-received") {
+        this.ledger.record(task.id, { kind: "interrupted", reason: "disconnected",
+          detail: "Router did not receive the saved review result." });
+      }
+      throw error;
     });
     if (delivery.action === "reply" && task.source && delivery.text) {
       const file = delivery.artifact ? await this.#artifact(task.id, delivery.artifact) : undefined;
@@ -644,19 +655,26 @@ export class CCApplication {
     return {path, kind: artifact.kind};
   }
 
-  async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string } = {}) {
+  async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: ReviewHandoff; relay?: ReviewRelay; publisher?: AbortController } = {}) {
     const resources = this.#options.resources?.(role);
-    const { dataDir, abortController, model, env, run = runRole } = this.#options;
+    const { dataDir, model, env, run = runRole } = this.#options;
+    const abortController = input.publisher ?? this.#options.abortController;
     const workspace = input.taskId && (role === "work" || role === "review") ? this.#taskWorkspace(input.taskId) : this.#options.workspace;
     await mkdir(workspace, { recursive: true });
     this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 0) + 1);
     this.#event("role.start", "SDK session started", role, input.taskId);
     try {
+      const sessionName = "cc-" + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12);
+      let relayIssued = false;
       const options: RoleRunOptions = {
-        role, workspace, dataDir, model, env, abortController, resume: input.resume,
-        sessionName: "cc-" + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12),
+        role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
         resources: resources?.sdk, guidance: [input.guidance, ...(resources?.indexes ?? [])].filter(Boolean).join("\n"),
-        outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined
+        outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
+        ...(input.relay && { hooks: { PreToolUse: [{ matcher: "^SendMessage$", hooks: [async () => {
+          if (relayIssued) return { decision: "block", reason: "This review handoff has already been attempted." };
+          relayIssued = true;
+          return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: input.relay } };
+        }] }] } })
       };
       const project = observeSdkEvents({ role, taskId: input.taskId });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
@@ -670,9 +688,29 @@ export class CCApplication {
           if (excerpt) this.#workObservations.set(input.taskId, { sessionId: event.session_id, observedAt: new Date().toISOString(), excerpt });
         }
       };
-      const output = role === "router" && !this.#options.run
-        ? await (this.#router ??= openRoleRunner(options)).run(turn, observe)
-        : await run(options, turn, observe);
+      const resident = role === "router" && !this.#options.run
+        ? (this.#router ??= openRoleRunner(options)) : undefined;
+      const handoff = !this.#options.run && input.handoff;
+      let output: RoleResult;
+      if (handoff) {
+        const receiver = resident ?? openRoleRunner(options);
+        const reference = "review-handoff:" + randomUUID();
+        try {
+          output = await receiver.receivePeer(reference, async publisher => {
+            const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference,
+              summary: role === "router" ? "Review passed" : "Review returned to Work" };
+            await this.#role("review", {
+              objective: "Relay the already recorded review verdict to the original session using native SendMessage.",
+              message: "Send to " + relay.to + ". Use the handoff reference and stop after sending.",
+              evidence: [reference]
+            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher });
+          }, observe);
+        } finally {
+          if (!resident) await receiver.close();
+        }
+      } else {
+        output = resident ? await resident.run(turn, observe) : await run(options, turn, observe);
+      }
       this.#event("role.complete", "SDK session produced a result", role, input.taskId, output.durationMs);
       return output;
     } catch (error) {
