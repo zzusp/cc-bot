@@ -364,10 +364,10 @@ export class CCApplication {
       }
       if (!this.ledger.event(eventId)) {
         const source = sourceOf(entry), traceId = traceOf(entry);
-        this.ledger.record(task.id, { id: eventId + ":source", kind: "add-source", source, requirement: true });
         const attachments = await this.#materialize(entry, task.id);
         if (!this.channels.store.currentControlSource(entry.sequence))
           return notExecuted("source-replaced");
+        this.ledger.record(task.id, { id: eventId + ":source", kind: "add-source", source, requirement: true });
         const handoff: PeerHandoff = { taskId: task.id, sessionId, from: "control" };
         const sent = await this.#supplementWork(task.id, {
           task: task.id, objective: action.instruction, message: entry.message.text,
