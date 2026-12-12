@@ -24,8 +24,8 @@ export interface Knowledge {
   session(role: Role): SessionKnowledge;
 }
 
-const memoryReadGuidance = "Use the shared index when prior facts matter; read only relevant entries.";
-const memoryWriteGuidance = "Maintain lasting team conventions in the existing Markdown entry with native Read, Write or Edit. Start each indexed Markdown record with a # Title and a > one-line lookup description. Update its record rather than editing the generated index.";
+const memoryReadGuidance = "When prior conventions or known facts affect the decision, locate the matching entry with native Read or Grep on the shared memory index, then open only the relevant record.";
+const memoryWriteGuidance = "Maintain confirmed lasting team facts during the ordinary turn with native Read, Write or Edit. Search the index first: edit the matching entry when the fact changes and add an entry only for a genuinely new durable topic. Leave unchanged facts alone; keep temporary work and compaction handoffs in the conversation or task ledger. Start each indexed Markdown record with a # Title and a > one-line lookup description. Update the record, not the generated index.";
 const contactGuidance = "When a sender, form of address or responsible person matters, consult the private contact index and read the matching profile. Distinguish namesakes using verified actor IDs and evidence, not the same display name. Put only verified identity, responsibilities and lasting preferences in one Markdown file per person; link names or identities only when verified. Correct the same file with native Edit when the person corrects a fact. Temporary assignments belong in the task ledger; do not quote or attach the private profile in a channel.";
 
 const escapeLabel = (value: string) => value.replace(/[\\\[\]]/g, "\\$&");
@@ -144,6 +144,7 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
         hooks: {
           ...(router && {
             SessionStart: [{ matcher: "compact", hooks: [async () => {
+              await refreshIndexes().catch(() => console.error("Knowledge index refresh failed"));
               const index = await readFile(contactsIndexPath, "utf8").catch(() => "");
               const rows = index.split(/\r?\n/).filter(line => line.startsWith("- ["));
               return rows.length ? { hookSpecificOutput: {
