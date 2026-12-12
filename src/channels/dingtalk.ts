@@ -261,7 +261,7 @@ export class DingTalkChannel implements ChannelAdapter {
         }, options.signal)) {
           await recover;
           const frame = fields(row);
-          const value = frame.type === "event" ? projectScopedFallback(frame, subscription, this.#self) : row;
+          const value = (frame.type === "event" ? projectScopedFallback(frame, subscription, this.#self) : undefined) ?? row;
           const message = this.message(value, "conversationId" in subscription ? subscription.conversationId : undefined);
           if (message) await receive({ ...message, origin: "live" });
         }
