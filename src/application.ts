@@ -603,7 +603,7 @@ export class CCApplication {
       }))),
       evidence: [...new Set(context.flatMap(({ turn }) => turn.evidence ?? []))],
       history: context.flatMap(({ turn }, index) => (turn.history ?? []).map(record => "Position " + (index + 1) + ": " + record))
-    }, undefined, { traceId: traceOf(first) }, first.handedOffAt, batch.slice(1));
+    }, undefined, { traceId: traceOf(first) }, first.admittedAt, batch.slice(1));
     const planned = new Map<number, Decision>();
     if (response?.action === "batch" && Array.isArray(response.decisions)) {
       for (const { position, decision } of response.decisions) if (batch[position - 1] && decision && !planned.has(position)) {
@@ -617,7 +617,7 @@ export class CCApplication {
     context = this.#routeContext(entry), workBatch?: Map<string, QueuedBatchWork>) {
     const { candidates, exact, quote, turn } = context;
     const traceId = traceOf(entry);
-    const decision = planned ?? await this.#askRouter<Decision>(turn, undefined, { traceId }, entry.handedOffAt);
+    const decision = planned ?? await this.#askRouter<Decision>(turn, undefined, { traceId }, entry.admittedAt);
     const target = planned?.taskId && started?.has(planned.taskId) ? this.ledger.task(planned.taskId) : undefined;
     if (target && !candidates.some(task => task.id === target.id)) candidates.unshift(target);
     if (decision.action === "control") {
@@ -856,14 +856,14 @@ export class CCApplication {
   }
 
   #askRouter<T extends Decision | RouterBatch = Decision>(turn: Turn, handoff?: PeerHandoff,
-    scope?: TraceScope & { relay?: ResidentRelay }, handedOffAt?: number, batchMembers: readonly InboxEntry[] = []): Promise<T> {
+    scope?: TraceScope & { relay?: ResidentRelay }, admittedAt?: number, batchMembers: readonly InboxEntry[] = []): Promise<T> {
     const next = this.#routerTurn.then(async () => {
       const startedAt = Date.now();
       const queueLabel = batchMembers.length ? "Router dequeued shared batch message" : "Router dequeued message";
-      if (handedOffAt !== undefined) this.#event("router.queue", queueLabel, "router", scope?.taskId,
-        startedAt - handedOffAt, { traceId: scope?.traceId, at: startedAt });
-      for (const entry of batchMembers) if (entry.handedOffAt !== undefined) {
-        this.#event("router.queue", queueLabel, "router", undefined, startedAt - entry.handedOffAt,
+      if (admittedAt !== undefined) this.#event("router.queue", queueLabel, "router", scope?.taskId,
+        startedAt - admittedAt, { traceId: scope?.traceId, at: startedAt });
+      for (const entry of batchMembers) if (entry.admittedAt !== undefined) {
+        this.#event("router.queue", queueLabel, "router", undefined, startedAt - entry.admittedAt,
           { traceId: traceOf(entry), at: startedAt });
       }
       this.#residentRelay = scope?.relay;
