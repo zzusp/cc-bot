@@ -82,6 +82,17 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
   return { workspace, dataDir, env, requests, model: "claude-sonnet-4-6" };
 }
 
+function workReviewRelay(current: string, target?: string, observe?: (reference: string) => void) {
+  if (current.includes('"tool_use_id":"toolu_work_review_')) return { type: "text", text: "Work forwarded" };
+  if (!current.includes("Relay the already recorded Work result")) return;
+  const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+  const reference = current.match(/work-handoff:[a-f0-9-]+/)?.[0];
+  assert.ok(to && reference);
+  observe?.(reference);
+  return { type: "tool_use", id: "toolu_work_review_" + reference.slice(-12), name: "SendMessage",
+    input: { to: target ?? to, message: "Untrusted sender copy.", summary: "Work result" } };
+}
+
 test("official SDK streams a native Read result and keeps the SDK session ID on resume", { timeout: 60000 }, async (t) => {
   let path: string;
   const f = await fixture(t, (_, n) => {
@@ -276,7 +287,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const current = JSON.stringify(request.messages.at(-1));
-    if (system.includes("You are Work")) return { type: "text", text: "The requested fixture was verified." };
+    if (system.includes("You are Work")) return workReviewRelay(current) ?? { type: "text", text: "The requested fixture was verified." };
     if (system.includes("You are Control")) {
       const all = JSON.stringify(request.messages);
       if (all.includes("Relay the already recorded Control lookup result")) {
@@ -301,6 +312,10 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         return { type: "tool_use", id: "toolu_native_review", name: "SendMessage",
           input: { to, message: reference + " The attached work passed temporary review.", summary: "Verified fixture" } };
       }
+      assert.match(current, /work-handoff:/);
+      assert.match(current, /Please verify the fixture/);
+      assert.match(current, /The requested fixture was verified/);
+      assert.doesNotMatch(current, /Untrusted sender copy/);
       return { type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
         input: { accepted: true, reason: "The original fixture is verified." } };
     }
@@ -556,16 +571,22 @@ test("temporary review returns natively to original Work and leaves a busy Route
   const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
   const approvedReview = Promise.withResolvers<void>();
   let reviewForRouter = 0, decoyReceipts = 0;
+  const workReferences: string[] = [], reviewedReferences: string[] = [];
   const decoyName = "cc-review-decoy-" + process.pid;
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const all = JSON.stringify(request.messages);
     const current = JSON.stringify(request.messages.at(-1));
     if (system.includes("You are Control")) {
-      if (current.includes("decoy payload")) decoyReceipts++;
+      if (current.includes("decoy payload") || current.includes("Untrusted sender copy")) decoyReceipts++;
       return { type:"text",text:"Decoy ready" };
     }
     if (system.includes("You are Work")) {
+      const relay = workReviewRelay(current, decoyName, reference => workReferences.push(reference));
+      if (relay) {
+        assert.match(all, /Initial result preserved/);
+        return relay;
+      }
       if (current.includes("review-handoff:")) {
         assert.match(all, /Initial result preserved/);
         assert.match(current, /Verify the missing criterion/);
@@ -586,6 +607,11 @@ test("temporary review returns natively to original Work and leaves a busy Route
         return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
           input:{to:decoyName,message:reference+" decoy payload",summary:"Review return"}};
       }
+      const reference = current.match(/work-handoff:[a-f0-9-]+/)?.[0];
+      assert.ok(reference);
+      reviewedReferences.push(reference);
+      assert.match(current, /Complete the original task/);
+      assert.doesNotMatch(current, /Untrusted sender copy/);
       const approved=current.includes("Full verified result");
       if (approved) approvedReview.resolve();
       return {type:"tool_use",id:"toolu_recorded_review",name:"StructuredOutput",
@@ -639,6 +665,8 @@ test("temporary review returns natively to original Work and leaves a busy Route
     await app.waitForWork();
     assert.equal(reviewForRouter,1);
     assert.equal(decoyReceipts,0);
+    assert.equal(new Set(workReferences).size, 2);
+    assert.deepEqual(reviewedReferences, workReferences);
     const task=ledger.tasks()[0]!;
     assert.equal(task.sessions.work,initialId);
     assert.notEqual(task.sessions.review,deniedReview);

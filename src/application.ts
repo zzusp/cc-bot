@@ -576,7 +576,8 @@ export class CCApplication {
           ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
           "Work result to verify: " + work.result
         ]
-      }, { taskId: task.id, schema: reviewSchema, guidance: reviewGuide });
+      }, { taskId: task.id, schema: reviewSchema, guidance: reviewGuide,
+        handoff: { taskId: task.id, sessionId: work.sessionId, from: "work" } });
       const verdict = review.output as {accepted:boolean;reason:string};
       this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
       judged = this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:work.eventId});
