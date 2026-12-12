@@ -316,7 +316,9 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   const ledgerDir = await mkdtemp(join(tmpdir(), "cc-app-ledger-"));
   const store = new ChannelStore(join(ledgerDir, "channels.sqlite"));
   const ledger = new TaskLedger(join(ledgerDir, "tasks.sqlite"));
-  t.after(async () => { store.close(); ledger.close(); await rm(ledgerDir, { recursive: true, force: true }); });
+  const { ConsoleHistory } = await import("../src/console/history.ts");
+  const history = new ConsoleHistory(join(ledgerDir, "events.sqlite"));
+  t.after(async () => { history.close(); store.close(); ledger.close(); await rm(ledgerDir, { recursive: true, force: true }); });
   const delivered: string[] = [];
   const replyTargets: (string | undefined)[] = [];
   const channels = new ChannelGateway({ store, adapters: [{
@@ -329,81 +331,89 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         channel: intent.channel, conversationId: intent.conversationId };
     }
   }] });
-  const app = new CCApplication({ ...f, channels, ledger });
-  t.after(() => app.close());
-  channels.receive({
-    channel: "fixture", conversationId: "fixture-room", messageId: "fixture-original",
-    senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message",
-    text: "Please verify the fixture."
-  });
-  assert.equal(await app.poll(), 1);
-  await app.waitForWork();
-  assert.deepEqual(delivered, ["Verified fixture"]);
-  const [task] = ledger.tasks();
-  assert.equal(task!.phase, "delivered");
-  assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
-  assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
-  const { startConsole } = await import("../src/console/index.ts");
-  const console = await startConsole({ snapshot: () => app.snapshot() });
-  t.after(() => console.close());
-  const snapshot = await (await fetch(console.url + "/api/snapshot")).json() as ReturnType<typeof app.snapshot>;
-  const observed = snapshot.events ?? [];
-  const starts = observed.filter(event => event.kind === "model.response");
-  assert.ok(starts.filter(event => event.role === "router").length >= 2);
-  assert.ok(starts.some(event => event.role === "work"));
-  assert.equal(new Set(starts.map(event => event.requestId)).size, starts.length);
-  for (const start of starts) {
-    assert.ok(start.requestId);
-    const same = observed.filter(event => event.requestId === start.requestId);
-    const first = same.find(event => event.kind === "model.first-content");
-    const output = same.find(event => event.kind === "model.output");
-    const end = same.find(event => event.kind === "model.end");
-    assert.equal(start.usage?.source, "provider");
-    assert.ok(start.usage?.inputTokens && start.usage.inputTokens > 30);
-    assert.equal(start.usage.cacheReadTokens, start.usage.inputTokens + 70);
-    assert.deepEqual(output?.usage, {
-      source: "provider", outputTokens: 8,
-      inputTokens: start.usage.inputTokens + 30, cacheReadTokens: start.usage.cacheReadTokens + 20
-    });
-    assert.ok(first?.timingSource === "host" && first.timingMs !== undefined && first.timingMs >= 0);
-    assert.ok(end?.timingSource === "host" && end.timingMs !== undefined && end.timingMs >= first.timingMs);
-    assert.ok(same.every(event => event.role === start.role));
-  }
-  assert.ok(!JSON.stringify(snapshot).includes("The requested fixture was verified."));
-  ledger.createTask({ id: "different-room-task", title: "Unrelated private fixture",
-    source: { channel: "fixture", conversationId: "other-room", messageId: "private-original" } });
-  channels.receive({
-    channel: "fixture", conversationId: "fixture-room", messageId: "fixture-progress", replyTo: "native-result",
-    senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: progressQuestion
-  });
-  assert.equal(await app.poll(), 1);
+  const app = new CCApplication({ ...f, channels, ledger, eventHistory: history });
+  const { eventPageSize, startConsole } = await import("../src/console/index.ts");
+  let dashboard: Awaited<ReturnType<typeof startConsole>> | undefined;
   try {
-    await slow.promise;
     channels.receive({
-      channel: "fixture", conversationId: "other-room", messageId: "fixture-b",
-      senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: otherQuestion
+      channel: "fixture", conversationId: "fixture-room", messageId: "fixture-original",
+      senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message",
+      text: "Please verify the fixture."
     });
     assert.equal(await app.poll(), 1);
-    await fastSent.promise;
-    assert.deepEqual(delivered, ["Verified fixture", "B verified first."]);
-    assert.equal(store.pendingControl(2, [])[0]?.entry.message.messageId, "fixture-progress");
-  } finally { release.resolve(); }
-  await app.waitForControl();
-  assert.deepEqual(delivered, ["Verified fixture", "B verified first.", "The fixture was verified and delivered."]);
-  assert.deepEqual(replyTargets, ["fixture-original", "fixture-b", "fixture-progress"]);
-  const control = f.requests.find(request => JSON.stringify(request.system).includes("You are Control"));
-  assert.ok(control);
-  const facts = JSON.stringify(control.messages);
-  assert.match(facts, /fixture-progress/);
-  assert.match(facts, /quoted-message-or-sent-receipt/);
-  assert.match(facts, /workEventId/);
-  assert.match(facts, /native-result/);
-  assert.match(facts, /The requested fixture was verified/);
-  assert.doesNotMatch(facts, /different-room-task|private-original/);
-  assert.ok(control.tools.every((tool: {name: string}) => !tool.name.startsWith("mcp__")));
-  await app.close();
+    await app.waitForWork();
+    assert.deepEqual(delivered, ["Verified fixture"]);
+    const [task] = ledger.tasks();
+    assert.equal(task!.phase, "delivered");
+    assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
+    assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
+    dashboard = await startConsole({ snapshot: () => app.snapshot(), history: before => history.page(before) });
+    const snapshot = await (await fetch(dashboard.url + "/api/snapshot")).json() as ReturnType<typeof app.snapshot>;
+    assert.ok((snapshot.events?.length ?? 0) <= eventPageSize);
+    const latest = await (await fetch(dashboard.url + "/api/events")).json() as ReturnType<typeof history.page>;
+    const earlier = latest.nextCursor
+      ? await (await fetch(dashboard.url + "/api/events?before=" + encodeURIComponent(latest.nextCursor))).json() as ReturnType<typeof history.page>
+      : { events: [] };
+    const observed = [...latest.events, ...earlier.events];
+    const starts = observed.filter(event => event.kind === "model.response");
+    assert.ok(starts.filter(event => event.role === "router").length >= 2);
+    assert.ok(starts.some(event => event.role === "work"));
+    assert.equal(new Set(starts.map(event => event.requestId)).size, starts.length);
+    for (const start of starts) {
+      assert.ok(start.requestId);
+      const same = observed.filter(event => event.requestId === start.requestId);
+      const first = same.find(event => event.kind === "model.first-content");
+      const output = same.find(event => event.kind === "model.output");
+      const end = same.find(event => event.kind === "model.end");
+      assert.equal(start.usage?.source, "provider");
+      assert.ok(start.usage?.inputTokens && start.usage.inputTokens > 30);
+      assert.equal(start.usage.cacheReadTokens, start.usage.inputTokens + 70);
+      assert.deepEqual(output?.usage, {
+        source: "provider", outputTokens: 8,
+        inputTokens: start.usage.inputTokens + 30, cacheReadTokens: start.usage.cacheReadTokens + 20
+      });
+      assert.ok(first?.timingSource === "host" && first.timingMs !== undefined && first.timingMs >= 0);
+      assert.ok(end?.timingSource === "host" && end.timingMs !== undefined && end.timingMs >= first.timingMs);
+      assert.ok(same.every(event => event.role === start.role));
+    }
+    assert.ok(!JSON.stringify(snapshot).includes("The requested fixture was verified."));
+    ledger.createTask({ id: "different-room-task", title: "Unrelated private fixture",
+      source: { channel: "fixture", conversationId: "other-room", messageId: "private-original" } });
+    channels.receive({
+      channel: "fixture", conversationId: "fixture-room", messageId: "fixture-progress", replyTo: "native-result",
+      senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: progressQuestion
+    });
+    assert.equal(await app.poll(), 1);
+    try {
+      await slow.promise;
+      channels.receive({
+        channel: "fixture", conversationId: "other-room", messageId: "fixture-b",
+        senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: otherQuestion
+      });
+      assert.equal(await app.poll(), 1);
+      await fastSent.promise;
+      assert.deepEqual(delivered, ["Verified fixture", "B verified first."]);
+      assert.equal(store.pendingControl(2, [])[0]?.entry.message.messageId, "fixture-progress");
+    } finally { release.resolve(); }
+    await app.waitForControl();
+    assert.deepEqual(delivered, ["Verified fixture", "B verified first.", "The fixture was verified and delivered."]);
+    assert.deepEqual(replyTargets, ["fixture-original", "fixture-b", "fixture-progress"]);
+    const control = f.requests.find(request => JSON.stringify(request.system).includes("You are Control"));
+    assert.ok(control);
+    const facts = JSON.stringify(control.messages);
+    assert.match(facts, /fixture-progress/);
+    assert.match(facts, /quoted-message-or-sent-receipt/);
+    assert.match(facts, /workEventId/);
+    assert.match(facts, /native-result/);
+    assert.match(facts, /The requested fixture was verified/);
+    assert.doesNotMatch(facts, /different-room-task|private-original/);
+    assert.ok(control.tools.every((tool: {name: string}) => !tool.name.startsWith("mcp__")));
+  } finally {
+    release.resolve();
+    try { await dashboard?.close(); }
+    finally { await app.close(); }
+  }
 });
-
 test("resident SDK runner serves two turns without reopening the process", { timeout: 45000 }, async t => {
   const f = await fixture(t, (_, n) => ({ type: "text", text: "Result " + n }));
   const { openRoleRunner } = await import("../src/role-runner.ts");
