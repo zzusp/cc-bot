@@ -3,6 +3,7 @@ import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryRec
 
 type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null; acknowledged?: number };
 const refused = -1;
+const failed = -2;
 
 function entry(row: Row): InboxEntry {
   return {
@@ -10,7 +11,8 @@ function entry(row: Row): InboxEntry {
     message: JSON.parse(row.body) as InboundMessage,
     receivedAt: row.received_at,
     storedAt: row.stored_at,
-    ...(row.acknowledged === refused ? { disposition: "refused" as const } : {}),
+    ...(row.acknowledged === refused ? { disposition: "refused" as const }
+      : row.acknowledged === failed ? { disposition: "failed" as const } : {}),
     ...(row.handed_off_at === null ? {} : { handedOffAt: row.handed_off_at })
   };
 }
@@ -180,10 +182,10 @@ export class ChannelStore {
       .run(sequence, JSON.stringify(correction));
   }
 
-  refuse(sequences: readonly number[]): void {
+  recordFailure(sequences: readonly number[], disposition: NonNullable<InboxEntry["disposition"]>): void {
     this.#transaction(() => {
       const mark = this.#db.prepare("UPDATE channel_inbox SET acknowledged = ? WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0");
-      for (const sequence of sequences) mark.run(refused, sequence);
+      for (const sequence of sequences) mark.run(disposition === "refused" ? refused : failed, sequence);
     });
   }
 
