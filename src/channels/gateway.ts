@@ -38,7 +38,7 @@ export class ChannelGateway {
       }
       return prior;
     }
-    const target = intent.replyTo && !this.store.message(channel, conversationId, intent.replyTo)
+    const target = intent.replyTo && !this.store.message(channel, conversationId, intent.replyTo, true)
       ? { ...intent, replyTo: undefined } : intent;
     const receipt = { ...await adapter.send(target).catch(() => uncertain), ...source };
     this.store.record(receipt);
