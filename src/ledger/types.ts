@@ -72,6 +72,7 @@ export interface Receipt {
     nextStep: string;
     checkAt: string;
   };
+  assistanceIntentSeq?: number;
   workEventId?: string;
   final?: boolean;
   messageId?: string;

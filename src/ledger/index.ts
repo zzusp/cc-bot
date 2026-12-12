@@ -223,6 +223,12 @@ export class TaskLedger {
       }
       if (current?.recipientId && !next.recipientId) next.recipientId = current.recipientId;
       if (current?.assistance) next.assistance = current.assistance;
+      if (current?.assistanceIntentSeq !== undefined) next.assistanceIntentSeq = current.assistanceIntentSeq;
+      else if (!current && next.purpose === "assistance" && next.assistance) {
+        next.assistanceIntentSeq = Number(
+          this.#db.prepare("SELECT max(seq) AS seq FROM task_events WHERE task_id=?").get(next.taskId)?.seq
+        );
+      }
       if (next.purpose === "reply") {
         const workEventId = current?.workEventId ?? next.workEventId;
         next.final = current?.final ?? next.final;
@@ -238,6 +244,14 @@ export class TaskLedger {
           reason: "delivery-failed", detail: "The channel did not deliver the approved result." });
       }
       if (next.purpose === "assistance" && next.assistance && next.recipientId && !isTerminal(task)) {
+        const laterDecision = next.assistanceIntentSeq !== undefined
+          ? this.#db.prepare(`SELECT 1 FROM task_events WHERE task_id=? AND seq > ?
+              AND json_extract(body,'$.kind') IN ('follow-up','start','resume') LIMIT 1`).get(next.taskId, next.assistanceIntentSeq)
+          : current && this.#db.prepare(`SELECT 1 FROM task_events WHERE task_id=? AND json_extract(body,'$.at') > ?
+              AND json_extract(body,'$.kind') IN ('follow-up','start','resume') LIMIT 1`).get(next.taskId, current.at);
+        const laterRequest = this.#db.prepare(`SELECT 1 FROM receipts WHERE rowid > (SELECT rowid FROM receipts WHERE id=?)
+          AND json_extract(body,'$.taskId')=? AND json_extract(body,'$.assistance') IS NOT NULL LIMIT 1`).get(next.id, next.taskId);
+        if (laterDecision || laterRequest) return next;
         if (next.outcome === "sent") {
           const { nextStep, checkAt } = next.assistance;
           this.#record(task, { id: "assistance:" + next.id, at: next.at, kind: "follow-up",
