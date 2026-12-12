@@ -97,8 +97,9 @@ export async function startService(options: ServiceOptions) {
         return;
       }
       await app.poll();
-      if (now >= nextPatrol) {
-        nextPatrol = now + 60000;
+      const patrolAt = Date.now();
+      if (patrolAt >= nextPatrol) {
+        nextPatrol = patrolAt + 60000;
         await app.patrol();
         await knowledge.refreshIndexes();
       }
