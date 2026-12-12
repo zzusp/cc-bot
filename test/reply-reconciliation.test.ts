@@ -84,7 +84,7 @@ test("pending Control progress replies reconcile after restart without re-sendin
     await reached(() => routerRuns === routedBefore + 1 && service.channels.store.pendingCount() === 0);
     assert.equal(queries.length, 1, "only one lookup in flight while the provider waits");
     resolve();
-    await reached(() => service.app.snapshot().receipts?.length === 3);
+    await reached(() => service.app.snapshot().receipts?.filter(receipt => receipt.state === "sent" || receipt.state === "failed").length === 3);
 
     const states = new Map(service.app.snapshot().receipts?.map(receipt => [receipt.id, receipt.state]));
     assert.equal(states.get(operation("standalone")), "sent");

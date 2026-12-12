@@ -199,6 +199,7 @@ export class CCApplication {
   constructor(options: ApplicationOptions) {
     this.#options = options;
     mkdirSync(options.dataDir, { recursive: true });
+    this.#receipts.push(...(options.eventHistory?.recentReceipts().slice().reverse() ?? []));
     try {
       this.#routerId = readFileSync(join(options.dataDir, "router-session"), "utf8").trim() || undefined;
     } catch (error) {
@@ -509,18 +510,16 @@ export class CCApplication {
         const current = await this.channels.refresh(receipt.id);
         if (current?.state === "failed") {
           this.ledger.recordReceipt({ ...receipt, outcome: "failed", at: new Date().toISOString() });
-          this.#rememberReceipt(receipt.id, "delivery", "failed");
           this.#observedReceipt(receipt.id, "delivery", "failed", receipt.taskId);
           continue;
         }
         if (current?.state !== "sent" || !current.messageId) continue;
         this.ledger.recordReceipt({ ...receipt, outcome: "sent", messageId: current.messageId, at: new Date().toISOString() });
       }
-      this.#rememberReceipt(receipt.id, "delivery", "sent");
+      this.#observedReceipt(receipt.id, "delivery", "sent", receipt.taskId);
       const task = this.ledger.task(receipt.taskId);
       if (task?.phase === "completed" && task.work?.eventId === receipt.workEventId && task.review?.accepted === true) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
-        this.#observedReceipt(receipt.id, "delivery", "sent", receipt.taskId);
       }
     }
   }
@@ -552,7 +551,6 @@ export class CCApplication {
     if (pending) this.ledger.recordReceipt({
       ...pending, outcome: state, messageId: receipt.messageId, at: undefined
     });
-    this.#rememberReceipt(receipt.id, "reply", state);
     this.#observedReceipt(receipt.id, receipt.id.endsWith(":ack") ? "ack" : "reply", state, pending?.taskId);
   }
 
@@ -917,7 +915,6 @@ export class CCApplication {
       : receipt.state === "failed" ? "failed" : "unknown";
     if (outcome === "unknown") return true;
     this.ledger.recordReceipt({ ...pending, outcome, messageId: receipt.messageId, at: undefined });
-    this.#rememberReceipt(receipt.id, "assistance", outcome);
     this.#observedReceipt(receipt.id, "assistance", outcome, pending.taskId);
     return true;
   }
@@ -1201,10 +1198,8 @@ export class CCApplication {
       id: operation, channel: source.channel, conversationId: source.conversationId,
       text, replyTo: source.messageId, ...(delivery ? {} : { replySourceId: source.messageId }), ...(file && { file })
     });
-    const kind = delivery ? "delivery" : "reply";
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
-    this.#rememberReceipt(receipt.id, kind, state);
     if (task) this.ledger.recordReceipt({
       id: receipt.id, taskId: task.id, source,
       outcome: state === "sent" ? "sent" : state === "failed" ? "failed" : "unknown",
@@ -1217,20 +1212,18 @@ export class CCApplication {
 
   #observedReceipt(id: string, kind: "reply" | "ack" | "delivery" | "assistance",
     state: "prepared" | "sent" | "failed" | "unknown", taskId?: string) {
+    const eventId = "receipt:" + id + ":" + state;
+    if (this.#recordedEvent(eventId)) return;
+    const at = Date.now();
     const start = this.#recordedEvent("send:" + id);
-    this.#event("channel." + kind, state === "sent" ? "Channel confirmed " + kind : "Channel " + kind + ": " + state,
-      "router", taskId ?? start?.taskId, start ? Date.now() - Date.parse(start.at) : undefined,
-      { id: "receipt:" + id + ":" + state, traceId: start?.traceId,
-        state: state === "sent" ? "completed" : state === "failed" ? "failed" : "unknown" });
-  }
-
-  #rememberReceipt(
-    id: string, kind: NonNullable<ConsoleSnapshot["receipts"]>[number]["kind"], state: "prepared" | "sent" | "failed" | "unknown"
-  ) {
     const previous = this.#receipts.findIndex(receipt => receipt.id === id);
     if (previous !== -1) this.#receipts.splice(previous, 1);
-    this.#receipts.push({ id, kind, state, at: new Date().toISOString() });
+    this.#receipts.push({ id, kind: kind === "ack" ? "reply" : kind, state, at: new Date(at).toISOString() });
     if (this.#receipts.length > 100) this.#receipts.shift();
+    this.#event("channel." + kind, state === "sent" ? "Channel confirmed " + kind : "Channel " + kind + ": " + state,
+      "router", taskId ?? start?.taskId, start ? at - Date.parse(start.at) : undefined,
+      { id: eventId, at, traceId: start?.traceId,
+        state: state === "sent" ? "completed" : state === "failed" ? "failed" : "unknown" });
   }
 
   #taskWorkspace(taskId: string) {
