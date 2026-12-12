@@ -182,7 +182,7 @@ export class DingTalkChannel implements ChannelAdapter {
       return id ? [id] : [];
     });
     const revision = kind === "message"
-      ? String(m.edit_time ?? m.editTime ?? m.version ?? "original")
+      ? String(m.edit_time ?? m.editTime ?? m.updateTime ?? m.version ?? "original")
       : text(m.event_id, m.eventId) ?? JSON.stringify([senderId, m.reaction_name, m.operation_type, m.operation_time, m.recall_time]);
     return {
       channel: this.id, conversationId, messageId, senderId, kind, revision,
