@@ -514,7 +514,7 @@ export class CCApplication {
     const text = entry.message.text;
     const exact = this.ledger.tasksForMessage(source);
     const quoteSource = quoteOf(entry);
-    const quote = quoteSource ? this.ledger.tasksForMessage(quoteSource) : [];
+    const quote = quoteSource ? this.#tasksForQuote(quoteSource) : [];
     const local = new Set(this.ledger.tasksInScope(source).map(task => task.id));
     const history = this.#sourceHistory(entry);
     const clues = [text, ...history].join(" ");
@@ -649,6 +649,27 @@ export class CCApplication {
       await this.#reply({ ...source, messageId: recalled.originalReplyTo ?? source.messageId },
         replacement, id([recalled.id, "replacement"]), task, false, undefined, traceId);
     }
+  }
+
+  #tasksForQuote(source: SourceRef): Task[] {
+    const direct = this.ledger.tasksForMessage(source);
+    if (direct.length) return direct;
+    const { channel, conversationId } = source;
+    const replySources = (messageId: string) => this.channels.store.outbound(channel, conversationId, { messageId })
+      .flatMap(({ replySourceId }) => replySourceId ? [replySourceId] : []);
+    const seen = new Set([source.messageId]);
+    let frontier = replySources(source.messageId);
+    while (frontier.length) {
+      const references = [...new Set(frontier)].filter(messageId => !seen.has(messageId));
+      for (const messageId of references) seen.add(messageId);
+      const matched = references.flatMap(messageId => this.ledger.tasksForMessage({ channel, conversationId, messageId }));
+      if (matched.length) return matched;
+      frontier = references.flatMap(messageId => {
+        const quote = this.channels.store.message(channel, conversationId, messageId, true)?.message.replyTo;
+        return [...replySources(messageId), ...(quote ? [quote] : [])];
+      });
+    }
+    return [];
   }
 
   #sourceHistory(entry: InboxEntry) {
