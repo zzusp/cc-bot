@@ -175,7 +175,7 @@ type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "wor
 type PeerRelay = { to: string; message: string; summary: string };
 type TraceScope = Pick<ConsoleEvent, "traceId" | "taskId">;
 type ControlActionResult = { outcome: "applied" | "recorded" | "not-executed"; task: object; reason?: string };
-type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId" | "channelOrigin"> & { at: string | number };
+type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId" | "channelOrigin" | "sharedRouterTraceId"> & { at: string | number };
 type ResidentRelay = { payload: PeerRelay; beginSend: () => boolean; toolUseId?: string; sent?: boolean };
 
 export class CCApplication {
@@ -922,7 +922,7 @@ export class CCApplication {
         startedAt - admittedAt, { traceId: scope?.traceId, at: startedAt });
       for (const entry of batchMembers) if (entry.admittedAt !== undefined) {
         this.#event("router.queue", queueLabel, "router", undefined, startedAt - entry.admittedAt,
-          { traceId: traceOf(entry), at: startedAt });
+          { traceId: traceOf(entry), sharedRouterTraceId: scope?.traceId, at: startedAt });
       }
       this.#residentRelay = scope?.relay;
       try {
@@ -1368,9 +1368,9 @@ export class CCApplication {
 
   #event(kind: string, label: string, role?: Role, taskId?: string, ms?: number, trace?: Partial<TraceEvent>) {
     const at = new Date(trace?.at ?? Date.now()).toISOString();
-    const { id = randomUUID(), traceId, state, channelOrigin } = trace ?? {};
+    const { id = randomUUID(), traceId, state, channelOrigin, sharedRouterTraceId } = trace ?? {};
     const timingMs = ms !== undefined && ms >= 0 ? ms : undefined;
-    this.#recordEvents([{ id, kind, label, at, role, taskId, traceId, state, timingMs, channelOrigin,
+    this.#recordEvents([{ id, kind, label, at, role, taskId, traceId, state, timingMs, channelOrigin, sharedRouterTraceId,
       timingSource: timingMs === undefined ? undefined : "host" }]);
   }
 
