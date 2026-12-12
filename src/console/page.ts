@@ -153,6 +153,7 @@ const tokens = usage => {
 };
 const items = (id, rows, empty, tag = "li") => $(id).replaceChildren(...(rows.length ? rows : [el(tag, empty, "empty")]));
 const duration = value => value ? map(value.source, sources) + " " + count(value.ms) + " ms" : "无记录";
+const channelOrigins = { live: "实时推送", history: "历史补拉" };
 const traceStages = {"channel.received":"应用收件","channel.inbox":"消息落库","router.handoff":"收件箱交接","router.queue":"Router 实际出队",
   "router.resources":"应用准备 Router 资源",
   "control.handoff":"派给 Control","work.handoff":"派给 Work","work.recorded":"保存 Work 结果","role.start":"会话处理开始","role.complete":"会话处理结束",
@@ -180,7 +181,7 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
   $("tracing").hidden = !traces.length;
   items("traces", traces.map(trace => row("链路 " + trace.traceId, [
     typeof trace.confirmedAfterInboxMs === "number" && "入库至确认送达 " + count(trace.confirmedAfterInboxMs) + " ms",
-    ...trace.stages.map(stage => [map(stage.kind, traceStages), stage.role && map(stage.role, roles), time(stage.at),
+    ...trace.stages.map(stage => [map(stage.kind, traceStages), stage.channelOrigin && map(stage.channelOrigin, channelOrigins),
       stage.timing && duration(stage.timing), stage.state && map(stage.state, eventState)].filter(Boolean).join(" "))
   ].filter(Boolean), hasHistory && traceButton(trace.traceId))), "暂无同链路观测");
 }
@@ -232,7 +233,7 @@ $("trace-close").addEventListener("click", () => {
   $("trace-history").hidden = true;
 });
 function eventRow(e, trace) {
-    const details = [trace ? e.at : time(e.at), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && (e.kind.startsWith("model.") ? "响应 " : "请求 ") + e.requestId,
+    const details = [trace ? e.at : time(e.at), e.channelOrigin && map(e.channelOrigin, channelOrigins), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && (e.kind.startsWith("model.") ? "响应 " : "请求 ") + e.requestId,
       e.callId && "调用 " + e.callId,
       typeof e.timingMs === "number" && (e.timingSource ? map(e.timingSource, sources) + " " : "") + count(e.timingMs) + " ms",
       e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)

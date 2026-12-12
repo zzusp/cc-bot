@@ -29,6 +29,7 @@ export interface ConsoleEvent {
   taskId?: string;
   requestId?: string;
   traceId?: string;
+  channelOrigin?: "live" | "history";
   callId?: string;
   state?: "running" | "completed" | "failed" | "stopped" | "unknown";
   code?: string;
@@ -64,10 +65,11 @@ export interface ConsoleOptions {
 }
 
 export function projectEvent({
-  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, state, code, usage, compact
+  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, state, code, usage, compact, channelOrigin
 }: ConsoleEvent): ConsoleEvent {
   return {
     id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, state, code,
+    channelOrigin: kind === "channel.received" && (channelOrigin === "live" || channelOrigin === "history") ? channelOrigin : undefined,
     usage: usage && {
       source: usage.source,
       inputTokens: usage.inputTokens,
