@@ -635,9 +635,16 @@ export class CCApplication {
   }
 
   async #acknowledgeWork(task: Task, source: SourceRef, operation: string, decision: Decision, traceId?: string) {
-    if (decision.expectedAt) task = this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
     const reply = decision.text?.trim();
-    if (reply) await this.#reply(source, reply, operation + ":ack", task, false, undefined, traceId);
+    if (!reply && !decision.expectedAt) return task;
+    const receiptId = operation + ":ack";
+    const prior = this.channels.store.receipt(receiptId);
+    if (prior) {
+      this.#observeReply(this.ledger.receipt(receiptId), prior);
+      return task;
+    }
+    if (decision.expectedAt) task = this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
+    if (reply) await this.#reply(source, reply, receiptId, task, false, undefined, traceId);
     return task;
   }
 
