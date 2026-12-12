@@ -60,7 +60,10 @@ export class ChannelStore {
     const stored = own ? { ...message, own: true } : message;
     const inserted = this.#db.prepare(`INSERT INTO channel_inbox
       (channel, conversation_id, message_id, kind, revision, body, received_at, stored_at, acknowledged)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (channel, conversation_id, message_id, kind, revision) DO UPDATE
+        SET body = json_set(channel_inbox.body, '$.own', json('true')), acknowledged = 1
+      WHERE excluded.acknowledged = 1 AND channel_inbox.acknowledged = 0 AND channel_inbox.handed_off_at IS NULL`)
       .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own)).changes === 1;
     return inserted && !own;
   }

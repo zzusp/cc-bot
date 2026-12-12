@@ -171,7 +171,7 @@ export class DingTalkChannel implements ChannelAdapter {
     const kind = type.includes("recall") ? "recall" : type.includes("reaction") ? "reaction" : "message";
     if (type.includes("_read")) return undefined;
     const ai = [m.aiSend, m.ai_send, m.messageAiSendFlag, m.message_ai_send_flag, data.ai_send,
-      data.message_ai_send_flag, fields(m.platformFlags).aiSend].some(value => value === true || value === 1);
+      data.message_ai_send_flag, fields(m.platformFlags).aiSend].some(value => value === "DWS" || value === true || value === 1);
     const quoted = fields(m.quoted_message ?? m.quotedMessage ?? m.referencedMessage);
     const replyTo = text(quoted.message_id, quoted.messageId, quoted.openMessageId, m.replyToMessageId);
     const attachments = attachmentData(m);
