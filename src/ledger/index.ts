@@ -315,6 +315,13 @@ export class TaskLedger {
     const unresolved: DueNotice[] = [];
     const add = (notice: DueNotice) => { if (notice.dueAt <= now) unresolved.push(notice); };
     const acknowledgement = this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=?");
+    const observedPrerequisite = this.#db.prepare(`
+      SELECT 1 FROM task_events AS plan
+      JOIN due_acknowledgements AS notice ON notice.id = 'follow-up:' || plan.id || ':' || ?
+      WHERE plan.task_id = ? AND json_extract(plan.body, '$.plan.kind') = 'prerequisite'
+        AND json_extract(plan.body, '$.plan.taskId') = ?
+      LIMIT 1
+    `);
     const tasks = this.#db.prepare(`
       SELECT body FROM tasks
       WHERE json_extract(body, '$.phase') NOT IN ('closed', 'delivered')
@@ -332,14 +339,19 @@ export class TaskLedger {
         const predecessor = plan.kind === "prerequisite" ? this.task(plan.taskId) : undefined;
         const disposition = predecessor?.phase === "delivered" ? predecessor.delivery : predecessor?.closure;
         const timerId = "follow-up:" + eventId;
-        if (disposition && disposition.at <= now) {
-          const dueAt = plan.checkAt < disposition.at && !acknowledgement.get(timerId)
-            ? plan.checkAt : disposition.at;
-          add({ id: timerId + ":" + disposition.eventId, kind: "follow-up",
-            taskId: task.id, plan, dueAt, trigger: "prerequisite" });
-        } else {
-          add({ id: timerId, kind: "follow-up", taskId: task.id, plan, dueAt: plan.checkAt, trigger: "time" });
+        if (predecessor && disposition && disposition.at <= now) {
+          const id = timerId + ":" + disposition.eventId;
+          if (acknowledgement.get(id)) continue;
+          if (!observedPrerequisite.get(disposition.eventId, task.id, predecessor.id)) {
+            const dueAt = plan.checkAt < disposition.at && !acknowledgement.get(timerId)
+              ? plan.checkAt : disposition.at;
+            const { id: predecessorId, phase, closure, delivery } = predecessor;
+            add({ id, kind: "follow-up", taskId: task.id, plan, dueAt, trigger: "prerequisite",
+              prerequisite: { id: predecessorId, phase, closure, delivery } });
+            continue;
+          }
         }
+        add({ id: timerId, kind: "follow-up", taskId: task.id, plan, dueAt: plan.checkAt, trigger: "time" });
       }
     }
     const schedules = this.#db.prepare("SELECT body FROM schedules ORDER BY rowid").all() as BodyRow[];
