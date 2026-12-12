@@ -1,3 +1,5 @@
+import type { InboundMessage } from "./types.ts";
+
 export function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -18,4 +20,9 @@ export function timestamp(...values: unknown[]): number {
     if (Number.isFinite(parsed)) return parsed;
   }
   return Date.now();
+}
+
+export function localReplyTo(message: InboundMessage | undefined): string | undefined {
+  return message && (message.replyToConversationId === undefined || message.replyToConversationId === message.conversationId)
+    ? message.replyTo : undefined;
 }

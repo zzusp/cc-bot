@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { attachmentKey, hasMaterial, writeMaterial } from "./material.ts";
 import type { ChannelStore } from "./store.ts";
+import { localReplyTo } from "./values.ts";
 import type {
   AttachmentReceipt, AttachmentSource, ChannelAdapter, DeliveryReceipt, Destination,
   InboxEntry, InboundMessage, ReceivedAttachment, ReceiveResource, SendIntent
@@ -96,7 +97,7 @@ export class ChannelGateway {
   resourcesFor({ channel, conversationId, messageId }: Destination & { messageId: string }): ReceivedAttachment[] {
     const entry = this.store.message(channel, conversationId, messageId, true);
     if (!entry || entry.disposition) return [];
-    const replyTo = entry.message.replyTo;
+    const replyTo = localReplyTo(entry.message);
     const quoted = replyTo && replyTo !== messageId ? this.store.message(channel, conversationId, replyTo, true) : undefined;
     return [entry, ...(quoted && !quoted.disposition ? [quoted] : [])].flatMap(({ message, receivedAt }) =>
       (message.attachments ?? []).map(attachment => ({

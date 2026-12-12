@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway } from "./channels/index.ts";
+import { localReplyTo } from "./channels/values.ts";
 import type { DueNotice, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
@@ -134,12 +135,14 @@ const reviewReturnDisconnected = "Router did not receive the saved review result
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const sourceOf = ({ message }: InboxEntry): SourceRef =>
   ({ channel: message.channel, conversationId: message.conversationId, messageId: message.messageId });
-const quoteOf = (entry: InboxEntry) => entry.message.replyTo
-  ? { ...sourceOf(entry), messageId: entry.message.replyTo } : undefined;
+const quoteReferenceOf = (entry: InboxEntry) => entry.message.replyTo
+  ? { ...sourceOf(entry), conversationId: entry.message.replyToConversationId ?? entry.message.conversationId,
+    messageId: entry.message.replyTo } : undefined;
+const quoteOf = (entry: InboxEntry) => localReplyTo(entry.message) ? quoteReferenceOf(entry) : undefined;
 const requestReference = (entry: InboxEntry) => {
   const { kind, occurredAt, reaction, revision } = entry.message;
   return "Original channel request: " + JSON.stringify({ source: sourceOf(entry), revision, kind, occurredAt,
-    quote: quoteOf(entry), reaction: reaction && { name: reaction.name, operation: reaction.operation } });
+    quote: quoteReferenceOf(entry), reaction: reaction && { name: reaction.name, operation: reaction.operation } });
 };
 const operationOf = ({ message }: InboxEntry) =>
   id([message.channel, message.conversationId, message.messageId, message.revision]);
@@ -319,7 +322,7 @@ export class CCApplication {
     }
     if (!original() || store.receipt(operation + ":reply") || store.receipt(operation + ":assistance")) return acknowledge();
     const source = sourceOf(entry), reference = requestReference(entry);
-    const archive = () => this.#outboundEvidence(source, entry.message.replyTo, intent.outboundQuery);
+    const archive = () => this.#outboundEvidence(source, localReplyTo(entry.message), intent.outboundQuery);
     const history = this.#sourceHistory(entry);
     const snapshot = () => intent.candidates.flatMap(match => {
       const task = this.ledger.task(match.id);
@@ -611,7 +614,7 @@ export class CCApplication {
     const turn: Turn = { objective: "Understand and process this channel message.", message: text, history,
       evidence: [...candidates.map(task => this.#controlEvidence(task, source,
         exact.some(item => item.id === task.id), quote.some(item => item.id === task.id))),
-        requestReference(entry), ...recipients, ...this.#outboundEvidence(source, entry.message.replyTo)] };
+        requestReference(entry), ...recipients, ...this.#outboundEvidence(source, localReplyTo(entry.message))] };
     return { candidates, exact, quote, turn };
   }
 
@@ -752,14 +755,15 @@ export class CCApplication {
     const seen = new Set([source.messageId]);
     let frontier = replySources(source.messageId);
     const observedReply = this.channels.store.message(channel, conversationId, source.messageId, true)?.message;
-    if (observedReply?.own && observedReply.replyTo) frontier.push(observedReply.replyTo);
+    const observedQuote = observedReply?.own && localReplyTo(observedReply);
+    if (observedQuote) frontier.push(observedQuote);
     while (frontier.length) {
       const references = [...new Set(frontier)].filter(messageId => !seen.has(messageId));
       for (const messageId of references) seen.add(messageId);
       const matched = references.flatMap(messageId => this.ledger.tasksForMessage({ channel, conversationId, messageId }));
       if (matched.length) return matched;
       frontier = references.flatMap(messageId => {
-        const quote = this.channels.store.message(channel, conversationId, messageId, true)?.message.replyTo;
+        const quote = localReplyTo(this.channels.store.message(channel, conversationId, messageId, true)?.message);
         return [...replySources(messageId), ...(quote ? [quote] : [])];
       });
     }

@@ -175,7 +175,7 @@ function projectScopedFallback(envelope: Record<string, unknown>, subscription: 
 
   return {
     type, conversation_id: body.openConversationId, message_id: messageId, sender_open_dingtalk_id: senderId,
-    content: body.content, create_time: body.createTime, event_time: payload.event_time,
+    content: body.content, create_time: body.createTime, event_time: payload.event_time, quotedMessage: body.quotedMessage,
     timestamp: typeof data.occurredAtMs === "number" && data.occurredAtMs > 0 ? data.occurredAtMs : envelope.event_born_time,
     messageAiSendFlag: body.messageAiSendFlag === "DWS" ? "DWS" : undefined
   };
@@ -210,6 +210,7 @@ export class DingTalkChannel implements ChannelAdapter {
       data.message_ai_send_flag, fields(m.platformFlags).aiSend].some(value => value === "DWS" || value === true || value === 1);
     const quoted = fields(m.quoted_message ?? m.quotedMessage ?? m.referencedMessage);
     const replyTo = text(quoted.message_id, quoted.messageId, quoted.openMessageId, m.replyToMessageId);
+    const replyToConversationId = text(quoted.conversation_id, quoted.conversationId, quoted.openConversationId);
     const attachments = attachmentData(m, conversationId, messageId);
     const tagged = m.mentions ?? m.at_users ?? m.atUsers ?? data.at_users;
     const mentions = (Array.isArray(tagged) ? tagged : []).flatMap(tag => {
@@ -224,7 +225,8 @@ export class DingTalkChannel implements ChannelAdapter {
       channel: this.id, conversationId, messageId, senderId, kind, revision,
       text: messageBody(m.content ?? m.text ?? data.content),
       occurredAt: timestamp(m.create_time, m.createTime, m.recall_time, m.operation_time, m.event_time, m.timestamp),
-      ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments } : {}),
+      ...(replyTo ? { replyTo, ...(replyToConversationId ? { replyToConversationId } : {}) } : {}),
+      ...(attachments.length ? { attachments } : {}),
       ...(mentions.length ? { mentions } : {}),
       ...(kind === "reaction" ? { reaction: {
         name: text(m.reaction_name, m.reaction_text) ?? "", operation: text(m.operation_type) ?? ""

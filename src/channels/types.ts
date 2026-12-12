@@ -20,6 +20,7 @@ export interface InboundMessage extends Destination {
   revision: string;
   kind: "message" | "recall" | "reaction";
   replyTo?: string;
+  replyToConversationId?: string;
   origin?: "live" | "history";
   mentions?: string[];
   attachments?: Attachment[];
