@@ -8,6 +8,8 @@ import type { Turn } from "./turn.ts";
 export type RoleRunOptions = Omit<SessionOptions, "input">;
 type Observer = (event: SDKMessage, readContext?: () => Promise<SDKControlGetContextUsageResponse>) => void;
 
+export type PeerPublisherProgress = { ready(): void; submitted(): void };
+
 export interface RoleResult {
   sessionId: string;
   output: unknown;
@@ -255,7 +257,7 @@ export function openRoleRunner(options: RoleRunOptions) {
         }
       };
     },
-    receivePeer(reference: string, send: (publisher: AbortController) => Promise<void>, observe?: Observer,
+    receivePeer(reference: string, send: (publisher: AbortController, progress: PeerPublisherProgress) => Promise<void>, observe?: Observer,
       waitMs = nativePeerWaitMs, stopOnReceipt?: symbol): Promise<RoleResult> {
       if (closed) return Promise.reject(closed);
       if (pending) return Promise.reject(new Error("A role turn is still running"));
@@ -267,9 +269,29 @@ export function openRoleRunner(options: RoleRunOptions) {
           end(error instanceof RoleRunError ? error : new RoleRunError("peer-not-received", undefined, sessionId));
           handle.close();
         };
-        peer.timer = setTimeout(() => fail(new RoleRunError("peer-not-received", undefined, sessionId)), waitMs);
+        let stage: "receiver" | "publisher" | "send" | "receipt" = "receiver";
+        const waitFor = () => {
+          if (pending !== turn || peer.received) return;
+          clearTimeout(peer.timer);
+          peer.timer = setTimeout(() => fail(new RoleRunError("peer-not-received", undefined, sessionId)), waitMs);
+        };
+        waitFor();
         peer.sending = handle.session.initializationResult().then(() => {
-          if (pending === turn) return send(peer.publisher);
+          if (pending !== turn) return;
+          stage = "publisher";
+          waitFor();
+          return send(peer.publisher, {
+            ready() {
+              if (stage !== "publisher") return;
+              stage = "send";
+              waitFor();
+            },
+            submitted() {
+              if (stage === "receipt") return;
+              stage = "receipt";
+              waitFor();
+            }
+          });
         });
         void peer.sending.catch(fail);
       });
@@ -283,10 +305,25 @@ export function openRoleRunner(options: RoleRunOptions) {
   };
 }
 
-export async function runRole(options: RoleRunOptions, turn: Turn, onEvent?: Observer): Promise<RoleResult> {
+export async function runRole(options: RoleRunOptions, turn: Turn, onEvent?: Observer,
+  publisher?: PeerPublisherProgress): Promise<RoleResult> {
   const runner = openRoleRunner(options);
   try {
-    return await runner.run(turn, onEvent);
+    if (!publisher) return await runner.run(turn, onEvent);
+    void runner.initialization().then(publisher.ready, () => {});
+    let sendId: string | undefined;
+    return await runner.run(turn, (event, readContext) => {
+      if (!sendId && event.type === "assistant" && !event.parent_tool_use_id) {
+        for (const block of event.message.content)
+          if (block.type === "tool_use" && block.name === "SendMessage") sendId ??= block.id;
+      }
+      if (sendId && event.type === "user" && !event.parent_tool_use_id && Array.isArray(event.message.content) &&
+        event.message.content.some(block => block.type === "tool_result" && block.tool_use_id === sendId && !block.is_error)) {
+        const result = event.tool_use_result;
+        if (typeof result === "object" && result !== null && "success" in result && result.success === true) publisher.submitted();
+      }
+      onEvent?.(event, readContext);
+    });
   } finally {
     await runner.close();
   }

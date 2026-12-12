@@ -9,7 +9,7 @@ import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-
 import { observeSdkEvents } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
 import type { ConsoleHistory } from "./console/history.ts";
-import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
+import type { PeerPublisherProgress, RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
 import { formatRoleGuidance, formatTurn } from "./turn.ts";
 import type { RolePrinciple, Turn } from "./turn.ts";
@@ -1240,7 +1240,7 @@ export class CCApplication {
     } catch { return; }
   }
 
-  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; receivedSessionEventId?: string; workSource?: SourceRef; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
+  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; receivedSessionEventId?: string; workSource?: SourceRef; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController; publisherProgress?: PeerPublisherProgress } = {}) {
     const preparingAt = role === "router" && input.traceId && this.#options.resources ? performance.now() : undefined;
     const resources = await this.#options.resources?.(role);
     if (preparingAt !== undefined) {
@@ -1343,13 +1343,13 @@ export class CCApplication {
           : role === "router" ? "Review passed" : "Review returned to Work";
         const resultKind = from === "control" ? "Control lookup result" : from === "work" ? "Work result" : "review verdict";
         try {
-          output = await receiver.receivePeer(reference, async publisher => {
+          output = await receiver.receivePeer(reference, async (publisher, publisherProgress) => {
             const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference, summary };
             await this.#role(from, {
               objective: "Relay the already recorded " + resultKind + " to the original session using native SendMessage.",
               message: "Send to " + relay.to + ". Use the handoff reference and stop after sending.",
               evidence: [reference]
-            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, ...scope });
+            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, publisherProgress, ...scope });
           }, observe, undefined, from === "control" ? controlRelayReceived : undefined);
         } finally {
           if (!resident) await receiver.close();
@@ -1358,7 +1358,7 @@ export class CCApplication {
         try { output = await liveWork.run(turn, observe); }
         finally { await liveWork.close(); }
       } else {
-        output = resident ? await resident.run(turn, observe) : await run(options, turn, observe);
+        output = resident ? await resident.run(turn, observe) : await run(options, turn, observe, input.publisherProgress);
       }
       this.#event(input.relay ? "peer.complete" : "role.complete", input.relay ? "Native handoff sender finished" : "SDK role turn finished",
         role, input.taskId, Math.round(output.durationMs), { ...scope, state: "completed" });
