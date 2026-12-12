@@ -130,6 +130,7 @@ export class CCApplication {
     if (this.#busy || !this.#available()) return 0;
     this.#busy = true;
     try {
+      this.#recoverWorkResults();
       this.#wakeControl();
       const batch = this.channels.nextBatch(limit);
       let processed = 0;
@@ -466,9 +467,24 @@ export class CCApplication {
     return next;
   }
 
+  #workResultsRecovered = false;
+
+  #recoverWorkResults() {
+    if (this.#workResultsRecovered) return;
+    this.#workResultsRecovered = true;
+    for (const task of this.ledger.tasks()) {
+      if (task.phase !== "completed" || !task.work || task.followUp || task.interruption) continue;
+      const receipts = this.ledger.finalReceiptsForWork(task.work.eventId);
+      const assistance = this.ledger.receipt(task.work.eventId + ":assistance");
+      if (assistance) receipts.push(assistance);
+      const attempted = receipts.some(receipt => receipt.outcome !== "unknown" || this.channels.store.receipt(receipt.id));
+      if (attempted) continue;
+      this.#trackWork(task.id, () => this.#finishWork(task));
+    }
+  }
+
   #startWork(task: Task, instruction: string): void {
-    const previous = this.#inFlight.get(task.id);
-    const work = (previous ?? Promise.resolve()).then(async () => {
+    this.#trackWork(task.id, async () => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
       this.ledger.record(task.id, {kind:"start"});
@@ -476,7 +492,12 @@ export class CCApplication {
       let workResult: RoleResult;
       try {
         workResult = await this.#role("work", {
-          objective: instruction, message: task.title, evidence: current.work ? [describe(current)] : []
+          objective: instruction, message: task.title,
+          evidence: [
+            ...(current.work || current.interruption ? [describe(current)] : []),
+            ...(current.interruption?.reason === "unknown-effect"
+              ? ["The prior turn's effect is unknown. Check what already happened before continuing; do not repeat it blindly."] : [])
+          ]
         }, { resume: current.sessions.work, taskId: task.id });
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
@@ -485,41 +506,52 @@ export class CCApplication {
         throw error;
       }
       this.ledger.record(task.id, {kind:"link-session",role:"work",sessionId:workResult.sessionId});
-      const completed = this.ledger.record(task.id, {kind:"work-complete",sessionId:workResult.sessionId,result:workResult.text});
+      const completed = this.ledger.record(task.id, {kind:"work-complete",sessionId:workResult.sessionId,result:workResult.text,instruction});
+      await this.#finishWork(completed);
+    });
+  }
+
+  async #finishWork(task: Task) {
+    const work = task.work!;
+    let judged = task;
+    if (!task.review) {
       const review = await this.#role("review", {
         objective: "Review the Work result against the task.",
-        message: instruction, evidence: [workResult.text]
+        message: work.instruction ?? task.title, evidence: [work.result]
       }, { taskId: task.id, schema: reviewSchema, guidance: reviewGuide });
       const verdict = review.output as {accepted:boolean;reason:string};
       this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
-      this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:completed.work?.eventId});
-      if (!verdict.accepted) {
-        const rework = this.ledger.task(task.id)!;
-        this.#startWork(rework, "Address this review in the original Work: " + verdict.reason);
-        return;
-      }
-      const judged = this.ledger.task(task.id)!;
-      const delivery = await this.#askRouter({
-        objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task.",
-        message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
-      });
-      if (delivery.action === "reply" && task.source && delivery.text) {
-        const file = delivery.artifact ? await this.#artifact(task.id, delivery.artifact) : undefined;
-        const receipt = await this.#reply(task.source, delivery.text, completed.work!.eventId + ":delivery", judged, true, file);
-        if (receipt.state === "sent") this.ledger.record(task.id, {kind:"delivered",receiptId:receipt.id});
-      } else if (delivery.action === "close") {
-        this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
-      } else if (delivery.action === "follow_up" && delivery.followUp) {
-        this.ledger.record(task.id, {kind:"follow-up",plan:delivery.followUp});
-      } else if (delivery.action === "assist" && task.source && delivery.assistance) {
-        await this.#assist(judged, task.source, delivery.assistance, completed.work!.eventId + ":assistance");
-      }
-    }).catch((error: unknown) => {
-      this.#event("work.error",error instanceof RoleRunError ? error.code : "Work ended before completion","work",task.id);
-    }).finally(() => {
-      if (this.#inFlight.get(task.id) === work) this.#inFlight.delete(task.id);
+      judged = this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:work.eventId});
+    }
+    if (!judged.review!.accepted) {
+      this.#startWork(judged, "Address this review in the original Work: " + judged.review!.reason);
+      return;
+    }
+    const delivery = await this.#askRouter({
+      objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task.",
+      message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
     });
-    this.#inFlight.set(task.id, work);
+    if (delivery.action === "reply" && task.source && delivery.text) {
+      const file = delivery.artifact ? await this.#artifact(task.id, delivery.artifact) : undefined;
+      const receipt = await this.#reply(task.source, delivery.text, work.eventId + ":delivery", judged, true, file);
+      if (receipt.state === "sent") this.ledger.record(task.id, {kind:"delivered",receiptId:receipt.id});
+    } else if (delivery.action === "close") {
+      this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
+    } else if (delivery.action === "follow_up" && delivery.followUp) {
+      this.ledger.record(task.id, {kind:"follow-up",plan:delivery.followUp});
+    } else if (delivery.action === "assist" && task.source && delivery.assistance) {
+      await this.#assist(judged, task.source, delivery.assistance, work.eventId + ":assistance");
+    }
+  }
+
+  #trackWork(taskId: string, run: () => Promise<void>) {
+    const previous = this.#inFlight.get(taskId);
+    const work = (previous ?? Promise.resolve()).then(run).catch((error: unknown) => {
+      this.#event("work.error",error instanceof RoleRunError ? error.code : "Work ended before completion","work",taskId);
+    }).finally(() => {
+      if (this.#inFlight.get(taskId) === work) this.#inFlight.delete(taskId);
+    });
+    this.#inFlight.set(taskId, work);
   }
 
   async #reply(source: SourceRef, text: string, operation: string, task?: Task, delivery = false, file?: {path:string;kind:"image"|"file"}) {

@@ -169,6 +169,14 @@ export class TaskLedger {
     return task;
   }
 
+  finalReceiptsForWork(workEventId: string): RecordedReceipt[] {
+    const rows = this.#db.prepare(`
+      SELECT body FROM receipts
+      WHERE json_extract(body, '$.workEventId')=? AND json_extract(body, '$.final')=1
+    `).all(workEventId) as BodyRow[];
+    return rows.map(row => bodyOf<RecordedReceipt>(row)!);
+  }
+
   receipt(id: string): RecordedReceipt | undefined {
     return bodyOf<RecordedReceipt>(this.#db.prepare("SELECT body FROM receipts WHERE id=?").get(id) as BodyRow | undefined);
   }
@@ -337,7 +345,7 @@ export class TaskLedger {
         if (isTerminal(task)) throw new Error("Resume the closed task before recording work");
         this.#sameSession(task, "work", event.sessionId);
         task.phase = "completed";
-        task.work = { eventId: event.id, sessionId: event.sessionId, result: event.result, at };
+        task.work = { eventId: event.id, sessionId: event.sessionId, result: event.result, instruction: event.instruction, at };
         task.review = undefined;
         task.interruption = undefined;
         task.followUp = undefined;
