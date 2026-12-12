@@ -41,7 +41,7 @@ type Decision = {
   artifact?: { name: string; kind: "image" | "file" };
   followUp?: FollowUp;
   assistance?: Assistance;
-  controlAction?: "close" | "follow_up";
+  controlAction?: ControlTaskOperation["action"];
 };
 
 const decisionSchema = {
@@ -51,7 +51,7 @@ const decisionSchema = {
     action: { enum: ["reply", "work", "control", "close", "follow_up", "assist", "correct", "ignore"] },
     text: { type: "string" }, taskId: { type: "string" }, title: { type: "string" },
     instruction: { type: "string" }, expectedAt: { type: "string" }, outboundQuery: { type: "string" },
-    controlAction: { enum: ["close", "follow_up"] },
+    controlAction: { enum: ["close", "follow_up", "work", "delivered"] },
     correction: {
       type: "object", required: ["receiptId"],
       properties: { receiptId: { type: "string" }, replacement: { type: "string" } }, additionalProperties: false
@@ -115,7 +115,7 @@ const reviewSchema = {
 const dispatchGuide = [
   "Router decides whether to reply, wait, advance a task, or do nothing. Control finds facts; Work executes business actions.",
   "For a progress question, combine the active request and its conversation or quote with matching task status, Work findings, review, and delivery receipts. Answer what's done and what's still needed. Ask Control to find missing facts across the available refs and keywords, not the requester to find task IDs. Distinguish live Work notes from checked results. If a fact is still missing, say which one. A question alone does not reopen Work.",
-  "If the request directs a close or supplies a complete follow-up and the target needs research, choose control. Give controlAction, the reason or followUp plan, and how to identify the task. Control can resolve and apply that exact decision in one pass; do not use controlAction for a status question.",
+  "If the request directs an operation on an existing task but the target needs research, choose control and specify controlAction. Use close with a reason, follow_up with the full plan, work with the approved continuation or supplement in instruction, and delivered only to register an already confirmed final delivery. Control can resolve and apply the decision without asking you to repeat it. No controlAction for a status question.",
   "For new work, write a brief acknowledgment in the requester's language in text. When enough is known, include a natural estimated completion in that acknowledgment and return expectedAt as an ISO timestamp with timezone for the ledger. Use the requested deadline if feasible; clarify scope instead of making up an estimate.",
   "For an existing task, apply supplements or changes to the same Work. Set text only if acknowledgment, a useful change in plan, or a focused question is warranted. Related consecutive supplements need not each get a reply; choose ignore for chatter or updates that need no action. Ask about a concrete blocking question when it first matters rather than waiting.",
   "Post routine business Issue/PR progress in the corresponding Issue/PR discussion, not a group chat. Delegate an authorized posting to Work; only answer in chat when the conversation calls for it, such as when somebody explicitly asks for progress there.",
@@ -159,6 +159,7 @@ type WorkObservation = { sessionId: string; observedAt: string; excerpt: string 
 type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
 type PeerRelay = { to: string; message: string; summary: string };
 type TraceScope = Pick<ConsoleEvent, "traceId" | "taskId">;
+type ControlActionResult = { outcome: "applied" | "recorded" | "not-executed"; task: object; reason?: string };
 type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId"> & { at: string | number };
 type ResidentRelay = { payload: PeerRelay; beginSend: () => boolean; toolUseId?: string; sent?: boolean };
 
@@ -295,18 +296,9 @@ export class CCApplication {
     const facts = snapshot(), candidates = facts.map(x => x.task), quote = quoteOf(entry);
     const target = intent.operation ? candidates.find(task => task.id === result.taskId) : undefined;
     const lookupOutcome = result.outcome ?? (!result.sessionId ? "not-executed" : !intent.operation ? "checked" : target ? "matched" : "not-found");
-    let operationResult: { outcome: "applied" | "not-executed"; task: object; reason?: string } | undefined;
+    let operationResult: ControlActionResult | undefined;
     if (target && intent.operation && result.sessionId) {
-      const action = intent.operation;
-      const eventId = operation + ":control-action";
-      try {
-        const updated = this.ledger.record(target.id, action.action === "close"
-          ? { id: eventId, kind: "close", reason: action.reason ?? text }
-          : { id: eventId, kind: "follow-up", plan: action.plan });
-        operationResult = { outcome: "applied", task: { ...taskIdentity(updated), closure: updated.closure, followUp: updated.followUp?.plan } };
-      } catch {
-        operationResult = { outcome: "not-executed", reason: "ledger-transaction-not-applied", task: taskIdentity(target) };
-      }
+      operationResult = await this.#applyControlAction(entry, target, intent.operation, result.sessionId);
     }
     const decision = await this.#askRouter({
       objective: operationResult
@@ -334,6 +326,55 @@ export class CCApplication {
     if ((decision.action === "reply" && !decision.text?.trim()) || !await this.#applyDecision(entry, candidates, decision))
       throw new Error("No reply or task action was applied");
     acknowledge();
+  }
+
+  async #applyControlAction(entry: InboxEntry, task: Task, action: ControlTaskOperation, sessionId: string): Promise<ControlActionResult> {
+    const eventId = operationOf(entry) + ":control-action";
+    const readback = (updated: Task) => ({
+      ...taskIdentity(updated), closure: updated.closure, followUp: updated.followUp?.plan, delivery: updated.delivery
+    });
+    const notExecuted = (reason: string): ControlActionResult => ({ outcome: "not-executed", reason, task: taskIdentity(task) });
+    try {
+      if (action.action === "close" || action.action === "follow_up") {
+        const updated = this.ledger.record(task.id, action.action === "close"
+          ? { id: eventId, kind: "close", reason: action.reason ?? entry.message.text }
+          : { id: eventId, kind: "follow-up", plan: action.plan });
+        return { outcome: "applied", task: readback(updated) };
+      }
+      if (action.action === "delivered") {
+        const current = this.ledger.task(task.id) ?? task;
+        if (current.delivery) return { outcome: "applied", task: readback(current) };
+        const receipt = current.work && this.ledger.finalReceiptsForWork(current.work.eventId).find(item =>
+          item.taskId === task.id && item.outcome === "sent" && item.messageId);
+        if (!receipt) return notExecuted("no-confirmed-final-channel-receipt");
+        const updated = this.ledger.record(task.id, { id: eventId, kind: "delivered", receiptId: receipt.id });
+        return { outcome: "applied", task: readback(updated) };
+      }
+      if (!this.ledger.event(eventId)) {
+        const source = sourceOf(entry), traceId = traceOf(entry);
+        this.ledger.record(task.id, { id: eventId + ":source", kind: "add-source", source, requirement: true });
+        const attachments = await this.#materialize(entry, task.id);
+        if (!this.channels.store.currentControlSource(entry.sequence))
+          return notExecuted("source-replaced");
+        const handoff: PeerHandoff = { taskId: task.id, sessionId, from: "control" };
+        const sent = await this.#supplementWork(task.id, {
+          task: task.id, objective: action.instruction, message: entry.message.text,
+          attachments, evidence: [requestReference(entry)]
+        }, traceId, handoff);
+        if (sent) this.ledger.record(task.id, { id: eventId, kind: "add-source", source, requirement: true });
+        else {
+          const started = Promise.withResolvers<void>();
+          const work = this.#startWork(task, action.instruction, undefined, attachments, traceId, started.resolve, eventId);
+          await Promise.race([started.promise, work]);
+          if (!this.ledger.event(eventId)) return notExecuted("original-work-not-started");
+        }
+      }
+      return { outcome: "recorded", task: readback(this.ledger.task(task.id) ?? task),
+        reason: "The instruction is recorded against the original Work, not a completed result; check its actual receipt or interruption." };
+    } catch (error) {
+      if (error instanceof RoleRunError && error.availability) throw error;
+      return notExecuted("ledger-transaction-not-applied");
+    }
   }
 
   async patrol(at?: string): Promise<DueNotice | undefined> {
@@ -518,7 +559,9 @@ export class CCApplication {
       this.channels.store.deferControl(entry.sequence, {
         taskId: selected?.id, outboundQuery: decision.outboundQuery,
         operation: decision.controlAction === "close" ? { action: "close", reason: decision.text }
-          : decision.controlAction === "follow_up" && decision.followUp ? { action: "follow_up", plan: decision.followUp } : undefined,
+          : decision.controlAction === "follow_up" && decision.followUp ? { action: "follow_up", plan: decision.followUp }
+          : decision.controlAction === "work" ? { action: "work", instruction: decision.instruction ?? entry.message.text }
+          : decision.controlAction === "delivered" ? { action: "delivered" } : undefined,
         instruction: decision.instruction ?? "Find the appropriate recorded task and latest facts for this request. Combine the available independent facts and return a concise evidence summary.",
         candidates: (selected ? [selected, ...candidates.filter(x => x !== selected)] : candidates).map(candidate => ({
           id: candidate.id, exact: exact.some(x => x.id === candidate.id), quote: quote.some(x => x.id === candidate.id)
@@ -736,7 +779,7 @@ export class CCApplication {
     return next;
   }
 
-  async #supplementWork(taskId: string, turn: Turn, traceId?: string): Promise<boolean> {
+  async #supplementWork(taskId: string, turn: Turn, traceId?: string, sender?: PeerHandoff): Promise<boolean> {
     const work = this.#liveWork.get(taskId);
     if (!work) return false;
     const reference = "work-supplement:" + randomUUID();
@@ -746,10 +789,13 @@ export class CCApplication {
       to: work.name, summary: "Original Work supplement", message: formatTurn({ ...turn, role: "work" }) + "\n" + reference
     } };
     try {
-      await this.#askRouter({
-        objective: "Deliver the already decided supplement to the original live Work using SendMessage, then return action ignore.",
+      const relayTurn = {
+        objective: "Deliver the already decided supplement to the original live Work using SendMessage, then stop.",
         message: "Send the supplement to " + work.name + ".", task: taskId
-      }, undefined, { traceId, taskId, relay });
+      };
+      if (sender) await this.#role("control", relayTurn, { taskId, traceId, resume: sender.sessionId, supplementRelay: relay });
+      else await this.#askRouter({ ...relayTurn, objective: relayTurn.objective + " Return action ignore." },
+        undefined, { traceId, taskId, relay });
     } catch (error) {
       if (error instanceof RoleRunError && error.availability && (!relay.toolUseId || relay.sent === false)) {
         reservation.releaseUnsent();
@@ -791,11 +837,11 @@ export class CCApplication {
   }
 
   #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[], traceId?: string,
-    onStarted?: () => void): void {
-    this.#trackWork(task.id, async hasLaterWork => {
+    onStarted?: () => void, startEventId?: string): Promise<void> {
+    return this.#trackWork(task.id, async hasLaterWork => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
-      this.ledger.record(task.id, {kind:"start"});
+      this.ledger.record(task.id, {id:startEventId,kind:"start"});
       if (this.#routerId) this.ledger.record(task.id, {kind:"link-session",role:"router",sessionId:this.#routerId});
       onStarted?.();
       let workResult: RoleResult;
@@ -916,6 +962,7 @@ export class CCApplication {
       if (this.#inFlight.get(taskId) === work) this.#inFlight.delete(taskId);
     });
     this.#inFlight.set(taskId, work);
+    return work;
   }
 
   async #reply(source: SourceRef, text: string, operation: string, task?: Task, delivery = false,
@@ -972,7 +1019,7 @@ export class CCApplication {
     return {path, kind: artifact.kind};
   }
 
-  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; publisher?: AbortController } = {}) {
+  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
     const resources = this.#options.resources?.(role);
     turn = { ...turn, role };
     const { dataDir, model, env, run = runRole } = this.#options;
@@ -991,8 +1038,8 @@ export class CCApplication {
         role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
         resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
-        hooks: input.relay || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
-          const residentRelay = role === "router" ? this.#residentRelay : undefined;
+        hooks: input.relay || input.supplementRelay || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
+          const residentRelay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
           const payload = input.relay ?? residentRelay?.payload;
           if (!payload) return {};
           if (residentRelay) {
@@ -1009,7 +1056,7 @@ export class CCApplication {
       const project = observeSdkEvents({ role, taskId: input.taskId, ...scope });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
         this.#recordEvents(project(event));
-        const relay = role === "router" ? this.#residentRelay : undefined;
+        const relay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
         if (relay?.toolUseId && event.type === "user" && Array.isArray(event.message.content) &&
           event.message.content.some(block => block.type === "tool_result" && block.tool_use_id === relay.toolUseId)) {
           const receipt = event.tool_use_result;

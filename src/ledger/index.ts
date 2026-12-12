@@ -180,6 +180,10 @@ export class TaskLedger {
     return task;
   }
 
+  event(id: string): LedgerEvent | undefined {
+    return bodyOf<LedgerEvent>(this.#db.prepare("SELECT body FROM task_events WHERE id=?").get(id) as BodyRow | undefined);
+  }
+
   finalReceiptsForWork(workEventId: string): RecordedReceipt[] {
     const rows = this.#db.prepare(`
       SELECT body FROM receipts
