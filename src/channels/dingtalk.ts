@@ -13,14 +13,27 @@ export interface DingTalkTransport {
   events(args: readonly string[], ready: () => void, signal?: AbortSignal): AsyncIterable<unknown>;
 }
 
+function missingQuotedSource(value: unknown): boolean {
+  const error = fields(fields(value).error);
+  return error.category === "validation" && error.code === 3 &&
+    error.message === "未找到精确匹配的源消息 ID；未执行写入";
+}
+
 function processTransport(binary: string, profile?: string): DingTalkTransport {
   const options = profile ? ["--profile", profile] : [];
   return {
     run(args, cwd) {
       return new Promise((done, fail) => {
         execFile(binary, [...args, ...options, "-f", "json"], { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 },
-          (error, stdout) => {
-            try { done(JSON.parse(stdout)); } catch { fail(new Error(error ? "DingTalk CLI did not return a receipt" : "DingTalk CLI returned malformed JSON")); }
+          (error, stdout, stderr) => {
+            try { return done(JSON.parse(stdout)); } catch {}
+            if (args[1] === "+messages-reply" && error?.code === 3) {
+              try {
+                const reported: unknown = JSON.parse(stderr);
+                if (missingQuotedSource(reported)) return done(reported);
+              } catch {}
+            }
+            fail(new Error(error ? "DingTalk CLI did not return a receipt" : "DingTalk CLI returned malformed JSON"));
           });
       });
     },
@@ -312,7 +325,8 @@ export class DingTalkChannel implements ChannelAdapter {
       output = await this.#transport.run(["chat", "+messages-reply", ...target, "--message-id", intent.replyTo,
         "--content", intent.text, ...mentions, "--idempotency-key", key, "--yes"]);
       const result = outcome(output);
-      if (!result.success && ["RESOURCE_NOT_FOUND", "message_not_found"].includes(String(result.error?.code ?? ""))) {
+      if (!result.success && (missingQuotedSource(output) ||
+          ["RESOURCE_NOT_FOUND", "message_not_found"].includes(String(result.error?.code ?? "")))) {
         output = await plain(["--text", intent.text]);
       }
     } else output = await plain(["--text", intent.text]);
