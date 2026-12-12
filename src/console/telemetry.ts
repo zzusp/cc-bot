@@ -85,7 +85,7 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
       return {
         traceId, confirmedAfterInboxMs: elapsed !== undefined && elapsed >= 0 ? elapsed : undefined,
         stages: stages.map(event => ({ kind: event.kind, at: event.at, role: event.role,
-          state: event.state, timing: latency(event) }))
+          state: event.state, timing: latency(event), channelOrigin: event.channelOrigin }))
       };
     })
   };

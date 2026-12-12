@@ -168,7 +168,7 @@ type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "wor
 type PeerRelay = { to: string; message: string; summary: string };
 type TraceScope = Pick<ConsoleEvent, "traceId" | "taskId">;
 type ControlActionResult = { outcome: "applied" | "recorded" | "not-executed"; task: object; reason?: string };
-type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId"> & { at: string | number };
+type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId" | "channelOrigin"> & { at: string | number };
 type ResidentRelay = { payload: PeerRelay; beginSend: () => boolean; toolUseId?: string; sent?: boolean };
 
 export class CCApplication {
@@ -229,7 +229,7 @@ export class CCApplication {
         const traceId = traceOf(entry);
         const handedOffAt = entry.handedOffAt ?? entry.storedAt;
         this.#event("channel.received", "Channel event received", undefined, undefined, undefined,
-          { at: entry.receivedAt, id: traceId + ":received", traceId });
+          { at: entry.receivedAt, id: traceId + ":received", traceId, channelOrigin: entry.message.origin });
         this.#event("channel.inbox", "Message stored in inbox", undefined, undefined, entry.storedAt - entry.receivedAt,
           { at: entry.storedAt, id: traceId + ":inbox", traceId });
         this.#event("router.handoff", "Inbox handed message to Router", "router", undefined, handedOffAt - entry.storedAt,
@@ -1286,9 +1286,9 @@ export class CCApplication {
 
   #event(kind: string, label: string, role?: Role, taskId?: string, ms?: number, trace?: Partial<TraceEvent>) {
     const at = new Date(trace?.at ?? Date.now()).toISOString();
-    const { id = randomUUID(), traceId, state } = trace ?? {};
+    const { id = randomUUID(), traceId, state, channelOrigin } = trace ?? {};
     const timingMs = ms !== undefined && ms >= 0 ? ms : undefined;
-    this.#recordEvents([{ id, kind, label, at, role, taskId, traceId, state, timingMs,
+    this.#recordEvents([{ id, kind, label, at, role, taskId, traceId, state, timingMs, channelOrigin,
       timingSource: timingMs === undefined ? undefined : "host" }]);
   }
 
