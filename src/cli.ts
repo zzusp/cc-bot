@@ -1,3 +1,4 @@
+import type { SDKAssistantMessageError, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { resolve } from "node:path";
 import { startSession } from "./runtime.ts";
 
@@ -11,6 +12,9 @@ if (!prompt || args.includes("--help")) {
   const cancel = () => abortController.abort();
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
+  let providerError: SDKAssistantMessageError | undefined;
+  let result: SDKResultMessage | undefined;
+  let sessionFailed = false;
   try {
     const session = startSession({
       role: "work",
@@ -22,19 +26,24 @@ if (!prompt || args.includes("--help")) {
       abortController
     });
     for await (const event of session) {
-      if (event.type !== "result") continue;
-      if (event.subtype === "success" && !event.is_error) console.log(event.result);
-      else {
-        console.error(`SDK result: ${event.subtype}`);
-        process.exitCode = 1;
-      }
+      if (event.type === "assistant" && event.error) providerError = event.error;
+      if (event.type === "result") result = event;
     }
-  } catch (error) {
-    console.error(abortController.signal.aborted ? "SDK session cancelled." : "SDK session failed.");
-    if (error instanceof Error && error.name === "TypeError") console.error(error.message);
-    process.exitCode = abortController.signal.aborted ? 130 : 1;
+  } catch {
+    sessionFailed = true;
   } finally {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
+  }
+  if (result?.subtype === "success" && !result.is_error) {
+    console.log(result.result);
+  } else if (abortController.signal.aborted) {
+    console.error("SDK session cancelled.");
+    process.exitCode = 130;
+  } else {
+    const errorType = providerError ?? (result?.subtype === "success" ? "provider_error" : result?.subtype);
+    console.error(errorType ? `SDK request failed: ${errorType}` :
+      sessionFailed ? "SDK session failed." : "SDK session ended without a result.");
+    process.exitCode = 1;
   }
 }
