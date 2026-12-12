@@ -612,8 +612,8 @@ export class CCApplication {
       for (const { entry } of requests) {
         this.#event("work.handoff", "Router delegated to Work", "work", task.id, undefined, { traceId: traceOf(entry) });
       }
-      this.#startWork(task, objective, undefined, [...new Set(materials.flat())], traceOf(requests[0]!.entry));
-      this.channels.acknowledge(requests.map(({ entry }) => entry.sequence));
+      this.#startWork(task, objective, undefined, [...new Set(materials.flat())], traceOf(requests[0]!.entry),
+        () => this.channels.acknowledge(requests.map(({ entry }) => entry.sequence)));
     }
   }
 
@@ -742,12 +742,14 @@ export class CCApplication {
     }
   }
 
-  #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[], traceId?: string): void {
+  #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[], traceId?: string,
+    onStarted?: () => void): void {
     this.#trackWork(task.id, async () => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
       this.ledger.record(task.id, {kind:"start"});
       if (this.#routerId) this.ledger.record(task.id, {kind:"link-session",role:"router",sessionId:this.#routerId});
+      onStarted?.();
       let workResult: RoleResult;
       try {
         workResult = await this.#role("work", {
