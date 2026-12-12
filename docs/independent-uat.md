@@ -6,8 +6,8 @@ Keep the first rollout separate from any existing Bot. Use an approved UAT model
 
 1. Build the reviewed commit and record the commit SHA and resulting image digest. Use that digest for the acceptance run. The repository's `Container smoke` check proves the image starts without providers or channels; it is not tenant acceptance.
 2. Allocate a fresh persistent volume writable by the image's `node` account and mount it at `/opt/cc-bot/data`. Start with a single replica. Keep the original service unchanged.
-3. Keep the console on a private interface or behind an authenticated HTTPS endpoint. Set `CC_BOT_CONSOLE_TOKEN` when allowing access beyond loopback.
-4. Set `CC_BOT_MODEL` and the official SDK provider variables through the runtime secret store. Run `npm run probe -- "Reply with CC Bot ready."` from the image before attaching a channel. Verify a streamed answer with the intended provider and model.
+3. For a local preview, set `CC_BOT_CONSOLE_HOST=127.0.0.1`. Keep any remotely exposed console on a private interface or behind an authenticated HTTPS endpoint. Set `CC_BOT_CONSOLE_TOKEN` when allowing access beyond loopback.
+4. Set `CC_BOT_MODEL` and the official SDK provider variables through the runtime secret store. Run `npm run probe -- "Reply with CC Bot ready."` from the image before attaching a channel. Confirm the answer and the requested model in the provider’s request record. If the probe fails, check the SDK error category (for example `authentication_failed` or `rate_limit`). When the SDK reports `unknown`, verify the reason in the provider’s request record before enabling a channel.
 5. Enable one test channel at a time. Use [Channel adapters](channels.md) for the exact DWS subscription or Feishu callback settings. Supply DWS executable and its independent account configuration only for DingTalk. Restrict a Feishu test app and the subscribed DingTalk conversations to their test audience.
 
 ## Accept on the real route
