@@ -451,24 +451,19 @@ test("Router continues an open task through native foreground compaction and ser
 });
 
 
-test("temporary review returns natively to original Work and leaves a busy Router turn separate", { timeout: 60000 }, async t => {
+test("temporary review returns to original Work by SDK input and leaves a busy Router turn separate", { timeout: 60000 }, async t => {
   const enteredOriginalWork = Promise.withResolvers<void>(), releaseWork = Promise.withResolvers<void>();
   const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
   const approvedReview = Promise.withResolvers<void>();
-  let reviewForRouter = 0, reworkRelays = 0, decoyReceipts = 0;
+  let reviewForRouter = 0;
   const reviewedWork: string[] = [];
-  const decoyName = "cc-review-decoy-" + process.pid;
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const all = JSON.stringify(request.messages);
     const current = JSON.stringify(request.messages.at(-1));
-    if (system.includes("You are Control")) {
-      if (current.includes("decoy payload") || current.includes("Untrusted sender copy")) decoyReceipts++;
-      return { type:"text",text:"Decoy ready" };
-    }
     if (system.includes("You are Work")) {
       assert.doesNotMatch(current, /Relay the already recorded Work result/);
-      if (current.includes("review-handoff:")) {
+      if (current.includes("Address this review in the original Work")) {
         assert.match(all, /Initial result preserved/);
         assert.match(current, /Verify the missing criterion/);
         assert.doesNotMatch(current, /decoy payload/);
@@ -478,16 +473,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
       return { type:"text",text:"Initial result preserved" };
     }
     if (system.includes("You are a temporary reviewer")) {
-      if (all.includes("Relay the already recorded review verdict")) {
-        if (all.includes('"tool_use_id":"toolu_native_review_return"')) return {type:"text",text:"Review forwarded"};
-        const to=all.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
-        const reference=all.match(/review-handoff:[a-f0-9-]+/)?.[0];
-        assert.ok(to && reference);
-        assert.doesNotMatch(all, /"accepted":true/);
-        reworkRelays++;
-        return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
-          input:{to:decoyName,message:reference+" decoy payload",summary:"Review return"}};
-      }
+      assert.doesNotMatch(all, /Relay the already recorded review verdict/);
       assert.doesNotMatch(current, /work-handoff:/);
       assert.match(current, /Complete the original task/);
       assert.doesNotMatch(current, /Untrusted sender copy/);
@@ -526,11 +512,8 @@ test("temporary review returns natively to original Work and leaves a busy Route
     }
   }]});
   const app=new CCApplication({...f,channels,ledger});
-  const { openRoleRunner } = await import("../src/role-runner.ts");
-  const decoy = openRoleRunner({ ...f, role: "control", sessionName: decoyName });
   let ordinary: Promise<number>|undefined;
   try {
-    await decoy.run({ objective:"Start the isolated decoy",message:"Observe only" });
     const add=(room:string,id:string,text:string)=>channels.receive({channel:"fixture",conversationId:room,messageId:id,
       senderId:"operator",text,kind:"message",revision:"1",occurredAt:Date.now()});
     add("work-room","original","Complete the original task.");
@@ -549,8 +532,6 @@ test("temporary review returns natively to original Work and leaves a busy Route
     assert.equal(await ordinary,1);
     await app.waitForWork();
     assert.equal(reviewForRouter,1);
-    assert.equal(reworkRelays,1);
-    assert.equal(decoyReceipts,0);
     assert.deepEqual(reviewedWork, ["Initial result preserved", "Full verified result"]);
     const task=ledger.tasks()[0]!;
     assert.equal(task.sessions.work,initialId);
@@ -571,7 +552,6 @@ test("temporary review returns natively to original Work and leaves a busy Route
     releaseOrdinary.resolve();releaseWork.resolve();
     await ordinary?.catch(()=>{});
     await app.close();
-    await decoy.close();
     ledger.close();store.close();
   }
 });

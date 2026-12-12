@@ -1303,7 +1303,7 @@ export class CCApplication {
         }] }] } : relayHooks
       };
       const handoff = !this.#options.run && input.handoff;
-      const fixedReviewInput = handoff && (role === "review" && handoff.from === "work" || role === "router" && handoff.from === "review");
+      const fixedReviewInput = handoff && handoff.from !== "control";
       const reviewInputId = fixedReviewInput ? randomUUID() : undefined;
       const project = observeSdkEvents({ role, taskId: input.taskId, ...scope });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = (event, readContext) => {
@@ -1331,8 +1331,8 @@ export class CCApplication {
         }
         const reviewReceived = reviewInputId && event.type === "user" && event.uuid === reviewInputId &&
           "isReplay" in event && event.isReplay && !event.origin;
-        if (reviewReceived) this.#event(role === "review" ? "review.input.received" : "review.return.received",
-          role === "review" ? "Review SDK received the saved Work result" : "Router SDK received the approved review",
+        if (reviewReceived) this.#event(role === "review" ? "review.input.received" : role === "work" ? "review.rework.received" : "review.return.received",
+          "SDK received the recorded review handoff",
           role, input.handoff?.taskId, undefined, { ...scope, id: reviewInputId + ":received", state: "completed" });
         if (input.taskId && input.receivedSessionEventId && reviewReceived && event.type === "user" && event.session_id) {
           this.ledger.record(input.taskId, { id: input.receivedSessionEventId, kind: "link-session", role, sessionId: event.session_id });
@@ -1350,28 +1350,23 @@ export class CCApplication {
       if (liveWork && input.taskId) this.#liveWork.set(input.taskId, { name: sessionName, runner: liveWork });
       let output: RoleResult;
       if (reviewInputId) {
-        const receiver = resident ?? openRoleRunner(options);
+        const receiver = resident ?? liveWork ?? openRoleRunner(options);
         try { output = await receiver.run(turn, observe, reviewInputId); }
         finally { if (!resident) await receiver.close(); }
       } else if (handoff) {
         const receiver = resident ?? liveWork ?? openRoleRunner(options);
-        const from = handoff.from ?? "review";
-        const reference = from + "-handoff:" + randomUUID();
-        const summary = from === "control" ? "Control lookup result" : "Review returned to Work";
-        const resultKind = from === "control" ? "Control lookup result" : "review verdict";
-        const senderRole = from === "control" ? "Control" : "temporary Review";
-        const receiverRole = role === "work" ? "original Work" : "Router";
+        const reference = "control-handoff:" + randomUUID();
+        const summary = "Control lookup result";
         try {
           output = await receiver.receivePeer(reference, async (publisher, publisherProgress) => {
             const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference, summary };
-            await this.#role(from, {
-              objective: "Relay the already recorded " + resultKind + " from this " + senderRole + " session to " + receiverRole
-                + ". The application has already bound the receiving Claude SDK peer. This turn only sends the recorded result.",
-              message: "Send to " + relay.to + ". This is the internal " + receiverRole + " peer, not a Web or channel conversation. "
+            await this.#role("control", {
+              objective: "Relay the already recorded Control lookup result to Router. This turn only sends the recorded result.",
+              message: "Send to " + relay.to + ". This is the internal Router peer, not a Web or channel conversation. "
                 + "Your next action is one native SendMessage call with " + JSON.stringify({ to: relay.to, message: reference, summary })
                 + ". The application has already selected the internal recipient and supplies the recorded payload. Use the to value verbatim; no recipient discovery or verification is needed, and do not call ListAgents or Skill. Stop after the native result, including a rejection. Router handles any user reply."
             }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, publisherProgress, ...scope });
-          }, observe, undefined, from === "control" ? controlRelayReceived : undefined);
+          }, observe, undefined, controlRelayReceived);
         } finally {
           if (!resident) await receiver.close();
         }
