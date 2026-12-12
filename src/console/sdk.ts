@@ -1,7 +1,7 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ConsoleEvent } from "./index.ts";
 
-type EventContext = Pick<ConsoleEvent, "at" | "role" | "taskId" | "requestId">;
+type EventContext = Pick<ConsoleEvent, "at" | "role" | "taskId" | "requestId" | "traceId">;
 
 export function summarizeSdkEvent(message: SDKMessage, context: EventContext): ConsoleEvent[] {
   if (message.type === "assistant") {
@@ -27,7 +27,8 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
         cacheWriteTokens: event.message.usage.cache_creation_input_tokens ?? undefined
       }
     }];
-    if (event.type === "message_delta" && event.usage.output_tokens !== undefined) return [{
+    if (event.type === "message_delta" && [event.usage.output_tokens, event.usage.input_tokens,
+      event.usage.cache_read_input_tokens, event.usage.cache_creation_input_tokens].some(value => typeof value === "number")) return [{
       ...context, id: message.uuid, kind: "model.output", label: "本响应累计用量",
       usage: {
         source: "provider", outputTokens: event.usage.output_tokens,
@@ -73,8 +74,8 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
   }
 }
 
-export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId">) {
-  const streams = new Map<string, { id: string; started: number; firstContent?: true } | null>();
+export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "traceId">) {
+  const streams = new Map<string, { id: string; started: number; firstContent?: true; depth: number; ambiguous?: true }>();
   return (message: SDKMessage): ConsoleEvent[] => {
     const context = { ...scope, at: new Date().toISOString() };
     if (message.type !== "stream_event") return summarizeSdkEvent(message, context);
@@ -83,11 +84,21 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId">) {
     const lane = JSON.stringify([session_id, parent_tool_use_id]);
     const now = performance.now();
     if (event.type === "message_start") {
-      streams.set(lane, streams.has(lane) ? null : { id: message.uuid, started: now });
+      const active = streams.get(lane);
+      if (active) {
+        active.depth++;
+        active.ambiguous = true;
+      } else {
+        streams.set(lane, { id: message.uuid, started: now, depth: 1 });
+      }
       return summarizeSdkEvent(message, { ...context, requestId: message.uuid });
     }
     const stream = streams.get(lane);
     if (!stream) return summarizeSdkEvent(message, context);
+    if (stream.ambiguous) {
+      if (event.type === "message_stop" && --stream.depth === 0) streams.delete(lane);
+      return summarizeSdkEvent(message, context);
+    }
     const scoped = { ...context, requestId: stream.id };
     const elapsed = { timingMs: Math.round(now - stream.started), timingSource: "host" as const };
     if (event.type === "content_block_delta" && !stream.firstContent) {
