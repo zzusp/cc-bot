@@ -10,6 +10,10 @@ Keep the first rollout separate from any existing Bot. Use an approved UAT model
 4. Set `CC_BOT_MODEL` and the official SDK provider variables through the runtime secret store. Run `npm run probe -- "Reply with CC Bot ready."` from the image before attaching a channel. Confirm the answer and the requested model in the provider’s request record. If the probe fails, check the SDK error category (for example `authentication_failed` or `rate_limit`). When the SDK reports `unknown`, verify the reason in the provider’s request record before enabling a channel.
 5. Enable one test channel at a time. Use [Channel adapters](channels.md) for the exact DWS subscription or Feishu callback settings. Supply DWS executable and its independent account configuration only for DingTalk. Restrict a Feishu test app and the subscribed DingTalk conversations to their test audience.
 
+For an [Anthropic Messages gateway](https://code.claude.com/docs/en/llm-gateway-protocol), set the base URL that serves the SDK's `POST /v1/messages`. Do not use a full `/v1/messages`, `/v1/chat/completions`, or `/v1/responses` URL as the base. An SDK `model_not_found` can mean the route itself returned 404. Check the route and model together in the gateway request record; neither an `unknown` error nor an empty reply proves the endpoint is compatible.
+
+Text alone does not verify tools. Place a file containing a fixed, non-secret marker in the isolated workspace, then use the same probe to ask for the marker via native `Read`. Verify the returned marker, first and final stream events, tool result, selected model and usage in the authorized runtime and gateway records. Do not copy credentials or payloads to the report.
+
 ## Accept on the real route
 
 - Send one status request with a known result in the same test conversation and one new task that requires Work. Observe Router take the message, dispatch the work, review the outcome and send back to the intended conversation. Capture channel message IDs, SDK session ID, task events and confirmed delivery status without including credentials or private message bodies.
