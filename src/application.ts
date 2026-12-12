@@ -200,7 +200,16 @@ export class CCApplication {
     try {
       this.#recoverWorkResults();
       this.#wakeControl();
-      const batch = this.channels.nextBatch(Math.min(limit, intakeWindow));
+      const admitted = this.channels.nextBatch(Math.min(limit, intakeWindow));
+      const batch = admitted.filter(entry => {
+        const operation = operationOf(entry);
+        const confirmed = [":reply", ":assistance"].some(suffix => {
+          const receipt = this.channels.store.receipt(operation + suffix);
+          return receipt?.state === "sent" && !!receipt.messageId;
+        });
+        if (confirmed) this.channels.acknowledge([entry.sequence]);
+        return !confirmed;
+      });
       for (const entry of batch) {
         const traceId = traceOf(entry);
         const handedOffAt = entry.handedOffAt ?? entry.storedAt;
@@ -215,7 +224,7 @@ export class CCApplication {
       const planned = context ? await this.#planBatch(batch, context) : undefined;
       const started = planned ? new Set<string>() : undefined;
       const workBatch = planned ? new Map<string, QueuedBatchWork>() : undefined;
-      let processed = 0;
+      let processed = admitted.length - batch.length;
       for (const [index, entry] of batch.entries()) {
         if (!this.#available()) break;
         const decision = planned?.get(index + 1);
