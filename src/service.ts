@@ -51,6 +51,7 @@ export async function startService(options: ServiceOptions) {
   });
   let active: Promise<void> | undefined;
   let activeReplies: Promise<void> | undefined;
+  let activeDeliveries: Promise<void> | undefined;
   let nextPatrol = 0;
   let nextProbe = 0;
   let lastProblem: string | undefined;
@@ -60,10 +61,13 @@ export async function startService(options: ServiceOptions) {
     activeReplies ??= app.reconcileReplies().catch(() => {
       if (!stop.signal.aborted) console.error("Ordinary reply receipt check failed");
     }).finally(() => { activeReplies = undefined; });
+    activeDeliveries ??= app.reconcileDeliveries().catch(() => {
+      if (!stop.signal.aborted) console.error("Final delivery receipt check failed");
+    }).finally(() => { activeDeliveries = undefined; });
     if (active) return;
     active = (async () => {
       const now = Date.now();
-      await app.reconcileDeliveries();
+      await activeDeliveries;
       await app.reconcileAssistance();
       if (ledger.modelAvailability() !== "available") {
         if (stop.signal.aborted || now < nextProbe) return;
@@ -117,7 +121,7 @@ export async function startService(options: ServiceOptions) {
     async close() {
       stop.abort();
       clearInterval(timer);
-      await Promise.all([active, activeReplies]);
+      await Promise.all([active, activeReplies, activeDeliveries]);
       await app.waitForWork();
       await app.close();
       await web?.close();
