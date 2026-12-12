@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage } from "./types.ts";
+import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage } from "./types.ts";
 
 type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null };
 
@@ -44,6 +44,7 @@ export class ChannelStore {
         (json_extract(body, '$.channel'), json_extract(body, '$.conversationId'), json_extract(body, '$.messageId'));
       CREATE INDEX IF NOT EXISTS channel_receipt_pending ON channel_receipt(id)
         WHERE json_extract(body, '$.state') IN ('pending', 'unknown') AND json_extract(body, '$.providerId') IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS channel_material (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS channel_cursor (
         channel TEXT NOT NULL, conversation_id TEXT NOT NULL, recovered_through INTEGER NOT NULL,
         PRIMARY KEY (channel, conversation_id)
@@ -220,6 +221,16 @@ export class ChannelStore {
           .run(receipt.channel, receipt.conversationId, receipt.messageId);
       }
     });
+  }
+
+  resourceReceipt(id: string): AttachmentReceipt | undefined {
+    const row = this.#db.prepare("SELECT body FROM channel_material WHERE id = ?").get(id) as { body: string } | undefined;
+    return row && JSON.parse(row.body) as AttachmentReceipt;
+  }
+
+  recordResource(id: string, receipt: AttachmentReceipt): void {
+    this.#db.prepare("INSERT INTO channel_material (id, body) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body")
+      .run(id, JSON.stringify(receipt));
   }
 
   recoveredThrough(channel: string, conversationId: string): number | undefined {

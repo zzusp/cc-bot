@@ -67,6 +67,25 @@ export interface ReceiveResource extends Destination {
   attachment: Attachment;
 }
 
+
+export interface AttachmentSource extends Destination {
+  messageId: string;
+  attachmentId: string;
+}
+
+export interface ReceivedAttachment {
+  source: AttachmentSource;
+  attachment: Attachment;
+  receivedAt: number;
+}
+
+export type AttachmentReceipt = ReceivedAttachment & (
+  | { state: "received" }
+  | { state: "downloaded"; path: string; bytes: number; at: number }
+  | { state: "download-failed"; reason: "unavailable" | "provider"; at: number }
+  | { state: "store-failed"; bytes: number; at: number }
+);
+
 export interface ChannelAdapter {
   id: string;
   send(intent: SendIntent): Promise<DeliveryReceipt>;
