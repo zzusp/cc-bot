@@ -199,6 +199,17 @@ export class ChannelStore {
     return row && (JSON.parse(row.body) as DeliveryReceipt);
   }
 
+  outbound(channel: string, conversationId: string, match: { messageId: string } | { text: string }): DeliveryReceipt[] {
+    const byId = "messageId" in match;
+    const criterion = byId ? "json_extract(body, '$.messageId') = ?"
+      : "instr(lower(coalesce(json_extract(body, '$.sentText'), '')), lower(?)) > 0";
+    const rows = this.#db.prepare("SELECT body FROM channel_receipt WHERE json_extract(body, '$.channel') = ? " +
+      "AND json_extract(body, '$.conversationId') = ? AND json_extract(body, '$.messageId') IS NOT NULL " +
+      "AND " + criterion + " ORDER BY rowid DESC LIMIT 5")
+      .all(channel, conversationId, byId ? match.messageId : match.text) as { body: string }[];
+    return rows.map(row => JSON.parse(row.body) as DeliveryReceipt);
+  }
+
   pendingProviderReceipts(after: string, limit: number): string[] {
     const rows = this.#db.prepare(`SELECT id FROM channel_receipt
       WHERE id > ? AND json_extract(body, '$.state') IN ('pending', 'unknown')

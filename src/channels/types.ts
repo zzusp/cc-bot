@@ -42,6 +42,7 @@ export interface ControlLookup {
   candidates: { id: string; exact: boolean; quote: boolean }[];
   taskId?: string;
   operation?: ControlTaskOperation;
+  outboundQuery?: string;
 }
 
 export interface ControlLookupResult {
@@ -65,6 +66,8 @@ export interface DeliveryReceipt extends Destination {
   state: "pending" | "sent" | "unknown" | "failed" | "recalled" | "recall-unknown";
   messageId?: string;
   replySourceId?: string;
+  sentText?: string;
+  originalReplyTo?: string;
   providerId?: string;
   reason?: string;
 }
