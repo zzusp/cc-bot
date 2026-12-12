@@ -139,8 +139,22 @@ export class FeishuChannel implements ChannelAdapter {
     const header = fields(envelope.header);
     if (!equal(text(header.token, envelope.token), this.#options.verificationToken)) return new Response(null, { status: 401 });
     if (envelope.type === "url_verification") return Response.json({ challenge: envelope.challenge });
-    const event = fields(envelope.event);
-    if (header.event_type === "im.message.receive_v1") {
+    const event = fields(envelope.event), type = header.event_type;
+    if (type === "im.message.reaction.created_v1" || type === "im.message.reaction.deleted_v1") {
+      const messageId = text(event.message_id), revision = text(header.event_id);
+      const name = text(fields(event.reaction_type).emoji_type);
+      const actor = fields(event.user_id);
+      const senderId = event.operator_type === "app" ? text(event.app_id) : text(actor.open_id, actor.user_id, actor.union_id);
+      if (!messageId || !revision || !name || !senderId) return new Response(null, { status: 400 });
+      const result = await this.#json("/im/v1/messages/" + encodeURIComponent(messageId));
+      const hit = (Array.isArray(result.items) ? result.items : []).map(fields).find(item => item.message_id === messageId);
+      const conversationId = text(hit?.chat_id);
+      if (!conversationId) return new Response(null, { status: 502 });
+      await receive({ channel: this.id, conversationId, messageId, senderId, kind: "reaction", revision,
+        text: "", occurredAt: timestamp(event.action_time, header.create_time), origin: "live",
+        reaction: { name, operation: type === "im.message.reaction.created_v1" ? "add" : "remove" },
+        ...(event.operator_type === "app" && senderId === this.#options.appId ? { own: true } : {}) });
+    } else if (type === "im.message.receive_v1") {
       const message = this.#normalize(event.message, event.sender);
       if (message) await receive({ ...message, origin: "live" });
     } else if (header.event_type === "im.message.recalled_v1") {
