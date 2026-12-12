@@ -355,6 +355,16 @@ export class DingTalkChannel implements ChannelAdapter {
     });
   }
 
+  async discoverResources({ conversationId, messageId }: Omit<ReceiveResource, "attachment">): Promise<Attachment[]> {
+    const { data, error } = outcome(await this.#transport.run([
+      "chat", "+messages-mget", "--msg-ids", messageId, "--no-reactions", "--no-threads"
+    ]));
+    if (error || data.contractVersion !== "im.message-list.v1" || data.messagesComplete !== true ||
+        data.failedCount !== 0 || !Array.isArray(data.messages)) return [];
+    const original = data.messages.map(fields).find(row => row.messageId === messageId && row.conversationId === conversationId);
+    return original ? attachmentData(original, conversationId, messageId) : [];
+  }
+
   receiveResource({ conversationId, messageId, attachment }: ReceiveResource): Promise<Uint8Array> {
     return tempDirectory(async cwd => {
       const output = "download-" + randomUUID();

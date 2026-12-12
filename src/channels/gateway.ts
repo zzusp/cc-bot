@@ -94,16 +94,31 @@ export class ChannelGateway {
     return intake;
   }
 
-  resourcesFor({ channel, conversationId, messageId }: Destination & { messageId: string }): ReceivedAttachment[] {
+  #resourceEntries({ channel, conversationId, messageId }: Destination & { messageId: string }) {
     const entry = this.store.message(channel, conversationId, messageId, true);
     if (!entry || entry.disposition) return [];
     const replyTo = localReplyTo(entry.message);
     const quoted = replyTo && replyTo !== messageId ? this.store.message(channel, conversationId, replyTo, true) : undefined;
-    return [entry, ...(quoted && !quoted.disposition ? [quoted] : [])].flatMap(({ message, receivedAt }) =>
+    return [entry, ...(quoted && !quoted.disposition ? [quoted] : [])];
+  }
+
+  resourcesFor(source: Destination & { messageId: string }): ReceivedAttachment[] {
+    return this.#resourceEntries(source).flatMap(({ message, receivedAt }) =>
       (message.attachments ?? []).map(attachment => ({
-        source: { channel, conversationId, messageId: message.messageId, attachmentId: attachment.id },
+        source: { channel: message.channel, conversationId: message.conversationId, messageId: message.messageId, attachmentId: attachment.id },
         attachment, receivedAt
       })));
+  }
+
+  async prepareResources(source: Destination & { messageId: string }): Promise<ReceivedAttachment[]> {
+    await Promise.all(this.#resourceEntries(source).map(async ({ sequence, message }) => {
+      if (message.origin !== "live" || message.attachments?.length) return;
+      const adapter = this.#adapters.get(message.channel);
+      if (!adapter?.discoverResources) return;
+      const attachments = await adapter.discoverResources(message).catch(() => []);
+      if (attachments.length) this.store.saveMessageAttachments(sequence, attachments);
+    }));
+    return this.resourcesFor(source);
   }
 
   #attachment(source: AttachmentSource): ReceivedAttachment | undefined {
