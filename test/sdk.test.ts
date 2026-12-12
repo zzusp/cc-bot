@@ -1,86 +1,11 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
-
-async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>) {
-  const dataDir = await mkdtemp(join(await realpath(tmpdir()), "cc-bot-sdk-"));
-  const workspace = join(dataDir, "work");
-  await mkdir(workspace);
-  const requests: any[] = [];
-  const server = createServer(async (req, res) => {
-    try {
-      if (!req.url?.startsWith("/v1/messages")) {
-        res.writeHead(404).end();
-        return;
-      }
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (req.url.startsWith("/v1/messages/count_tokens")) {
-        res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":30}');
-        return;
-      }
-      const n = requests.push(body);
-      const { inputTokens, hold, wait, ...content } = response(body, n);
-      if (wait) await wait;
-      const textBlock = content.type === "text";
-      const block = textBlock ? { type: "text", text: "" } : { ...content, input: {} };
-      const delta = textBlock
-        ? { type: "text_delta", text: content.text }
-        : { type: "input_json_delta", partial_json: JSON.stringify(content.input) };
-      const events = [
-        ["message_start", { message: {
-          id: "msg_fixture_" + n, type: "message", role: "assistant", content: [],
-          model: body.model, stop_reason: null, stop_sequence: null,
-          usage: { input_tokens: inputTokens ?? 30 + n, cache_read_input_tokens: 100 + n, output_tokens: 1 }
-        } }],
-        ["content_block_start", { index: 0, content_block: block }],
-        ["content_block_delta", { index: 0, delta }],
-        ["content_block_stop", { index: 0 }],
-        ["message_delta", { delta: { stop_reason: textBlock ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 8, input_tokens: inputTokens ?? 60 + n, cache_read_input_tokens: 120 + n } }],
-        ["message_stop", {}]
-      ];
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      if (hold) {
-        const [type, event] = events[0];
-        res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event as object }) + "\n\n");
-        return;
-      }
-      for (const [type, event] of events) {
-        res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event as object }) + "\n\n");
-      }
-      res.end();
-    } catch {
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-  });
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE|CLAUDE_CONFIG_DIR|CC_BOT_)/i.test(key)
-    && !/^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$/i.test(key)));
-  Object.assign(env, {
-    ANTHROPIC_BASE_URL: "http://127.0.0.1:" + (server.address() as AddressInfo).port,
-    ANTHROPIC_API_KEY: "sk-ant-local-fixture",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    DISABLE_TELEMETRY: "1",
-    NO_PROXY: "127.0.0.1"
-  });
-  return { workspace, dataDir, env, requests, model: "claude-sonnet-4-6" };
-}
+import { fixture } from "./sdk-fixture.ts";
 
 function workReviewRelay(current: string, target?: string, observe?: (reference: string) => void) {
   if (current.includes('"tool_use_id":"toolu_work_review_')) return { type: "text", text: "Work forwarded" };
@@ -123,49 +48,6 @@ test("official SDK streams a native Read result and keeps the SDK session ID on 
   }
   assert.equal(resumed, "Resumed");
   assert.match(JSON.stringify(f.requests[2].messages), /Read finished/);
-});
-
-test("a cancelled native Work process resumes its existing session and committed context", { timeout: 60000 }, async (t) => {
-  const fact = "committed-work-result-6v3";
-  const f = await fixture(t, (_, n) => ({ type: "text", text: n === 1 ? fact : "Recovered", hold: n === 2 }));
-  const first = openConversation({ ...f, role: "work" });
-  first.send("Record the completed step");
-  let id: string | undefined;
-  for await (const e of first.session) {
-    if (e.type !== "result" || e.subtype !== "success") continue;
-    id = e.session_id;
-    assert.equal(e.result, fact);
-    break;
-  }
-  first.close();
-  assert.ok(id);
-
-  const abortController = new AbortController();
-  const interrupted = openConversation({ ...f, role: "work", resume: id, abortController });
-  interrupted.send("Start the second step");
-  let running = false;
-  try {
-    for await (const e of interrupted.session) {
-      if (e.type !== "stream_event" || e.event.type !== "message_start") continue;
-      assert.equal(e.session_id, id);
-      running = true;
-      abortController.abort();
-    }
-  } catch (error) {
-    if (!running || !abortController.signal.aborted) throw error;
-  } finally {
-    interrupted.close();
-  }
-  assert.ok(running);
-
-  let resumed: string | undefined;
-  for await (const e of startSession({ ...f, role: "work", resume: id, input: "Resume from the last committed step" })) {
-    if (e.type !== "result" || e.subtype !== "success") continue;
-    assert.equal(e.session_id, id);
-    resumed = e.result;
-  }
-  assert.equal(resumed, "Recovered");
-  assert.match(JSON.stringify(f.requests.at(-1)?.messages), /committed-work-result-6v3/);
 });
 
 test("the review role does not offer shell or write tools to the model", { timeout: 60000 }, async (t) => {
@@ -708,55 +590,6 @@ test("temporary review returns natively to original Work and leaves a busy Route
   }
 });
 
-
-test("an unreceived native relay cancels its SDK sender before reopening the original receiver", { timeout: 30000 }, async t => {
-  const { openRoleRunner, runRole } = await import("../src/role-runner.ts");
-  const receiverName = "cc-timed-review-router-" + process.pid;
-  const reference = "review-handoff:deliberately-late-fixture";
-  const sending = Promise.withResolvers<void>(), releaseLate = Promise.withResolvers<void>();
-  let senderStopped = false;
-  const f = await fixture(t, request => {
-    const system = JSON.stringify(request.system);
-    const history = JSON.stringify(request.messages);
-    if (system.includes("You are a temporary reviewer")) {
-      sending.resolve();
-      return { type:"tool_use",id:"toolu_late_publish",name:"SendMessage",wait:releaseLate.promise,
-        input:{to:receiverName,message:reference,summary:"Late fixture review"} };
-    }
-    if (history.includes("ordinary after timeout")) {
-      assert.doesNotMatch(history, /deliberately-late-fixture/);
-      return { type:"text",text:"the ordinary turn stayed separate" };
-    }
-    return { type:"text",text:"receiver initialized" };
-  });
-  const receiver = openRoleRunner({ ...f, role:"router", sessionName:receiverName });
-  let reopened: ReturnType<typeof openRoleRunner> | undefined;
-  try {
-    const initial = await receiver.run({ objective:"Keep this original session",message:"Initialize Router" });
-    const handoff = receiver.receivePeer(reference, async publisher => {
-      try {
-        await runRole({ ...f, role:"review", abortController:publisher }, {
-          objective:"Return the isolated result",message:"Attempt native handoff"
-        });
-      } finally { senderStopped = true; }
-    }, undefined, 5000);
-    const timedOut = assert.rejects(handoff, { code:"peer-not-received" });
-    await Promise.race([sending.promise, timedOut.then(() => assert.fail("Sender never reached its model turn"))]);
-    await timedOut;
-    assert.equal(senderStopped, true);
-    await receiver.close();
-    reopened = openRoleRunner({ ...f, role:"router", sessionName:receiverName, resume:initial.sessionId });
-    releaseLate.resolve();
-    const ordinary = await reopened.run({ objective:"Handle a new ordinary turn",message:"ordinary after timeout" });
-    assert.equal(ordinary.sessionId, initial.sessionId);
-    assert.equal(ordinary.text, "the ordinary turn stayed separate");
-    assert.ok(!f.requests.some(request => JSON.stringify(request.messages).includes('"tool_use_id":"toolu_late_publish"')));
-  } finally {
-    releaseLate.resolve();
-    await reopened?.close();
-    await receiver.close();
-  }
-});
 
 test("saved Control result uses native messaging after restart rather than rechecking or mixing requests", { timeout: 65000 }, async t => {
   const { setTimeout: delay } = await import("node:timers/promises");
