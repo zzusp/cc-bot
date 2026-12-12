@@ -63,9 +63,11 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
     case "task_started":
     case "task_notification": {
       const state = message.subtype === "task_started" ? "running" : message.status;
+      const code = message.subtype === "task_notification" &&
+        (message.reason === "worker_restart" || message.reason === "unfinished_at_resume") ? message.reason : undefined;
       return [{
         ...context, id: message.uuid, kind: "sdk." + message.subtype, label: "SDK 后台工作",
-        callId: message.tool_use_id, state
+        callId: message.tool_use_id, state, code
       }];
     }
     case "compact_boundary":
