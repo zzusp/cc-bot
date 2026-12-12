@@ -159,6 +159,28 @@ export type DingTalkSubscription =
   | { kind: "direct"; conversationId: string; peerId: string }
   | { kind: "all-group" | "all-direct" };
 
+function projectScopedFallback(envelope: Record<string, unknown>, subscription: DingTalkSubscription, self: string) {
+  if (!("conversationId" in subscription) || typeof envelope.data !== "string") return;
+  const type = subscription.kind === "group" ? "user_im_message_receive_group" : "user_im_message_receive_o2o";
+  if (envelope.event_type !== type) return;
+
+  let data: Record<string, unknown>;
+  try { data = fields(JSON.parse(envelope.data)); } catch { return; }
+  if (data.eventKey !== undefined && data.eventKey !== type) return;
+  const payload = fields(data.payload), body = fields(payload.body);
+  const messageId = text(body.openMessageId), senderId = text(body.senderOpenDingTalkId);
+  if (!messageId?.trim() || !senderId?.trim() || body.openConversationId !== subscription.conversationId ||
+      typeof body.content !== "string") return;
+  if (subscription.kind === "direct" && senderId !== self && senderId !== subscription.peerId) return;
+
+  return {
+    type, conversation_id: body.openConversationId, message_id: messageId, sender_open_dingtalk_id: senderId,
+    content: body.content, create_time: body.createTime, event_time: payload.event_time,
+    timestamp: typeof data.occurredAtMs === "number" && data.occurredAtMs > 0 ? data.occurredAtMs : envelope.event_born_time,
+    messageAiSendFlag: body.messageAiSendFlag === "DWS" ? "DWS" : undefined
+  };
+}
+
 export class DingTalkChannel implements ChannelAdapter {
   readonly id: string;
   readonly #transport: DingTalkTransport;
@@ -238,7 +260,9 @@ export class DingTalkChannel implements ChannelAdapter {
             .catch(error => { options.onRecoveryError?.(error); });
         }, options.signal)) {
           await recover;
-          const message = this.message(row, "conversationId" in subscription ? subscription.conversationId : undefined);
+          const frame = fields(row);
+          const value = (frame.type === "event" ? projectScopedFallback(frame, subscription, this.#self) : undefined) ?? row;
+          const message = this.message(value, "conversationId" in subscription ? subscription.conversationId : undefined);
           if (message) await receive({ ...message, origin: "live" });
         }
         await recover;
