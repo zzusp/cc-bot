@@ -41,7 +41,7 @@ export function roleInterruption(error: unknown): { reason: InterruptionReason; 
 
 const providerAvailability = (error: string | undefined) => {
   if (error === "rate_limit" || error === "billing_error") return "quota" as const;
-  if (error === "authentication_failed" || error === "server_error" || error === "unknown") return "unavailable" as const;
+  if (error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "unknown") return "unavailable" as const;
 };
 
 interface Pending {
