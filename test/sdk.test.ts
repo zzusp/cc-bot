@@ -186,14 +186,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     }
     if (system.includes("You are a temporary reviewer")) {
       const all = JSON.stringify(request.messages);
-      if (all.includes("Relay the already recorded review verdict")) {
-        if (all.includes('"tool_use_id":"toolu_native_review"')) return { type: "text", text: "Review forwarded" };
-        const to = all.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
-        const reference = all.match(/review-handoff:[a-f0-9-]+/)?.[0];
-        assert.ok(to && reference);
-        return { type: "tool_use", id: "toolu_native_review", name: "SendMessage",
-          input: { to, message: reference + " The attached work passed temporary review.", summary: "Verified fixture" } };
-      }
+      assert.doesNotMatch(all, /Relay the already recorded review verdict/);
       assert.match(current, /work-handoff:/);
       assert.match(current, /Please verify the fixture/);
       assert.match(current, /The requested fixture was verified/);
@@ -269,7 +262,8 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     assert.deepEqual(deliveryTrace.stages.slice(0, 4).map(event => event.kind),
       ["channel.received", "channel.inbox", "router.handoff", "router.queue"]);
     assert.ok(deliveryTrace.stages.some(event => event.kind === "peer.received" && event.role === "review"));
-    assert.ok(deliveryTrace.stages.some(event => event.kind === "peer.received" && event.role === "router"));
+    assert.ok(deliveryTrace.stages.some(event => event.kind === "review.return.received" && event.role === "router"));
+    assert.ok(!deliveryTrace.stages.some(event => event.kind === "peer.received" && event.role === "router"));
     assert.ok(observed.every(event => event.traceId === deliveredStage.traceId));
     const starts = observed.filter(event => event.kind === "model.response");
     assert.ok(starts.filter(event => event.role === "router").length >= 2);
@@ -469,7 +463,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
   const enteredOriginalWork = Promise.withResolvers<void>(), releaseWork = Promise.withResolvers<void>();
   const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
   const approvedReview = Promise.withResolvers<void>();
-  let reviewForRouter = 0, decoyReceipts = 0;
+  let reviewForRouter = 0, reworkRelays = 0, decoyReceipts = 0;
   const workReferences: string[] = [], reviewedReferences: string[] = [];
   const decoyName = "cc-review-decoy-" + process.pid;
   const f = await fixture(t, request => {
@@ -501,8 +495,8 @@ test("temporary review returns natively to original Work and leaves a busy Route
         const to=all.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
         const reference=all.match(/review-handoff:[a-f0-9-]+/)?.[0];
         assert.ok(to && reference);
-        const approved=all.includes('"accepted":true');
-        if (approved) reviewForRouter++;
+        assert.doesNotMatch(all, /"accepted":true/);
+        reworkRelays++;
         return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
           input:{to:decoyName,message:reference+" decoy payload",summary:"Review return"}};
       }
@@ -523,7 +517,11 @@ test("temporary review returns natively to original Work and leaves a busy Route
         input:{action:"reply",text:"Unrelated answer"},wait:releaseOrdinary.promise};
     }
     const approved=current.includes("passed temporary review");
-    if (approved) assert.match(current,/review-handoff:/);
+    if (approved) {
+      reviewForRouter++;
+      assert.doesNotMatch(current, /review-handoff:/);
+      assert.match(current, /Verified/);
+    }
     return {type:"tool_use",id:approved?"toolu_deliver_after_peer":"toolu_assign_work",name:"StructuredOutput",
       input:approved?{action:"reply",text:"Delivered after review"}:{action:"work",title:"Original task",instruction:"Verify independently"}};
   });
@@ -563,6 +561,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
     assert.equal(await ordinary,1);
     await app.waitForWork();
     assert.equal(reviewForRouter,1);
+    assert.equal(reworkRelays,1);
     assert.equal(decoyReceipts,0);
     assert.equal(new Set(workReferences).size, 2);
     assert.deepEqual(reviewedReferences, workReferences);

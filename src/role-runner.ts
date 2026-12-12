@@ -1,4 +1,4 @@
-import type { SDKControlGetContextUsageResponse, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKControlGetContextUsageResponse, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { openConversation } from "./conversation.ts";
 import type { SessionOptions } from "./runtime.ts";
 import type { InterruptionReason } from "./ledger/types.ts";
@@ -219,12 +219,12 @@ export function openRoleRunner(options: RoleRunOptions) {
   const done = consume();
 
   return {
-    run(turn: Turn, observe?: Observer): Promise<RoleResult> {
+    run(turn: Turn, observe?: Observer, inputId?: SDKUserMessage["uuid"]): Promise<RoleResult> {
       if (closed) return Promise.reject(closed);
       if (pending) return Promise.reject(new Error("A role turn is still running"));
       return new Promise<RoleResult>((resolve, reject) => {
         pending = { start: performance.now(), background: new Map(), observe, resolve, reject };
-        handle.send(formatTurn(turn));
+        handle.send(formatTurn(turn), false, inputId);
       });
     },
     reserveSupplement(reference: string) {

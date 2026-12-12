@@ -18,11 +18,12 @@ export function openConversation(options: Omit<SessionOptions, "input">) {
 
   return {
     session,
-    send(content: SDKUserMessage["message"]["content"], synthetic = false) {
+    send(content: SDKUserMessage["message"]["content"], synthetic = false, uuid?: SDKUserMessage["uuid"]) {
       inputs.push({
         type: "user",
         message: { role: "user", content },
         parent_tool_use_id: null,
+        ...(uuid && { uuid }),
         ...(synthetic && { isSynthetic: true })
       } satisfies SDKUserMessage);
     },
