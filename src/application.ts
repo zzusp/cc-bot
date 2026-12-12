@@ -71,6 +71,24 @@ const decisionSchema = {
   }, additionalProperties: false
 };
 
+type RouteContext = { candidates: Task[]; exact: Task[]; quote: Task[]; turn: Turn };
+
+type RouterBatch = { action: "batch"; decisions: { position: number; decision: Decision }[] };
+
+const routerSchema = {
+  ...decisionSchema,
+  properties: {
+    ...decisionSchema.properties,
+    action: { enum: [...decisionSchema.properties.action.enum, "batch"] },
+    decisions: {
+      type: "array", items: {
+        type: "object", required: ["position", "decision"], additionalProperties: false,
+        properties: { position: { type: "integer" }, decision: decisionSchema }
+      }
+    }
+  }
+};
+
 const reviewSchema = {
   type: "object", required: ["accepted", "reason"],
   properties: { accepted: { type: "boolean" }, reason: { type: "string" } },
@@ -99,6 +117,13 @@ const taskSummary = (task: Task) => ({
 const describe = (task: Task) => JSON.stringify(taskSummary(task));
 const taskIdentity = ({ id, title, phase, updatedAt }: Task) => ({ id, title, status: phase, updatedAt });
 const normalized = (text: string) => text.normalize("NFKC").toLowerCase();
+
+const intakeWindow = 15;
+const batchObjective =
+  "Process this numbered batch of messages from one conversation together, in input order. " +
+  "Return action=batch and decisions containing the position and one decision for each original message. " +
+  "Use earlier messages to interpret follow-ups; combine the latest requirements for one task instead of creating duplicates. " +
+  "Use an earlier message's taskIdIfNew only if its decision actually starts that new task. Reply to each specific source that needs a reply.";
 
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
@@ -133,19 +158,30 @@ export class CCApplication {
   get ledger() { return this.#options.ledger; }
   get channels() { return this.#options.channels; }
 
-  async poll(limit = 15): Promise<number> {
+  async poll(limit = intakeWindow): Promise<number> {
     if (this.#busy || !this.#available()) return 0;
     this.#busy = true;
     try {
       this.#recoverWorkResults();
       this.#wakeControl();
-      const batch = this.channels.nextBatch(limit);
-      let processed = 0;
+      const batch = this.channels.nextBatch(Math.min(limit, intakeWindow));
       for (const entry of batch) {
-        if (!this.#available()) break;
         this.#event("channel.inbox", "Message accepted from channel", undefined, undefined, entry.storedAt - entry.receivedAt);
         this.#event("router.queue", "Inbox to Router handoff", "router", undefined, Date.now() - entry.storedAt);
-        if (await this.#routeEntry(entry)) this.channels.acknowledge([entry.sequence]);
+      }
+      const context = batch.length > 1 ? batch.map(entry => this.#routeContext(entry)) : undefined;
+      const planned = context ? await this.#planBatch(batch, context) : undefined;
+      const started = planned ? new Set<string>() : undefined;
+      let processed = 0;
+      for (const [index, entry] of batch.entries()) {
+        if (!this.#available()) break;
+        const decision = planned?.get(index + 1);
+        if (await this.#routeEntry(entry, decision, started, decision ? context?.[index] : undefined))
+          this.channels.acknowledge([entry.sequence]);
+        if (started) {
+          const taskId = operationOf(entry);
+          if (this.ledger.task(taskId)) started.add(taskId);
+        }
         this.#wakeControl();
         processed++;
       }
@@ -342,7 +378,7 @@ export class CCApplication {
     };
   }
 
-  async #routeEntry(entry: InboxEntry) {
+  #routeContext(entry: InboxEntry): RouteContext {
     const source = sourceOf(entry);
     const text = entry.message.text;
     const exact = this.ledger.tasksForMessage(source);
@@ -364,7 +400,33 @@ export class CCApplication {
     const turn: Turn = { objective: "Understand and process this channel message.", message: text,
       evidence: [...candidates.map(task => local.has(task.id) ? describe(task) : JSON.stringify(taskIdentity(task))),
         requestReference(entry), ...recipients] };
-    const decision = await this.#askRouter(turn);
+    return { candidates, exact, quote, turn };
+  }
+
+  async #planBatch(batch: readonly InboxEntry[], context: readonly RouteContext[]): Promise<Map<number, Decision>> {
+    const response = await this.#askRouter<Decision | RouterBatch>({
+      objective: batchObjective,
+      message: JSON.stringify(batch.map((entry, index) => ({
+        position: index + 1, source: sourceOf(entry), quote: quoteOf(entry), revision: entry.message.revision,
+        senderId: entry.message.senderId, kind: entry.message.kind, text: entry.message.text,
+        candidateTasks: context[index]!.candidates.map(task => task.id), taskIdIfNew: operationOf(entry)
+      }))),
+      evidence: [...new Set(context.flatMap(({ turn }) => turn.evidence ?? []))]
+    });
+    const planned = new Map<number, Decision>();
+    if (response?.action === "batch" && Array.isArray(response.decisions)) {
+      for (const { position, decision } of response.decisions) if (batch[position - 1] && decision && !planned.has(position)) {
+        planned.set(position, decision);
+      }
+    }
+    return planned;
+  }
+
+  async #routeEntry(entry: InboxEntry, planned?: Decision, started?: ReadonlySet<string>, context = this.#routeContext(entry)) {
+    const { candidates, exact, quote, turn } = context;
+    const decision = planned ?? await this.#askRouter<Decision>(turn);
+    const target = planned?.taskId && started?.has(planned.taskId) ? this.ledger.task(planned.taskId) : undefined;
+    if (target && !candidates.some(task => task.id === target.id)) candidates.unshift(target);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
       this.channels.store.deferControl(entry.sequence, {
@@ -376,14 +438,14 @@ export class CCApplication {
       });
       return false;
     }
-    await this.#applyDecision(entry, candidates, decision);
-    return true;
+    return this.#applyDecision(entry, candidates, decision);
   }
 
   async #applyDecision(entry: InboxEntry, candidates: Task[], decision: Decision) {
     const source = sourceOf(entry), text = entry.message.text;
     if (decision.action === "ignore") return true;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
+    if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry);
     if (decision.action === "work") {
       const isNew = !task;
@@ -489,14 +551,14 @@ export class CCApplication {
     }));
   }
 
-  #askRouter(turn: Turn, handoff?: PeerHandoff): Promise<Decision> {
+  #askRouter<T extends Decision | RouterBatch = Decision>(turn: Turn, handoff?: PeerHandoff): Promise<T> {
     const next = this.#routerTurn.then(async () => {
       const result = await this.#role("router", turn, {
-        resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide, handoff
+        resume: this.#routerId, schema: routerSchema, guidance: dispatchGuide, handoff
       });
       this.#routerId = result.sessionId;
       writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
-      return result.output as Decision;
+      return result.output as T;
     });
     this.#routerTurn = next.catch(() => {});
     return next;

@@ -277,6 +277,57 @@ test("SDK structured output returns the role decision to the Host", { timeout: 4
   assert.deepEqual(result.output, { action: "reply", text: "Verified answer" });
 });
 
+test("resident Router uses one native SDK turn for a same-conversation batch after a single message", { timeout: 45000 }, async t => {
+  const seen: string[] = [];
+  const f = await fixture(t, (request, n) => {
+    const current = JSON.stringify(request.messages.at(-1));
+    seen.push(current);
+    return { type: "tool_use", id: "toolu_native_intake_" + n, name: "StructuredOutput",
+      input: current.includes("Process this numbered batch") ? {
+        action: "batch", decisions: [
+          { position: 2, decision: { action: "reply", text: "answer second" } },
+          { position: 1, decision: { action: "reply", text: "answer first" } }
+        ]
+      } : { action: "ignore" } };
+  });
+  const { CCApplication } = await import("../src/application.ts");
+  const { ChannelGateway, ChannelStore } = await import("../src/channels/index.ts");
+  const { TaskLedger } = await import("../src/ledger/index.ts");
+  const { join } = await import("node:path");
+  const store = new ChannelStore(join(f.dataDir, "channels.sqlite"));
+  const ledger = new TaskLedger(join(f.dataDir, "tasks.sqlite"));
+  const sent: [string | undefined, string][] = [];
+  const channels = new ChannelGateway({ store, adapters: [{
+    id: "fixture",
+    async send(intent) {
+      sent.push([intent.replyTo, intent.text]);
+      return { id: intent.id, state: "sent", messageId: "provider-reply-" + sent.length,
+        channel: intent.channel, conversationId: intent.conversationId };
+    }
+  }] });
+  const app = new CCApplication({ ...f, channels, ledger });
+  const receive = (messageId: string, text: string) => channels.receive({
+    channel: "fixture", conversationId: "only-room", messageId, senderId: "human",
+    occurredAt: Date.now(), revision: "first", kind: "message", text
+  });
+  try {
+    receive("single-id", "Initialize resident Router");
+    assert.equal(await app.poll(), 1);
+    receive("first-id", "First question");
+    receive("second-id", "Second question following first");
+    assert.equal(await app.poll(), 2);
+    assert.equal(seen.length, 2);
+    assert.match(seen[1]!, /First question/);
+    assert.match(seen[1]!, /Second question following first/);
+    assert.deepEqual(sent, [["first-id", "answer first"], ["second-id", "answer second"]]);
+    assert.equal(store.pendingCount(), 0);
+  } finally {
+    await app.close();
+    store.close();
+    ledger.close();
+  }
+});
+
 test("actual SDK roles and durable ledger deliver a channel work result end to end", { timeout: 60000 }, async t => {
   const progressQuestion = "What is the latest verified fixture progress?";
   const controlAnswer = "Control found the confirmed channel result.";

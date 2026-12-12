@@ -16,6 +16,13 @@ const result = (sessionId: string, text = "", output?: unknown) => ({
   usage: {inputTokens: 20, outputTokens: 5}
 });
 
+type BatchInput = { position: number; text: string; source: { conversationId: string; messageId: string }; taskIdIfNew: string };
+const readBatch = (turn: { objective: string; message: string }): BatchInput[] | undefined =>
+  turn.objective.startsWith("Process this numbered batch") ? JSON.parse(turn.message) as BatchInput[] : undefined;
+const ignoreBatch = (batch: BatchInput[]) => ({
+  action: "batch", decisions: batch.map(({ position }) => ({ position, decision: { action: "ignore" } }))
+});
+
 const message = (messageId: string, text: string, replyTo?: string): InboundMessage => ({
   channel: "fixture", conversationId: "test-room", messageId, text, replyTo,
   occurredAt: Date.now(), senderId: "operator", revision: "1", kind: "message"
@@ -101,10 +108,11 @@ test("channel → Router → Work → review → original Work → confirmed del
 
 test("model quota pauses Router but does not lose intake", async t => {
   let calls = 0;
-  const f = await fixture(t, async () => {
+  const f = await fixture(t, async (_options, turn) => {
     calls++;
     if (calls === 1) throw new RoleRunError("rate_limit", "quota");
-    return result("router", "", { action: "ignore" });
+    const batch = readBatch(turn);
+    return result("router", "", batch ? ignoreBatch(batch) : { action: "ignore" });
   });
   f.channels.receive(message("quota", "First"));
   await assert.rejects(f.app.poll(), /rate_limit/);
@@ -114,7 +122,7 @@ test("model quota pauses Router but does not lose intake", async t => {
   assert.equal(calls, 1);
   f.ledger.setModelAvailability("available");
   assert.equal(await f.app.poll(), 2);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
 });
 
 test("Control sees a bounded current Work observation, not a completion or a child transcript", async t => {
@@ -244,6 +252,11 @@ test("quota stops queued review and patrol, then resumes results and stored mess
       await fail.promise;
       throw new RoleRunError("rate_limit", "quota");
     }
+    const batch = readBatch(turn);
+    if (batch) {
+      received.push(...batch.map(entry => entry.text));
+      return result("router", "", ignoreBatch(batch));
+    }
     received.push(turn.message);
     return result("router", "", { action: "ignore" });
   });
@@ -318,4 +331,88 @@ test("Bot-wide discovery keeps status checks read-only and resumes the quoted or
   await f.app.poll(); await f.app.waitForWork();
   assert.deepEqual(resumed, [undefined, "helix-work"]);
   assert.deepEqual(f.ledger.tasks().map(task => task.id), [originalId]);
+});
+
+test("one numbered Router turn admits at most 15 ordered messages from the same conversation", async t => {
+  const turns: string[][] = [];
+  const f = await fixture(t, async (_options, turn) => {
+    const batch = readBatch(turn);
+    turns.push(batch ? batch.map(entry => entry.source.messageId) : [turn.message]);
+    return result("router", "", batch ? {
+      action: "batch",
+      decisions: batch.toReversed().map(({ position, text }) => ({
+        position, decision: { action: "reply", text: "Answer to " + text }
+      }))
+    } : { action: "reply", text: "Answer to " + turn.message });
+  });
+  for (let i = 1; i <= 17; i++) f.channels.receive(message("id-" + i, "Question " + i));
+  f.channels.receive({ ...message("other", "Other room"), conversationId: "other-room" });
+  f.channels.receive(message("last", "Last"));
+
+  assert.equal(await f.app.poll(40), 15);
+  assert.deepEqual(turns, [Array.from({ length: 15 }, (_, i) => "id-" + (i + 1))]);
+  assert.equal(f.channels.store.pendingCount(), 4);
+  assert.equal(await f.app.poll(40), 2);
+  assert.equal(await f.app.poll(40), 1);
+  assert.equal(await f.app.poll(40), 1);
+  assert.equal(await f.app.poll(), 0);
+  assert.deepEqual(turns.slice(1), [["id-16", "id-17"], ["Other room"], ["Last"]]);
+  assert.deepEqual(f.sent.map(send => [send.replyTo, send.conversationId]), [
+    ...Array.from({ length: 17 }, (_, i) => ["id-" + (i + 1), "test-room"]),
+    ["other", "other-room"], ["last", "test-room"]
+  ]);
+});
+
+test("missing batch decision is resolved for that source without reprocessing an answered position", async t => {
+  const turns: string[] = [];
+  const f = await fixture(t, async (_options, turn) => {
+    const batch = readBatch(turn);
+    turns.push(batch ? "batch" : turn.message);
+    return result("router", "", batch ? {
+      action: "batch", decisions: [{ position: 2, decision: { action: "reply", text: "second answer" } }]
+    } : { action: "reply", text: "first answer" });
+  });
+  f.channels.receive(message("first", "First asks"));
+  f.channels.receive(message("second", "Second asks"));
+  assert.equal(await f.app.poll(), 2);
+  assert.deepEqual(turns, ["batch", "First asks"]);
+  assert.deepEqual(f.sent.map(send => [send.replyTo, send.text]), [
+    ["first", "first answer"], ["second", "second answer"]
+  ]);
+  assert.equal(f.channels.store.pendingCount(), 0);
+});
+
+test("a later batch message supplements the task opened by an earlier source without starting another Work", async t => {
+  const started = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  let workCalls = 0;
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "work") {
+      workCalls++;
+      started.resolve(turn.objective);
+      await release.promise;
+      return result("work", "Verified the final combined requirements");
+    }
+    if (options.role === "review") return result("review", "", { accepted: true });
+    const batch = readBatch(turn);
+    if (!batch) return result("router", "", { action: "ignore" });
+    return result("router", "", {
+      action: "batch", decisions: [
+        { position: 1, decision: { action: "work", title: "One task", instruction: "Use final size 20" } },
+        { position: 2, decision: { action: "work", taskId: batch[0]!.taskIdIfNew, instruction: "Size corrected to 20" } }
+      ]
+    });
+  });
+  f.channels.receive(message("initial", "Use size 10"));
+  f.channels.receive(message("update", "Correction: use size 20"));
+  try {
+    assert.equal(await f.app.poll(), 2);
+    assert.equal(await started.promise, "Use final size 20");
+    assert.equal(f.ledger.tasks().length, 1);
+    assert.deepEqual(f.ledger.tasks()[0]!.sources.map(source => source.messageId), ["initial", "update"]);
+    assert.equal(workCalls, 1);
+  } finally {
+    release.resolve();
+    await f.app.waitForWork();
+  }
 });
