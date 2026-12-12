@@ -271,12 +271,22 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   const controlAnswer = "Control found the confirmed channel result.";
   const otherQuestion = "Check the unrelated current question B.";
   const otherAnswer = "Control returned B.";
-  const slow = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), fastSent = Promise.withResolvers<void>();
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const slow = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const current = JSON.stringify(request.messages.at(-1));
     if (system.includes("You are Work")) return { type: "text", text: "The requested fixture was verified." };
     if (system.includes("You are Control")) {
+      const all = JSON.stringify(request.messages);
+      if (all.includes("Relay the already recorded Control lookup result")) {
+        if (all.includes('"tool_use_id":"toolu_native_control"')) return { type: "text", text: "Control result forwarded" };
+        const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+        const reference = current.match(/control-handoff:[a-f0-9-]+/)?.[0];
+        assert.ok(to && reference);
+        return { type: "tool_use", id: "toolu_native_control", name: "SendMessage",
+          input: { to, message: reference, summary: "Control result" } };
+      }
       if (current.includes(otherQuestion)) return { type: "text", text: otherAnswer };
       slow.resolve();
       return { type: "text", text: controlAnswer, wait: release.promise };
@@ -326,7 +336,6 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     async send(intent) {
       delivered.push(intent.text);
       replyTargets.push(intent.replyTo);
-      if (intent.text === "B verified first.") fastSent.resolve();
       return { id: intent.id, state: "sent", messageId: delivered.length === 1 ? "native-result" : "native-reply-" + delivered.length,
         channel: intent.channel, conversationId: intent.conversationId };
     }
@@ -391,7 +400,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: otherQuestion
       });
       assert.equal(await app.poll(), 1);
-      await fastSent.promise;
+      for (let i = 0; i < 150 && !delivered.includes("B verified first."); i++) await delay(100);
       assert.deepEqual(delivered, ["Verified fixture", "B verified first."]);
       assert.equal(store.pendingControl(2, [])[0]?.entry.message.messageId, "fixture-progress");
     } finally { release.resolve(); }
