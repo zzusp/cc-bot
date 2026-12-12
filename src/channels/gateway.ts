@@ -72,6 +72,18 @@ export class ChannelGateway {
     return this.store.recovered(channel, conversationId, through, messages);
   }
 
+  async resumeIntake(channel: string, rooms: readonly string[], through = Date.now()) {
+    const configured = [...new Set(rooms)];
+    const intake = this.store.resumeIntake(channel, configured);
+    const recovered = await Promise.allSettled(configured.map(room => this.catchUp(channel, room, through, through)));
+    const failures = recovered.filter(result => result.status === "rejected");
+    if (failures.length) {
+      throw new Error("Intake resumed; history recovery failed for " + failures.length + " configured room(s).",
+        { cause: failures[0]!.reason });
+    }
+    return intake;
+  }
+
   receiveResource(resource: ReceiveResource): Promise<Uint8Array> {
     const adapter = this.#adapter(resource.channel);
     if (!adapter.receiveResource) throw new Error("This channel does not provide message resources");
