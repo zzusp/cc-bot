@@ -102,6 +102,7 @@ const map = (value, options) => Object.hasOwn(options, value) ? options[value] :
 const roles = {router:"Router",control:"Control",work:"Work",review:"审核"};
 const roleState = {idle:"空闲",running:"运行中",starting:"启动中",stopped:"已停止",paused:"已暂停",failed:"失败"};
 const taskState = {queued:"已入队",running:"执行中",working:"执行中",reviewing:"待审",completed:"执行完成",closed:"已关闭",cancelled:"已取消",waiting:"待跟进",delivered:"已交付"};
+const waitKind = {person:"等人协助",prerequisite:"等前置任务完成",time:"等到指定时间"};
 const receiptKind = {reply:"回复",assistance:"协助",delivery:"交付"};
 const receiptState = {prepared:"仅已登记",sent:"渠道确认发送",failed:"发送失败",unknown:"效果未确认"};
 const eventState = {running:"运行中",completed:"已完成",failed:"失败",stopped:"已停止",unknown:"效果未确认"};
@@ -247,10 +248,13 @@ let historyAvailable = false;
 function render(value) {
   items("roles", value.roles.map(r => card(map(r.role, roles), map(r.status, roleState), time(r.since))), "暂无会话状态", "div");
   items("inbox", value.inbox ? [card("排队中", count(value.inbox.queued)), card("处理中", count(value.inbox.processing))] : [], "暂无队列信息", "div");
-  items("tasks", value.tasks.map(t => row(t.title, [
-    t.id, time(t.endedAt ?? t.updatedAt),
-    typeof t.elapsedMs === "number" && (t.status === "delivered" ? "建单至交付 " : "建单至关闭 ") + elapsed(t.elapsedMs)
-  ].filter(Boolean), status(map(t.status, taskState), t.status))), "暂无任务");
+  items("tasks", value.tasks.map(t => {
+    const state = t.waiting ? "waiting" : t.status;
+    return row(t.title, [
+      t.id, time(t.endedAt ?? t.updatedAt), t.waiting && map(t.waiting, waitKind),
+      typeof t.elapsedMs === "number" && (t.status === "delivered" ? "建单至交付 " : "建单至关闭 ") + elapsed(t.elapsedMs)
+    ].filter(Boolean), status(map(state, taskState), state));
+  }), "暂无任务");
   items("receipts", value.receipts.map(r => row(map(r.kind, receiptKind), [time(r.at), r.id].filter(Boolean), status(map(r.state, receiptState), r.state))), "暂无渠道回执");
   historyAvailable = value.hasHistory;
   renderTiming(value);
