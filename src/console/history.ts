@@ -61,7 +61,7 @@ export class ConsoleHistory {
 
   page(before?: string, traceId?: string): ConsoleHistoryPage {
     const cursor = before === undefined ? undefined : this.#cursor.get(before);
-    if (before !== undefined && !cursor) return { events: [] };
+    if (before !== undefined && !cursor) return { events: [], cursorUnavailable: true };
     const rows = traceId
       ? this.#trace.all(traceId, cursor?.seq ?? Number.MAX_SAFE_INTEGER, eventPageSize + 1)
       : cursor ? this.#older.all(cursor.seq, eventPageSize + 1) : this.#recent.all(eventPageSize + 1);

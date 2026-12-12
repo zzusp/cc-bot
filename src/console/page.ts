@@ -46,7 +46,11 @@ export const page = `<!doctype html>
 </section>
 <section aria-labelledby="event-heading">
 <div class="section-head"><h2 id="event-heading">事件与耗时</h2><button id="earlier" hidden>查看更早事件</button></div>
-<p id="history-status" role="status"></p><ul id="events" class="records"></ul>
+<ul id="events" class="records"></ul>
+<div id="history-page" hidden role="region" aria-labelledby="history-heading">
+<div class="section-head"><h3 id="history-heading">历史事件</h3><div><button id="history-close">关闭历史</button> <button id="history-next" hidden>下一页（更早）</button></div></div>
+<p id="history-status" role="status"></p><ul id="history-events" class="records"></ul>
+</div>
 </section>
 </main>
 </body>
@@ -87,6 +91,7 @@ button{font:inherit;background:var(--surface);color:var(--accent);border:1px sol
 button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button:disabled{opacity:.65;cursor:default}
 #history-status:empty{display:none}
+#history-page{margin-top:18px}
 @media(max-width:620px){main{padding:24px 14px 48px}.overview{grid-template-columns:1fr;gap:0}h1{font-size:29px}.record{gap:8px}.record aside{text-align:left;white-space:normal}}
 `;
 
@@ -171,7 +176,7 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
       stage.timing && duration(stage.timing), stage.state && map(stage.state, eventState)].filter(Boolean).join(" "))
   ].filter(Boolean), hasHistory && traceButton(trace.traceId))), "暂无同链路观测");
 }
-let etag = null, current = [], archived = [], before, loadedHistory = false, selectedTrace;
+let etag = null, current = [], selectedHistory, selectedTrace;
 function traceButton(id) {
   const button = el("button", "查看链路");
   button.addEventListener("click", () => {
@@ -197,6 +202,10 @@ async function loadTrace(view) {
     view.events.push(...page.events);
     view.before = page.nextCursor;
     $("trace-earlier").hidden = !view.before;
+    if (page.cursorUnavailable) {
+      $("trace-status").textContent = "原分页位置已不在保留记录中，请重新打开链路。";
+      return;
+    }
     const stored = view.events.find(event => event.kind === "channel.inbox");
     const sent = view.events.find(event => ["channel.reply", "channel.delivery"].includes(event.kind) && event.state === "completed");
     const elapsed = stored && sent ? Date.parse(sent.at) - Date.parse(stored.at) : undefined;
@@ -214,11 +223,6 @@ $("trace-close").addEventListener("click", () => {
   selectedTrace = undefined;
   $("trace-history").hidden = true;
 });
-function renderEvents() {
-  const seen = new Set();
-  const events = [...current, ...archived].filter(e => !seen.has(e.id) && seen.add(e.id));
-  items("events", events.map(e => eventRow(e, false)), "暂无运行事件");
-}
 function eventRow(e, trace) {
     const details = [trace ? e.at : time(e.at), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && (e.kind.startsWith("model.") ? "响应 " : "请求 ") + e.requestId,
       e.callId && "调用 " + e.callId,
@@ -239,14 +243,9 @@ function render(value) {
   items("receipts", value.receipts.map(r => row(map(r.kind, receiptKind), [time(r.at), r.id].filter(Boolean), status(map(r.state, receiptState), r.state))), "暂无渠道回执");
   historyAvailable = value.hasHistory;
   renderTiming(value);
-  if (loadedHistory) {
-    const ids = new Set(value.events.map(e => e.id));
-    archived = current.filter(e => !ids.has(e.id)).concat(archived);
-  }
   current = value.events;
-  if (!loadedHistory) before = current.at(-1)?.id;
-  $("earlier").hidden = !value.hasHistory || loadedHistory && !before;
-  renderEvents();
+  $("earlier").hidden = !historyAvailable || !current.length;
+  items("events", current.map(e => eventRow(e, false)), "暂无运行事件");
 }
 async function refresh() {
   try {
@@ -265,25 +264,45 @@ async function refresh() {
     setTimeout(refresh, 2500);
   }
 }
-$("earlier").addEventListener("click", async () => {
-  $("earlier").disabled = true;
-  const recent = current;
+async function loadHistory(view, cursor) {
+  $("history-next").disabled = true;
+  $("history-status").textContent = "正在读取";
   try {
-    const response = await fetch("/api/events" + (before ? "?before=" + encodeURIComponent(before) : ""));
+    const response = await fetch("/api/events?before=" + encodeURIComponent(cursor));
     if (!response.ok) throw Error("Unavailable");
     const page = await response.json();
-    if (!loadedHistory) archived = recent.concat(archived);
-    archived.push(...page.events);
-    before = page.nextCursor;
-    loadedHistory = true;
-    $("earlier").hidden = !before;
-    $("history-status").textContent = before ? "" : "已到最早可读事件";
-    renderEvents();
+    if (selectedHistory !== view) return;
+    view.before = page.nextCursor;
+    $("history-next").hidden = !view.before;
+    if (page.cursorUnavailable) {
+      $("history-status").textContent = "原分页位置已不在保留记录中，请从最新事件重新查看。";
+      return;
+    }
+    $("history-status").textContent = view.before ? "" : "已到最早可读事件";
+    items("history-events", page.events.map(e => eventRow(e, false)), "暂无更早事件");
   } catch {
-    $("history-status").textContent = "暂无法读取历史";
+    if (selectedHistory === view) $("history-status").textContent = "暂无法读取历史";
   } finally {
-    $("earlier").disabled = false;
+    if (selectedHistory === view) $("history-next").disabled = false;
   }
+}
+$("earlier").addEventListener("click", () => {
+  const cursor = current.at(-1)?.id;
+  if (!cursor) return;
+  selectedHistory = { before: cursor };
+  $("history-page").hidden = false;
+  $("history-next").hidden = true;
+  $("history-events").replaceChildren();
+  $("history-page").scrollIntoView({ block: "nearest" });
+  void loadHistory(selectedHistory, cursor);
+});
+$("history-next").addEventListener("click", () => {
+  if (selectedHistory?.before) void loadHistory(selectedHistory, selectedHistory.before);
+});
+$("history-close").addEventListener("click", () => {
+  selectedHistory = undefined;
+  $("history-page").hidden = true;
+  $("history-events").replaceChildren();
 });
 refresh();
 `;
