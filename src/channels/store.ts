@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage } from "./types.ts";
+import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage, MessageCorrection } from "./types.ts";
 
 type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null };
 
@@ -35,6 +35,10 @@ export class ChannelStore {
         intent TEXT NOT NULL,
         result TEXT,
         retry_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS channel_correction (
+        sequence INTEGER PRIMARY KEY,
+        body TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS channel_intake_pause (
         channel TEXT PRIMARY KEY, after_sequence INTEGER NOT NULL, paused_at INTEGER NOT NULL
@@ -154,10 +158,24 @@ export class ChannelStore {
     this.#transaction(() => {
       const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE sequence = ? AND handed_off_at IS NOT NULL`);
       const remove = this.#db.prepare("DELETE FROM channel_control_lookup WHERE sequence = ?");
+      const removeCorrection = this.#db.prepare("DELETE FROM channel_correction WHERE sequence = ?");
       for (const sequence of sequences) {
-        if (accept.run(sequence).changes) remove.run(sequence);
+        if (accept.run(sequence).changes) {
+          remove.run(sequence);
+          removeCorrection.run(sequence);
+        }
       }
     });
+  }
+
+  correction(sequence: number): MessageCorrection | undefined {
+    const row = this.#db.prepare("SELECT body FROM channel_correction WHERE sequence = ?").get(sequence) as { body: string } | undefined;
+    return row && JSON.parse(row.body) as MessageCorrection;
+  }
+
+  saveCorrection(sequence: number, correction: MessageCorrection): void {
+    this.#db.prepare("INSERT INTO channel_correction (sequence, body) VALUES (?, ?) ON CONFLICT DO NOTHING")
+      .run(sequence, JSON.stringify(correction));
   }
 
   deferControl(sequence: number, intent: ControlLookup): void {
