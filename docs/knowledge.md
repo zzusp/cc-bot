@@ -24,7 +24,7 @@ When sender identity, forms of address or responsibility matter, Router uses the
 
 `knowledge.session(role)` provides native SDK configuration, write hooks, role guidance and `indexPaths` to mention in the prompt. Pass the configuration keys to the existing session entry, retaining `settingSources: []` and the built-in `Skill` tool. This opts into the instance's local skill plugin without importing personal settings or MCP definitions. Skill names are namespaced as `cc-bot-knowledge:<slug>`; metadata comes from the SDK's normal discovery and the body is loaded when the skill is invoked. For a long-running session, use the SDK's native reload method after changing skills, or resume with the same plugin.
 
-The contact index and directory are supplied only to Router. This is a context boundary, not OS-level workspace isolation.
+The contact index and directory are supplied only to Router. After native SDK compaction, Router receives the current one-line lookup entry per person. On startup or resume, it can read the current index directly. This does not copy profile bodies or the shared memory index into its context; open only matching records with native Read. This is a context boundary, not OS-level workspace isolation.
 
 ## Shared business principles
 
