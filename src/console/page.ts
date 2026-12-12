@@ -109,6 +109,11 @@ const eventCode = {worker_restart:"工作进程重启（worker_restart）",unfin
 const sources = {provider:"供应商",sdk:"SDK",host:"应用",estimated:"估算"};
 const time = value => value ? new Date(value).toLocaleString("zh-CN", {hour12:false}) : "";
 const count = n => n.toLocaleString("zh-CN");
+function elapsed(ms) {
+  const seconds = Math.floor(ms / 1000), minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  return hours ? hours + "h" + (minutes % 60) + "m"
+    : minutes ? minutes + "m" + (seconds % 60) + "s" : seconds ? seconds + "s" : ms + "ms";
+}
 const el = (tag, value, cls) => {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -239,7 +244,10 @@ let historyAvailable = false;
 function render(value) {
   items("roles", value.roles.map(r => card(map(r.role, roles), map(r.status, roleState), time(r.since))), "暂无会话状态", "div");
   items("inbox", value.inbox ? [card("排队中", count(value.inbox.queued)), card("处理中", count(value.inbox.processing))] : [], "暂无队列信息", "div");
-  items("tasks", value.tasks.map(t => row(t.title, [t.id, time(t.updatedAt)].filter(Boolean), status(map(t.status, taskState), t.status))), "暂无任务");
+  items("tasks", value.tasks.map(t => row(t.title, [
+    t.id, time(t.endedAt ?? t.updatedAt),
+    typeof t.elapsedMs === "number" && (t.status === "delivered" ? "建单至交付 " : "建单至关闭 ") + elapsed(t.elapsedMs)
+  ].filter(Boolean), status(map(t.status, taskState), t.status))), "暂无任务");
   items("receipts", value.receipts.map(r => row(map(r.kind, receiptKind), [time(r.at), r.id].filter(Boolean), status(map(r.state, receiptState), r.state))), "暂无渠道回执");
   historyAvailable = value.hasHistory;
   renderTiming(value);
