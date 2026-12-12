@@ -2,6 +2,19 @@ import type { SDKAssistantMessageError, SDKResultMessage } from "@anthropic-ai/c
 import { resolve } from "node:path";
 import { startSession } from "./runtime.ts";
 
+function explainGatewayFailure(errorType: string | undefined) {
+  const base = process.env.ANTHROPIC_BASE_URL;
+  if (!base || !["model_not_found", "unknown", "empty_result"].includes(errorType ?? "")) return;
+  const path = URL.parse(base)?.pathname.replace(/\/+$/, "");
+  if (path && /\/v1\/(?:chat\/completions|responses|messages)$/.test(path)) {
+    console.error("ANTHROPIC_BASE_URL takes a gateway base, not a full API path. The SDK appends /v1/messages.");
+  } else if (errorType === "model_not_found") {
+    console.error("A 404 can be an absent gateway route or an unavailable model. Check both the Anthropic Messages route and the configured model in the gateway request record.");
+  } else {
+    console.error("Check the gateway's Anthropic Messages response and stream format. An OpenAI-format response or empty result does not verify compatibility.");
+  }
+}
+
 const args = process.argv.slice(2);
 const prompt = args.join(" ").trim();
 if (!prompt || args.includes("--help")) {
@@ -35,15 +48,17 @@ if (!prompt || args.includes("--help")) {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
   }
-  if (result?.subtype === "success" && !result.is_error) {
+  if (result?.subtype === "success" && !result.is_error && result.result.trim()) {
     console.log(result.result);
   } else if (abortController.signal.aborted) {
     console.error("SDK session cancelled.");
     process.exitCode = 130;
   } else {
-    const errorType = providerError ?? (result?.subtype === "success" ? "provider_error" : result?.subtype);
+    const errorType = providerError ?? (result?.subtype === "success"
+      ? (result.is_error ? "provider_error" : "empty_result") : result?.subtype);
     console.error(errorType ? `SDK request failed: ${errorType}` :
       sessionFailed ? "SDK session failed." : "SDK session ended without a result.");
+    explainGatewayFailure(errorType);
     process.exitCode = 1;
   }
 }
