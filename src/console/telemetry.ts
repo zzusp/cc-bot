@@ -10,6 +10,7 @@ type Request = {
   firstResponse?: Datum;
   firstContent?: Datum;
   streamEnd?: Datum;
+  providerTotalInputTokens?: number;
 };
 
 const latency = (event: ConsoleEvent): Datum | undefined =>
@@ -55,11 +56,16 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
     const sample = response ?? rows[0];
     const firstContent = rows.find(event => event.kind === "model.first-content");
     const streamEnd = rows.find(event => event.kind === "model.end");
+    const usageBySource = (["provider", "sdk", "estimated"] as const).flatMap(source => measuredTokens(rows, source) ?? []);
+    const provider = usageBySource.find(usage => usage.source === "provider");
+    const total = provider?.inputTokens !== undefined && provider.cacheReadTokens !== undefined && provider.cacheWriteTokens !== undefined
+      ? provider.inputTokens + provider.cacheReadTokens + provider.cacheWriteTokens : undefined;
     return {
       requestId, at: sample.at, role: sample.role, taskId: sample.taskId, traceId: sample.traceId,
       firstResponse: response && latency(response), firstContent: firstContent && latency(firstContent),
       streamEnd: streamEnd && latency(streamEnd),
-      usageBySource: (["provider", "sdk", "estimated"] as const).flatMap(source => measuredTokens(rows, source) ?? [])
+      providerTotalInputTokens: Number.isSafeInteger(total) ? total : undefined,
+      usageBySource
     };
   });
   return {
