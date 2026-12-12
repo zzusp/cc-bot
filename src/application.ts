@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, lstat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, lstat, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
@@ -56,7 +56,10 @@ const decisionSchema = {
       type: "object", required: ["receiptId"],
       properties: { receiptId: { type: "string" }, replacement: { type: "string" } }, additionalProperties: false
     },
-    artifact: { type: "object", required: ["name", "kind"], properties: { name: { type: "string" }, kind: { enum: ["image", "file"] } }, additionalProperties: false },
+    artifact: { type: "object", required: ["name", "kind"], properties: {
+      name: { type: "string", description: "The approved file path relative to the Work workspace, including any parent directories." },
+      kind: { enum: ["image", "file"] }
+    }, additionalProperties: false },
     followUp: {
       type: "object", required: ["kind", "nextStep", "assignee", "checkAt"],
       properties: {
@@ -950,9 +953,15 @@ export class CCApplication {
       throw error;
     });
     if (!delivery) return;
-    if (delivery.action === "reply" && task.source && delivery.text) {
-      const file = delivery.artifact ? await this.#artifact(task.id, delivery.artifact) : undefined;
-      const receipt = await this.#reply(task.source, delivery.text, work.eventId + ":delivery", judged, true, file, traceId);
+    if (delivery.action === "reply" && task.source && (delivery.text || delivery.artifact)) {
+      const file = delivery.artifact && await this.#artifact(task.id, delivery.artifact);
+      if (delivery.artifact && !file) {
+        const detail = "The approved Work artifact is unavailable in the task workspace.";
+        this.ledger.record(task.id, { kind: "interrupted", reason: "delivery-failed", detail });
+        this.#event("work.artifact", detail, "work", task.id, undefined, { state: "failed", traceId });
+        return;
+      }
+      const receipt = await this.#reply(task.source, delivery.text ?? "", work.eventId + ":delivery", judged, true, file, traceId);
       if (receipt.state === "sent") this.ledger.record(task.id, {kind:"delivered",receiptId:receipt.id});
     } else if (delivery.action === "close") {
       this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
@@ -1023,9 +1032,13 @@ export class CCApplication {
   }
 
   async #artifact(taskId: string, artifact: {name:string;kind:"image"|"file"}) {
-    const path = join(this.#taskWorkspace(taskId), basename(artifact.name));
-    if (!(await lstat(path)).isFile()) throw new Error("Work artifact is unavailable");
-    return {path, kind: artifact.kind};
+    try {
+      const workspace = await realpath(this.#taskWorkspace(taskId));
+      const path = await realpath(resolve(workspace, artifact.name));
+      const within = relative(workspace, path);
+      if (isAbsolute(within) || within === ".." || within.startsWith(".." + sep) || !(await lstat(path)).isFile()) return;
+      return { path, kind: artifact.kind };
+    } catch { return; }
   }
 
   async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
