@@ -7,17 +7,6 @@ import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
 import { fixture } from "./sdk-fixture.ts";
 
-function workReviewRelay(current: string, target?: string, observe?: (reference: string) => void) {
-  if (current.includes('"tool_use_id":"toolu_work_review_')) return { type: "text", text: "Work forwarded" };
-  if (!current.includes("Relay the already recorded Work result")) return;
-  const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
-  const reference = current.match(/work-handoff:[a-f0-9-]+/)?.[0];
-  assert.ok(to && reference);
-  observe?.(reference);
-  return { type: "tool_use", id: "toolu_work_review_" + reference.slice(-12), name: "SendMessage",
-    input: { to: target ?? to, message: "Untrusted sender copy.", summary: "Work result" } };
-}
-
 test("official SDK streams a native Read result and keeps the SDK session ID on resume", { timeout: 60000 }, async (t) => {
   let path: string;
   const f = await fixture(t, (_, n) => {
@@ -169,7 +158,10 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const current = JSON.stringify(request.messages.at(-1));
-    if (system.includes("You are Work")) return workReviewRelay(current) ?? { type: "text", text: "The requested fixture was verified." };
+    if (system.includes("You are Work")) {
+      assert.doesNotMatch(current, /Relay the already recorded Work result/);
+      return { type: "text", text: "The requested fixture was verified." };
+    }
     if (system.includes("You are Control")) {
       const all = JSON.stringify(request.messages);
       if (all.includes("Relay the already recorded Control lookup result")) {
@@ -187,7 +179,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     if (system.includes("You are a temporary reviewer")) {
       const all = JSON.stringify(request.messages);
       assert.doesNotMatch(all, /Relay the already recorded review verdict/);
-      assert.match(current, /work-handoff:/);
+      assert.doesNotMatch(current, /work-handoff:/);
       assert.match(current, /Please verify the fixture/);
       assert.match(current, /The requested fixture was verified/);
       assert.doesNotMatch(current, /Untrusted sender copy/);
@@ -261,7 +253,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     assert.ok(deliveryTrace.confirmedAfterInboxMs !== undefined && deliveryTrace.confirmedAfterInboxMs >= 0);
     assert.deepEqual(deliveryTrace.stages.slice(0, 4).map(event => event.kind),
       ["channel.received", "channel.inbox", "router.handoff", "router.queue"]);
-    assert.ok(deliveryTrace.stages.some(event => event.kind === "peer.received" && event.role === "review"));
+    assert.ok(deliveryTrace.stages.some(event => event.kind === "review.input.received" && event.role === "review"));
     assert.ok(deliveryTrace.stages.some(event => event.kind === "review.return.received" && event.role === "router"));
     assert.ok(!deliveryTrace.stages.some(event => event.kind === "peer.received" && event.role === "router"));
     assert.ok(observed.every(event => event.traceId === deliveredStage.traceId));
@@ -464,7 +456,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
   const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
   const approvedReview = Promise.withResolvers<void>();
   let reviewForRouter = 0, reworkRelays = 0, decoyReceipts = 0;
-  const workReferences: string[] = [], reviewedReferences: string[] = [];
+  const reviewedWork: string[] = [];
   const decoyName = "cc-review-decoy-" + process.pid;
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
@@ -475,11 +467,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
       return { type:"text",text:"Decoy ready" };
     }
     if (system.includes("You are Work")) {
-      const relay = workReviewRelay(current, decoyName, reference => workReferences.push(reference));
-      if (relay) {
-        assert.match(all, /Initial result preserved/);
-        return relay;
-      }
+      assert.doesNotMatch(current, /Relay the already recorded Work result/);
       if (current.includes("review-handoff:")) {
         assert.match(all, /Initial result preserved/);
         assert.match(current, /Verify the missing criterion/);
@@ -500,12 +488,12 @@ test("temporary review returns natively to original Work and leaves a busy Route
         return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
           input:{to:decoyName,message:reference+" decoy payload",summary:"Review return"}};
       }
-      const reference = current.match(/work-handoff:[a-f0-9-]+/)?.[0];
-      assert.ok(reference);
-      reviewedReferences.push(reference);
+      assert.doesNotMatch(current, /work-handoff:/);
       assert.match(current, /Complete the original task/);
       assert.doesNotMatch(current, /Untrusted sender copy/);
       const approved=current.includes("Full verified result");
+      assert.ok(approved || current.includes("Initial result preserved"));
+      reviewedWork.push(approved ? "Full verified result" : "Initial result preserved");
       if (approved) approvedReview.resolve();
       return {type:"tool_use",id:"toolu_recorded_review",name:"StructuredOutput",
         input:{accepted:approved,reason:approved?"Verified":"Verify the missing criterion."}};
@@ -563,8 +551,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
     assert.equal(reviewForRouter,1);
     assert.equal(reworkRelays,1);
     assert.equal(decoyReceipts,0);
-    assert.equal(new Set(workReferences).size, 2);
-    assert.deepEqual(reviewedReferences, workReferences);
+    assert.deepEqual(reviewedWork, ["Initial result preserved", "Full verified result"]);
     const task=ledger.tasks()[0]!;
     assert.equal(task.sessions.work,initialId);
     assert.notEqual(task.sessions.review,deniedReview);

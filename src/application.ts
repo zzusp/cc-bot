@@ -1303,7 +1303,8 @@ export class CCApplication {
         }] }] } : relayHooks
       };
       const handoff = !this.#options.run && input.handoff;
-      const reviewInputId = role === "router" && handoff && handoff.from === "review" ? randomUUID() : undefined;
+      const fixedReviewInput = handoff && (role === "review" && handoff.from === "work" || role === "router" && handoff.from === "review");
+      const reviewInputId = fixedReviewInput ? randomUUID() : undefined;
       const project = observeSdkEvents({ role, taskId: input.taskId, ...scope });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = (event, readContext) => {
         this.#recordEvents(project(event));
@@ -1330,9 +1331,10 @@ export class CCApplication {
         }
         const reviewReceived = reviewInputId && event.type === "user" && event.uuid === reviewInputId &&
           "isReplay" in event && event.isReplay && !event.origin;
-        if (reviewReceived) this.#event("review.return.received", "Router SDK received the approved review", role, input.handoff?.taskId,
-          undefined, { ...scope, id: reviewInputId + ":received", state: "completed" });
-        if (input.taskId && input.receivedSessionEventId && input.handoff && event.type === "user" && event.origin?.kind === "peer" && event.session_id) {
+        if (reviewReceived) this.#event(role === "review" ? "review.input.received" : "review.return.received",
+          role === "review" ? "Review SDK received the saved Work result" : "Router SDK received the approved review",
+          role, input.handoff?.taskId, undefined, { ...scope, id: reviewInputId + ":received", state: "completed" });
+        if (input.taskId && input.receivedSessionEventId && reviewReceived && event.type === "user" && event.session_id) {
           this.ledger.record(input.taskId, { id: input.receivedSessionEventId, kind: "link-session", role, sessionId: event.session_id });
         }
         if (role === "work" && input.taskId && !input.relay && event.type === "assistant" && !event.parent_tool_use_id && !event.error) {
@@ -1347,17 +1349,18 @@ export class CCApplication {
         ? openRoleRunner(options) : undefined;
       if (liveWork && input.taskId) this.#liveWork.set(input.taskId, { name: sessionName, runner: liveWork });
       let output: RoleResult;
-      if (reviewInputId && resident) {
-        output = await resident.run(turn, observe, reviewInputId);
+      if (reviewInputId) {
+        const receiver = resident ?? openRoleRunner(options);
+        try { output = await receiver.run(turn, observe, reviewInputId); }
+        finally { if (!resident) await receiver.close(); }
       } else if (handoff) {
         const receiver = resident ?? liveWork ?? openRoleRunner(options);
         const from = handoff.from ?? "review";
         const reference = from + "-handoff:" + randomUUID();
-        const summary = from === "control" ? "Control lookup result" : from === "work" ? "Work result"
-          : "Review returned to Work";
-        const resultKind = from === "control" ? "Control lookup result" : from === "work" ? "Work result" : "review verdict";
-        const senderRole = from === "control" ? "Control" : from === "work" ? "Work" : "temporary Review";
-        const receiverRole = role === "review" ? "temporary Review" : role === "work" ? "original Work" : "Router";
+        const summary = from === "control" ? "Control lookup result" : "Review returned to Work";
+        const resultKind = from === "control" ? "Control lookup result" : "review verdict";
+        const senderRole = from === "control" ? "Control" : "temporary Review";
+        const receiverRole = role === "work" ? "original Work" : "Router";
         try {
           output = await receiver.receivePeer(reference, async (publisher, publisherProgress) => {
             const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference, summary };
