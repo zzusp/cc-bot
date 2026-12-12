@@ -163,7 +163,7 @@ export class TaskLedger {
     return this.#transaction(() => this.#record(this.#requireTask(taskId), event));
   }
 
-  #record(task: Task, event: TaskEvent): Task {
+  #record(task: Task, event: TaskEvent, assistance?: RecordedReceipt): Task {
     const taskId = task.id;
     const id = event.id ?? randomUUID();
     const old = this.#db.prepare("SELECT task_id FROM task_events WHERE id=?").get(id);
@@ -173,10 +173,15 @@ export class TaskLedger {
     }
     const at = timestamp(event.at);
     const operation = { ...event, id, at, taskId } as LedgerEvent;
+    const interruption = operation.kind === "follow-up" && operation.plan ? task.interruption : undefined;
     this.#apply(task, operation);
     task.updatedAt = at;
     this.#db.prepare("UPDATE tasks SET body=? WHERE id=?").run(JSON.stringify(task), taskId);
     this.#append(operation);
+    if (interruption && (!assistance || (assistance.assistanceIntentSeq !== undefined &&
+      Number(this.#db.prepare("SELECT seq FROM task_events WHERE id=?").get(interruption.eventId)?.seq) <= assistance.assistanceIntentSeq))) {
+      this.#acknowledgeDue("interruption:" + interruption.eventId, at);
+    }
     return task;
   }
 
@@ -259,7 +264,7 @@ export class TaskLedger {
         if (next.outcome === "sent") {
           const { nextStep, checkAt } = next.assistance;
           this.#record(task, { id: "assistance:" + next.id, at: next.at, kind: "follow-up",
-            plan: { kind: "person", receiptId: next.id, assignee: next.recipientId, nextStep, checkAt } });
+            plan: { kind: "person", receiptId: next.id, assignee: next.recipientId, nextStep, checkAt } }, next);
         } else if (next.outcome === "failed") {
           this.#record(task, { id: "assistance-failure:" + next.id, at: next.at, kind: "interrupted",
             reason: "assistance-failed", detail: "Assistance to " + next.recipientId + " was not sent." });
@@ -349,8 +354,11 @@ export class TaskLedger {
   }
 
   acknowledgeDue(notice: DueNotice, at?: string): void {
-    this.#db.prepare("INSERT OR IGNORE INTO due_acknowledgements (id,at) VALUES (?,?)")
-      .run(notice.id, timestamp(at));
+    this.#acknowledgeDue(notice.id, timestamp(at));
+  }
+
+  #acknowledgeDue(id: string, at: string): void {
+    this.#db.prepare("INSERT OR IGNORE INTO due_acknowledgements (id,at) VALUES (?,?)").run(id, at);
   }
 
   #apply(task: Task, event: LedgerEvent): void {
