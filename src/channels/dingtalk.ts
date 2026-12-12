@@ -311,11 +311,15 @@ export class DingTalkChannel implements ChannelAdapter {
   async history(conversationId: string, from: number, to: number): Promise<InboundMessage[]> {
     const start = new Date(Math.floor(from / 1000) * 1000).toISOString();
     const end = new Date(Math.ceil(to / 1000) * 1000).toISOString();
-    const result = outcome(await this.#transport.run(["chat", "+chat-messages", ...this.#recipient(conversationId),
+    const response = fields(await this.#transport.run(["chat", "+chat-messages", ...this.#recipient(conversationId),
       "--start", start, "--end", end, "--order", "asc", "--page-all"]));
+    const result = outcome(response);
     const list = result.data.messages ?? fields(result.data.result).messages;
-    if (!result.success || !Array.isArray(list) || result.data.complete === false
-      || result.data.truncated === true || result.data.hasMore === true) {
+    const completeList = response.contractVersion === "im.message-list.v1" && response.complete === true
+      && response.failedCount === 0 && response.success === undefined && response.ok === undefined
+      && response.outcome === undefined && !result.error;
+    if ((!result.success && !completeList) || !Array.isArray(list) || result.data.complete === false
+      || result.data.partial === true || result.data.truncated === true || result.data.hasMore === true) {
       throw new Error("DingTalk history was not returned completely");
     }
     return list.flatMap(source => {
