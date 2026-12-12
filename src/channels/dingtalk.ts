@@ -39,8 +39,20 @@ function processTransport(binary: string, profile?: string): DingTalkTransport {
         child.once("error", () => { failed = true; });
       });
       const diagnostics = createInterface({ input: child.stderr });
+      const transportPrefix = "[event] transport ";
+      let reconnectCount: number | undefined;
       diagnostics.on("line", row => {
         if (/^\[event\] ready (?:event_key|event_count)=/.test(row)) ready();
+        if (!row.startsWith(transportPrefix)) return;
+        let status: Record<string, unknown>;
+        try { status = fields(JSON.parse(row.slice(transportPrefix.length))); } catch { return; }
+        const count = status.reconnect_count;
+        if (typeof count !== "number") return;
+        if (reconnectCount === undefined) reconnectCount = count;
+        else if (status.observed === true && status.state === "connected" && count > reconnectCount) {
+          reconnectCount = count;
+          ready();
+        }
       });
       const lines = createInterface({ input: child.stdout });
       try {
@@ -200,6 +212,7 @@ export class DingTalkChannel implements ChannelAdapter {
   async listen(subscription: DingTalkSubscription, receive: (message: InboundMessage) => void | Promise<void>, options: {
     recover?: () => Promise<unknown>;
     onDisconnect?: (error: unknown) => void;
+    onRecoveryError?: (error: unknown) => void;
     signal?: AbortSignal;
   } = {}): Promise<void> {
     const args = ["event", "consume"];
@@ -218,8 +231,9 @@ export class DingTalkChannel implements ChannelAdapter {
       let recover: Promise<void> | undefined;
       try {
         for await (const row of this.#transport.events(args, () => {
-          recover ??= Promise.resolve().then(options.recover).then(() => undefined);
-          void recover.catch(() => undefined);
+          if (!options.recover) return;
+          recover = (recover ?? Promise.resolve()).then(options.recover).then(() => undefined)
+            .catch(error => { options.onRecoveryError?.(error); });
         }, options.signal)) {
           await recover;
           const message = this.message(row, "conversationId" in subscription ? subscription.conversationId : undefined);

@@ -61,7 +61,8 @@ if (ding) for (const subscription of ding.subscriptions) {
   const recover = "conversationId" in subscription
     ? () => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since) : undefined;
   void ding.adapter.listen(subscription, message => { service.channels.receive(message); }, {
-    recover, signal: service.signal, onDisconnect: () => console.error("DingTalk stream disconnected")
+    recover, signal: service.signal, onDisconnect: () => console.error("DingTalk stream disconnected"),
+    onRecoveryError: () => console.error("DingTalk history recovery failed")
   }).catch(() => { if (!service.signal.aborted) console.error("DingTalk stream stopped"); });
 }
 
