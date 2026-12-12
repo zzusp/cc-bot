@@ -73,6 +73,10 @@ export class ChannelStore {
         SET body = json_set(channel_inbox.body, '$.own', json('true')), acknowledged = 1
       WHERE excluded.acknowledged = 1 AND channel_inbox.acknowledged = 0 AND channel_inbox.handed_off_at IS NULL`)
       .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own)).changes === 1;
+    if (kind === "recall") this.#db.prepare("UPDATE channel_receipt SET body = json_set(body, '$.state', 'recalled') " +
+      "WHERE json_extract(body, '$.channel') = ? AND json_extract(body, '$.conversationId') = ? " +
+      "AND json_extract(body, '$.messageId') = ? AND json_extract(body, '$.state') IN ('sent', 'recall-unknown')")
+      .run(channel, conversationId, messageId);
     return inserted && !own;
   }
 
