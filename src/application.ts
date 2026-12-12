@@ -77,7 +77,7 @@ const reviewSchema = {
   additionalProperties: false
 };
 
-const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Reply to the source that asked. Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time.";
+const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Bot tasks do not belong to a conversation. Use task facts to match, not sender or origin. An internal match does not authorize quoting or sending another conversation\u0027s records. Reply to the source that asked. Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time.";
 const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -97,6 +97,8 @@ const taskSummary = (task: Task) => ({
   closure: task.closure, followUp: task.followUp?.plan, interruption: task.interruption
 });
 const describe = (task: Task) => JSON.stringify(taskSummary(task));
+const taskIdentity = ({ id, title, phase, updatedAt }: Task) => ({ id, title, status: phase, updatedAt });
+const normalized = (text: string) => text.normalize("NFKC").toLowerCase();
 
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 type ReviewHandoff = { taskId: string; sessionId: string };
@@ -347,15 +349,22 @@ export class CCApplication {
     const exact = this.ledger.tasksForMessage(source);
     const quoteSource = quoteOf(entry);
     const quote = quoteSource ? this.ledger.tasksForMessage(quoteSource) : [];
-    const terms = text.normalize("NFKC").toLowerCase().match(/[a-z0-9_-]{2,}|[\p{Script=Han}]{2}/gu) ?? [];
-    const candidatesByTitle = this.ledger.tasksInScope(source).sort((a, b) => {
-      const score = (task: Task) => terms.reduce((n, term) => n + Number(task.title.toLowerCase().includes(term)), 0);
-      return score(b) - score(a) || b.updatedAt.localeCompare(a.updatedAt);
-    }).slice(0, 8);
+    const local = new Set(this.ledger.tasksInScope(source).map(task => task.id));
+    const clues = [text, entry.message.replyTo ? this.channels.store.message(source.channel,
+      source.conversationId, entry.message.replyTo)?.message.text ?? "" : ""].join(" ");
+    const terms = [...new Set(normalized(clues).match(/[a-z0-9_-]{2,}|[\p{Script=Han}]{2}/gu) ?? [])];
+    const candidatesByTitle = this.ledger.tasks().map(task => {
+      const keys = normalized(task.id + " " + task.title);
+      return { task, score: terms.reduce((n, term) => n + Number(keys.includes(term)), 0) };
+    }).filter(({ task, score }) => score > 0 || local.has(task.id))
+      .sort((a, b) => b.score - a.score || Number(local.has(b.task.id)) - Number(local.has(a.task.id)) ||
+        b.task.updatedAt.localeCompare(a.task.updatedAt)).slice(0, 8).map(({ task }) => task);
     const candidates = [...new Map([...exact, ...quote, ...candidatesByTitle].map(task => [task.id, task])).values()];
-    const recipients = this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []), ...candidates.flatMap(task => task.sources)]);
+    const recipients = this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []),
+      ...candidates.filter(task => local.has(task.id)).flatMap(task => task.sources)]);
     const turn: Turn = { objective: "Understand and process this channel message.", message: text,
-      evidence: [...candidates.map(describe), requestReference(entry), ...recipients] };
+      evidence: [...candidates.map(task => local.has(task.id) ? describe(task) : JSON.stringify(taskIdentity(task))),
+        requestReference(entry), ...recipients] };
     const decision = await this.#askRouter(turn);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
@@ -413,11 +422,11 @@ export class CCApplication {
       final: receipt.final, messageId: receipt.messageId, workEventId: receipt.workEventId
     }));
     return JSON.stringify({
-      ...taskSummary(task),
-      matchedBy: exact ? "request" : quote ? "quoted-message-or-sent-receipt" : "current-conversation-candidate",
+      ...(sources.length ? taskSummary(task) : taskIdentity(task)),
+      matchedBy: exact ? "request" : quote ? "quoted-message-or-sent-receipt" : sources.length ? "current-conversation-candidate" : "bot-ledger-candidate",
       sources: sources.slice(-3),
       expectedAt: task.expectedAt,
-      recordedWork: task.work && { eventId: task.work.eventId, sessionId: task.work.sessionId, at: task.work.at },
+      recordedWork: sources.length && task.work ? { eventId: task.work.eventId, sessionId: task.work.sessionId, at: task.work.at } : undefined,
       nativeWorkObservation: nativeWorkObservation?.sessionId === task.sessions.work ? nativeWorkObservation : undefined,
       recentReceipts
     });
