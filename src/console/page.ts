@@ -31,7 +31,9 @@ export const page = `<!doctype html>
 <h2 id="model-heading">近期模型请求与压缩</h2>
 <p class="note">按同一次响应整理，仅列最近事件。供应商的未缓存输入、缓存和输出分开统计。</p>
 <ul id="model-requests" class="records"></ul>
-<h3 id="compaction-heading">上下文压缩</h3><ul id="compactions" class="records" aria-labelledby="compaction-heading"></ul>
+<h3 id="compaction-heading">上下文压缩</h3>
+<p class="note">SDK 压缩事件记录压缩类型和前后用量，不提供实际触发阈值。</p>
+<ul id="compactions" class="records" aria-labelledby="compaction-heading"></ul>
 </section>
 <section id="tracing" aria-labelledby="trace-heading" hidden>
 <h2 id="trace-heading">消息处理分段</h2><p class="note">只合并同一链路的观测。不用排队时间代替模型等待，也不补算未记录的阶段。</p>
@@ -153,6 +155,7 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
     "响应开始等待 " + duration(r.firstResponse),
     "开始至首段 " + duration(r.firstContent),
     "开始至流结束 " + duration(r.streamEnd),
+    "供应商本次总输入 " + (typeof r.providerTotalInputTokens === "number" ? count(r.providerTotalInputTokens) + " tokens" : "缺完整计数"),
     ...r.usageBySource.flatMap(tokens), !r.usageBySource.length && "用量无记录"
   ].filter(Boolean))), "暂无同请求观测");
   items("compactions", compactions.map(c => row(c.trigger === "auto" ? "SDK 自动压缩" : "SDK 手动压缩", [
