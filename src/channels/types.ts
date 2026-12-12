@@ -33,6 +33,7 @@ export interface InboxEntry {
   receivedAt: number;
   storedAt: number;
   handedOffAt?: number;
+  admittedAt?: number;
   disposition?: "refused";
 }
 

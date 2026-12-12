@@ -150,7 +150,7 @@ export class ChannelStore {
         const value = entry(row);
         if (value.message.channel !== head.channel || value.message.conversationId !== head.conversationId) break;
         mark.run(stamp, row.sequence);
-        batch.push({ ...value, handedOffAt: value.handedOffAt ?? stamp });
+        batch.push({ ...value, handedOffAt: value.handedOffAt ?? stamp, admittedAt: stamp });
       }
       return batch;
     });
