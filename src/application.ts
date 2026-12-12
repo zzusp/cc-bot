@@ -408,7 +408,7 @@ export class CCApplication {
         if (sent) this.ledger.record(task.id, { id: eventId, kind: "add-source", source, requirement: true });
         else {
           const started = Promise.withResolvers<void>();
-          const work = this.#startWork(task, action.instruction, undefined, attachments, traceId, started.resolve, eventId);
+          const work = this.#startWork(task, action.instruction, undefined, attachments, traceId, started.resolve, eventId, [entry]);
           await Promise.race([started.promise, work]);
           if (!this.ledger.event(eventId)) return notExecuted("original-work-not-started");
         }
@@ -657,7 +657,7 @@ export class CCApplication {
       if (isNew || !await this.#supplementWork(task.id, {
         task: task.id, objective: instruction, message: text,
         attachments, evidence: [requestReference(entry)]
-      }, traceId)) this.#startWork(task, instruction, undefined, attachments, traceId);
+      }, traceId)) this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry]);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
       if (decision.text) await this.#reply(source, decision.text, operation + ":reply", task, false, undefined, traceId);
@@ -761,8 +761,9 @@ export class CCApplication {
       for (const { entry } of requests) {
         this.#event("work.handoff", "Router delegated to Work", "work", task.id, undefined, { traceId: traceOf(entry) });
       }
-      this.#startWork(task, objective, undefined, [...new Set(materials.flat())], traceOf(requests[0]!.entry),
-        () => this.channels.acknowledge(requests.map(({ entry }) => entry.sequence)));
+      const entries = requests.map(({ entry }) => entry);
+      this.#startWork(task, objective, undefined, [...new Set(materials.flat())], traceOf(entries[0]!),
+        () => this.channels.acknowledge(entries.map(entry => entry.sequence)), undefined, entries);
     }
   }
 
@@ -930,7 +931,7 @@ export class CCApplication {
   }
 
   #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[], traceId?: string,
-    onStarted?: () => void, startEventId?: string): Promise<void> {
+    onStarted?: () => void, startEventId?: string, currentRequests: readonly InboxEntry[] = []): Promise<void> {
     return this.#trackWork(task.id, async hasLaterWork => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
@@ -939,8 +940,15 @@ export class CCApplication {
       onStarted?.();
       let workResult: RoleResult;
       try {
+        const inputs = currentRequests.filter(({ sequence, message }) => {
+          const active = this.channels.store.message(message.channel, message.conversationId, message.messageId, true);
+          return active?.sequence === sequence && active.disposition !== "refused";
+        });
+        const message = inputs.length > 1
+          ? JSON.stringify(inputs.map(({ message }, i) => ({ position: i + 1, text: message.text })))
+          : inputs[0]?.message.text ?? task.title;
         workResult = await this.#role("work", {
-          objective: instruction, message: task.title, task: task.id, attachments,
+          objective: instruction, message, task: task.id, attachments, citations: inputs.map(requestReference),
           evidence: [
             ...(current.work || current.interruption ? [describe(current)] : []),
             ...(current.interruption?.reason === "unknown-effect"
