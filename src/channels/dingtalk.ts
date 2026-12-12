@@ -76,12 +76,14 @@ function dedupeKey(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 32);
 }
 
-function attachmentData(message: Record<string, unknown>): Attachment[] {
+function attachmentData(message: Record<string, unknown>, conversationId: string, messageId: string): Attachment[] {
   const entries = [...(Array.isArray(message.resourceRefs) ? message.resourceRefs : []),
     ...(Array.isArray(message.resource_refs) ? message.resource_refs : [])];
   const out = new Map<string, Attachment>();
   function add(value: unknown): void {
-    const r = fields(value);
+    const r = fields(value), origin = fields(fields(r.download).arguments);
+    const owner = text(origin["message-id"]), room = text(origin["open-conversation-id"]);
+    if ((owner && owner !== messageId) || (room && room !== conversationId)) return;
     const resourceType = r.type === "fileId" || r.resourceType === "fileId" || !!text(r.fileId, r.file_id) ? "fileId" : "mediaId";
     const id = text(r.resourceId, r.resource_id, r.mediaId, r.media_id, r.fileId, r.file_id);
     if (!id) return;
@@ -186,7 +188,7 @@ export class DingTalkChannel implements ChannelAdapter {
       data.message_ai_send_flag, fields(m.platformFlags).aiSend].some(value => value === "DWS" || value === true || value === 1);
     const quoted = fields(m.quoted_message ?? m.quotedMessage ?? m.referencedMessage);
     const replyTo = text(quoted.message_id, quoted.messageId, quoted.openMessageId, m.replyToMessageId);
-    const attachments = attachmentData(m);
+    const attachments = attachmentData(m, conversationId, messageId);
     const tagged = m.mentions ?? m.at_users ?? m.atUsers ?? data.at_users;
     const mentions = (Array.isArray(tagged) ? tagged : []).flatMap(tag => {
       const v = fields(tag);
