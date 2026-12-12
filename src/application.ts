@@ -356,7 +356,7 @@ export class CCApplication {
     const candidatesByTitle = this.ledger.tasks().map(task => {
       const keys = normalized(task.id + " " + task.title);
       return { task, score: terms.reduce((n, term) => n + Number(keys.includes(term)), 0) };
-    }).filter(({ task, score }) => score > 0 || local.has(task.id))
+    }).filter(({ task, score }) => local.has(task.id) || (score > 0 && !exact.length && !quote.length))
       .sort((a, b) => b.score - a.score || Number(local.has(b.task.id)) - Number(local.has(a.task.id)) ||
         b.task.updatedAt.localeCompare(a.task.updatedAt)).slice(0, 8).map(({ task }) => task);
     const candidates = [...new Map([...exact, ...quote, ...candidatesByTitle].map(task => [task.id, task])).values()];
