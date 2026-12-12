@@ -7,7 +7,7 @@ import { TaskLedger } from "./ledger/index.ts";
 import { openKnowledge } from "./knowledge/index.ts";
 import { startConsole } from "./console/index.ts";
 import { ConsoleHistory } from "./console/history.ts";
-import { runRole, RoleRunError } from "./role-runner.ts";
+import { openRoleRunner, RoleRunError } from "./role-runner.ts";
 import type { ApplicationOptions } from "./application.ts";
 
 export interface ServiceOptions {
@@ -66,16 +66,29 @@ export async function startService(options: ServiceOptions) {
       await app.reconcileDeliveries();
       await app.reconcileAssistance();
       if (ledger.modelAvailability() !== "available") {
-        if (now < nextProbe) return;
+        if (stop.signal.aborted || now < nextProbe) return;
         nextProbe = now + 60000;
+        const probe = new AbortController();
+        const probeOptions = { role: "control" as const, dataDir, workspace, model: options.model, env: options.env,
+          abortController: probe, maxTurns: 1 };
+        const turn = { objective: "Verify the model is responding. Reply with OK.", message: "Service health probe." };
+        const runner = options.run ? undefined : openRoleRunner(probeOptions);
+        const cancelProbe = () => {
+          probe.abort();
+          void runner?.close();
+        };
+        const deadline = setTimeout(cancelProbe, 20000);
+        stop.signal.addEventListener("abort", cancelProbe, { once: true });
         try {
-          await (options.run ?? runRole)({
-            role: "control", dataDir, workspace, model: options.model, env: options.env,
-            abortController: stop, maxTurns: 1
-          }, { objective: "Verify the model is responding. Reply with OK.", message: "Service health probe." });
-          ledger.setModelAvailability("available");
+          if (options.run) await options.run(probeOptions, turn);
+          else await runner!.run(turn);
+          if (!probe.signal.aborted) ledger.setModelAvailability("available");
         } catch (error) {
-          if (error instanceof RoleRunError && error.availability) ledger.setModelAvailability(error.availability);
+          if (!probe.signal.aborted && error instanceof RoleRunError && error.availability) ledger.setModelAvailability(error.availability);
+        } finally {
+          clearTimeout(deadline);
+          stop.signal.removeEventListener("abort", cancelProbe);
+          await runner?.close();
         }
         return;
       }
