@@ -993,18 +993,28 @@ export class CCApplication {
       const readSource = ({ channel, conversationId, messageId }: SourceRef) =>
         this.channels.store.message(channel, conversationId, messageId, true);
       const original = current.source && readSource(current.source);
-      const updates = (current.requirementSources ?? []).flatMap(source => {
-        const entry = readSource(source);
-        return entry && entry.sequence !== original?.sequence
-          ? ["Requirement update: " + JSON.stringify({ source, revision: entry.message.revision, text: entry.message.text })] : [];
-      });
+      const updates = (current.requirementSources ?? []).map(readSource)
+        .filter((entry): entry is InboxEntry => !!entry && entry.sequence !== original?.sequence);
       try {
+        const directory = join(this.#taskWorkspace(task.id), "inputs");
+        const attachments = await Promise.all([...(original ? [original] : []), ...updates].flatMap(entry =>
+          (entry.message.attachments ?? []).map(async attachment => {
+            const receipt = await this.channels.resourceReceipt({ ...sourceOf(entry), attachmentId: attachment.id }, directory);
+            const file = receipt?.state === "downloaded" && await this.#artifact(task.id, { name: receipt.path, kind: "file" });
+            const label = attachment.name ?? attachment.kind;
+            return file ? label + ": Use native Read on " + file.path : "Attachment unavailable: " + label;
+          })));
         const review = await this.#role("review", {
           objective: "Review the Work result against the task.",
-          message: original?.message.text || (current.source ? "The original message text is unavailable." : current.title),
+          message: original ? original.message.text || (original.message.attachments?.length
+            ? "The original request is in the attached material." : "The original request has no text.")
+            : current.source ? "The original message text is unavailable." : current.title,
+          attachments,
           evidence: [
             ...(original ? [requestReference(original)] : []),
-            ...updates,
+            ...updates.map(entry => "Requirement update: " + JSON.stringify({
+              source: sourceOf(entry), revision: entry.message.revision, text: entry.message.text
+            })),
             ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
             "Work result to verify: " + work.result
           ]
