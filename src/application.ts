@@ -222,11 +222,11 @@ export class CCApplication {
           continue;
         }
         const operation = operationOf(entry);
-        const confirmed = [":reply", ":assistance"].some(suffix => {
-          const receipt = this.channels.store.receipt(operation + suffix);
-          return receipt?.state === "sent" && !!receipt.messageId;
-        });
-        if (confirmed) this.channels.acknowledge([entry.sequence]);
+        const assistance = this.ledger.receipt(operation + ":assistance");
+        const attempted = assistance && this.channels.store.receipt(assistance.id);
+        const priorAssistance = assistance && attempted && this.#observeAssistance(assistance, attempted);
+        const reply = this.channels.store.receipt(operation + ":reply");
+        if (priorAssistance || (reply?.state === "sent" && reply.messageId)) this.channels.acknowledge([entry.sequence]);
         else batch.push(entry);
       }
       for (const entry of batch) {
@@ -887,13 +887,14 @@ export class CCApplication {
 
   #observeAssistance(pending: Receipt, receipt: DeliveryReceipt) {
     if (receipt.id !== pending.id || receipt.channel !== pending.assistance?.channel ||
-        receipt.conversationId !== pending.assistance.conversationId) return;
+        receipt.conversationId !== pending.assistance.conversationId) return false;
     const outcome = receipt.state === "sent" && receipt.messageId ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
-    if (outcome === "unknown") return;
+    if (outcome === "unknown") return true;
     this.ledger.recordReceipt({ ...pending, outcome, messageId: receipt.messageId, at: undefined });
     this.#rememberReceipt(receipt.id, "assistance", outcome);
     this.#observedReceipt(receipt.id, "assistance", outcome, pending.taskId);
+    return true;
   }
 
   async #materialize(entry: InboxEntry, taskId: string): Promise<string[]> {
