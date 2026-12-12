@@ -1348,13 +1348,17 @@ export class CCApplication {
         const summary = from === "control" ? "Control lookup result" : from === "work" ? "Work result"
           : role === "router" ? "Review passed" : "Review returned to Work";
         const resultKind = from === "control" ? "Control lookup result" : from === "work" ? "Work result" : "review verdict";
+        const senderRole = from === "control" ? "Control" : from === "work" ? "Work" : "temporary Review";
+        const receiverRole = role === "review" ? "temporary Review" : role === "work" ? "original Work" : "Router";
         try {
           output = await receiver.receivePeer(reference, async publisher => {
             const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference, summary };
             await this.#role(from, {
-              objective: "Relay the already recorded " + resultKind + " to the original session. This turn only sends it; the decision is already complete.",
-              message: "Send to " + relay.to + ". Call native SendMessage once with message " + reference
-                + " and summary " + summary + ". The application supplies the recorded payload. Finish after the call; a written confirmation alone does not send it."
+              objective: "Relay the already recorded " + resultKind + " from this " + senderRole + " session to " + receiverRole
+                + ". The application has already bound the receiving Claude SDK peer. This turn only sends the recorded result.",
+              message: "Send to " + relay.to + ". This is the internal " + receiverRole + " peer, not a Web or channel conversation. "
+                + "Your next action is one native SendMessage call with " + JSON.stringify({ to: relay.to, message: reference, summary })
+                + ". The application supplies the recorded payload. Use the peer directly without looking up the user or channel. Finish after the tool result; Router handles user replies."
             }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, ...scope });
           }, observe, undefined, from === "control" ? controlRelayReceived : undefined);
         } finally {
