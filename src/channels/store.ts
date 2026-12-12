@@ -167,7 +167,7 @@ export class ChannelStore {
         WHERE acknowledged = 0 AND NOT (${superseded("inbox")})
         AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)
         AND NOT EXISTS (
-          SELECT 1 FROM channel_control_lookup AS lookup JOIN channel_inbox AS older USING(sequence)
+          SELECT 1 FROM channel_control_lookup AS lookup CROSS JOIN channel_inbox AS older USING(sequence)
           WHERE older.acknowledged = 0 AND older.sequence < inbox.sequence AND NOT (${superseded("older")})
             AND older.channel = inbox.channel AND older.conversation_id = inbox.conversation_id
             AND (older.message_id <> inbox.message_id OR older.kind <> 'message' OR inbox.kind NOT IN ('message', 'recall'))
