@@ -325,6 +325,9 @@ export class CCApplication {
       const task = this.ledger.task(match.id);
       return task ? [{ task, evidence: this.#controlEvidence(task, source, match.exact, match.quote) }] : [];
     });
+    const lookupCoverage = (count: number) => count ? [] : [this.ledger.hasTasks()
+      ? "The Host found no candidate for these clues; the ledger is not empty. Do not infer that no matching task exists."
+      : "The Host checked the current Bot task ledger: it is empty across all task states and conversations. No separate database tool is needed to establish that there is no matching task."];
     const text = entry.message.text;
     let result = prior;
     if (!result) {
@@ -335,7 +338,7 @@ export class CCApplication {
             ? "Identify the one task for the already decided " + intent.operation.action +
               " operation. Return its recorded task ID and why it matches; if unclear, return the evidence without a task ID. " + intent.instruction
             : intent.instruction,
-          message: text, history, evidence: [reference, ...candidates.map(x => x.evidence), ...archive()]
+          message: text, history, evidence: [reference, ...lookupCoverage(candidates.length), ...candidates.map(x => x.evidence), ...archive()]
         }, { taskId: intent.taskId, traceId, schema: intent.operation ? controlTargetSchema : undefined });
         if (intent.taskId) this.ledger.record(intent.taskId, {
           id: operation + ":control-session", kind: "link-session", role: "control", sessionId: checked.sessionId
@@ -364,9 +367,9 @@ export class CCApplication {
     const decision = await this.#askRouter({
       objective: operationResult
         ? "Communicate the recorded Control operation result to the original requester when appropriate. Do not repeat the operation."
-        : "Use the completed Control lookup to address this exact original question, not any newer message.",
+        : "Use the completed Control lookup and the verified ledger facts to handle this original request, not any newer message. If the user also requested an action conditional on the lookup and the condition is verified, take that action; a question alone does not start Work.",
       message: text, history, evidence: [
-        reference, ...facts.map(x => x.evidence), ...archive(),
+        reference, ...lookupCoverage(facts.length), ...facts.map(x => x.evidence), ...archive(),
         ...this.#recipientEvidence([source, ...(quote ? [quote] : []), ...candidates.flatMap(task => task.sources)]),
         "Control lookup: " + JSON.stringify({ outcome: lookupOutcome, taskId: target?.id, at: result.at }),
         "An observed Work excerpt is not a verified outcome. An unconfirmed channel receipt is not delivery or recall.",

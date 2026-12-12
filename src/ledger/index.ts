@@ -66,6 +66,10 @@ export class TaskLedger {
     return bodyOf<Task>(this.#db.prepare("SELECT body FROM tasks WHERE id=?").get(id) as BodyRow | undefined);
   }
 
+  hasTasks(): boolean {
+    return !!this.#db.prepare("SELECT 1 FROM tasks LIMIT 1").get();
+  }
+
   tasks(): Task[] {
     return (this.#db.prepare("SELECT body FROM tasks ORDER BY rowid").all() as BodyRow[])
       .map(row => bodyOf<Task>(row)!);
