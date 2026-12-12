@@ -14,7 +14,7 @@ export type FollowUp = FollowUpDetails & (
   | { kind: "person"; receiptId: string }
   | { kind: "prerequisite"; taskId: string }
 );
-export type InterruptionReason = "disconnected" | "refused" | "unknown-effect" | "assistance-failed" | "delivery-failed";
+export type InterruptionReason = "disconnected" | "model-unavailable" | "model-quota" | "refused" | "unknown-effect" | "assistance-failed" | "delivery-failed";
 
 export interface Task {
   id: string;

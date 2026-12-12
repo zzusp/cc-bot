@@ -4,7 +4,7 @@ import { mkdir, lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { ControlLookup, ControlLookupResult, InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
-import { RoleRunError, openRoleRunner, runRole } from "./role-runner.ts";
+import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
 import type { ConsoleHistory } from "./console/history.ts";
@@ -545,7 +545,7 @@ export class CCApplication {
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
         if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "work", sessionId });
-        this.ledger.record(task.id, {kind:"interrupted",sessionId,reason:"disconnected"});
+        this.ledger.record(task.id, { kind: "interrupted", sessionId, ...roleInterruption(error) });
         throw error;
       }
       this.ledger.record(task.id, {kind:"link-session",role:"work",sessionId:workResult.sessionId});
