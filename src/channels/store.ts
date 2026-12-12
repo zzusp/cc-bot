@@ -96,7 +96,7 @@ export class ChannelStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (channel, conversation_id, message_id, kind, revision) DO UPDATE
         SET body = json_set(channel_inbox.body, '$.own', json('true')), acknowledged = 1
-      WHERE excluded.acknowledged = 1 AND channel_inbox.acknowledged = 0 AND channel_inbox.handed_off_at IS NULL`)
+      WHERE excluded.acknowledged = 1 AND channel_inbox.acknowledged = 0`)
       .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own));
     if (kind === "recall") this.#db.prepare("UPDATE channel_receipt SET body = json_set(body, '$.state', 'recalled') " +
       "WHERE json_extract(body, '$.channel') = ? AND json_extract(body, '$.conversationId') = ? " +
@@ -301,8 +301,8 @@ export class ChannelStore {
     this.#transaction(() => {
       this.#db.prepare("UPDATE channel_receipt SET body = ? WHERE id = ?").run(JSON.stringify(receipt), receipt.id);
       if (receipt.messageId) {
-        this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE channel = ? AND conversation_id = ?
-          AND message_id = ? AND kind = 'message' AND handed_off_at IS NULL`)
+        this.#db.prepare(`UPDATE channel_inbox SET body = json_set(body, '$.own', json('true')), acknowledged = 1
+          WHERE channel = ? AND conversation_id = ? AND message_id = ? AND kind = 'message' AND acknowledged = 0`)
           .run(receipt.channel, receipt.conversationId, receipt.messageId);
       }
     });
