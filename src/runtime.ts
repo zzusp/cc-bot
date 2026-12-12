@@ -13,12 +13,14 @@ const coordinate = [
   "To continue an unfinished read-only Workflow, resume its original SDK session. Call Workflow with the persisted scriptPath and runId from its previous Workflow tool result, passing that runId as resumeFromRunId and keeping the original args. Check which findings were reused and which reran. Never resume a refused step."
 ].join(" ");
 
+const interruption = "Keep verified results after a Work interruption. Check any effect that is still unknown before repeating an action. Do not retry or hand off a provider-refused step; continue only independently authorized work unrelated to that step.";
+
 const roles = {
   router: {
     tools: [...read, ...peer],
     instructions: ["You are Router. Interpret the request, choose the task or next action, and decide what to communicate. Ask Control for facts or approved task operations; give business work to Work.",
       "When compacting, retain open task and source references, the latest decision and why, the next action, and unresolved follow-ups.",
-      "After compaction or resume, ask Control for current task facts and read only relevant knowledge entries as needed."].join(" ")
+      "After compaction or resume, ask Control for current task facts and read only relevant knowledge entries as needed.", interruption].join(" ")
   },
   control: {
     tools: [...read, ...peer, ...parallel],
@@ -26,7 +28,7 @@ const roles = {
   },
   work: {
     tools: [...read, ...peer, ...parallel, "Write", "Edit", "Bash"],
-    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. " + coordinate
+    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. " + coordinate + " " + interruption
   },
   review: {
     tools: [...read, ...peer, ...parallel],
@@ -64,7 +66,7 @@ export function startSession({
     cwd: workspace,
     env: { ...env, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
     settingSources: [],
-    settings: { idleCompaction: false },
+    settings: { idleCompaction: false, switchModelsOnFlag: false },
     ...(resources && { additionalDirectories: resources.additionalDirectories, plugins: resources.plugins, skills: resources.skills }),
     systemPrompt: { type: "preset", preset: "claude_code", append: [profile.instructions, guidance].filter(Boolean).join("\n") },
     tools: [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],

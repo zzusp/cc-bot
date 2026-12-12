@@ -1,6 +1,7 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { openConversation } from "./conversation.ts";
 import type { SessionOptions } from "./runtime.ts";
+import type { InterruptionReason } from "./ledger/types.ts";
 import { formatTurn } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 
@@ -30,9 +31,17 @@ export class RoleRunError extends Error {
   }
 }
 
+export function roleInterruption(error: unknown): { reason: InterruptionReason; detail?: string } {
+  if (!(error instanceof RoleRunError)) return { reason: "disconnected" };
+  const reason = error.code === "refusal" ? "refused"
+    : error.availability === "quota" ? "model-quota"
+    : error.availability === "unavailable" ? "model-unavailable" : "disconnected";
+  return { reason, detail: error.code };
+}
+
 const providerAvailability = (error: string | undefined) => {
   if (error === "rate_limit" || error === "billing_error") return "quota" as const;
-  if (error === "authentication_failed" || error === "server_error" || error === "unknown") return "unavailable" as const;
+  if (error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "unknown") return "unavailable" as const;
 };
 
 interface Pending {
@@ -98,6 +107,15 @@ export function openRoleRunner(options: RoleRunOptions) {
         }
         if (event.type === "assistant" && event.error) turn.error = event.error;
         turn.observe?.(event);
+        const refused = event.type === "stream_event" && !event.parent_tool_use_id &&
+          event.event.type === "message_delta" && event.event.delta.stop_reason === "refusal"
+          || event.type === "assistant" && !event.parent_tool_use_id && event.message.stop_reason === "refusal"
+          || event.type === "result" && event.stop_reason === "refusal";
+        if (refused) {
+          end(new RoleRunError("refusal", undefined, event.session_id));
+          handle.close();
+          return;
+        }
         if (event.type === "system" && event.subtype === "task_started") {
           const parallel = event.task_type === "local_agent" || event.task_type === "local_workflow";
           turn.background.set(event.task_id, {
