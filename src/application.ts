@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, lstat, writeFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { mkdir, lstat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type { ControlLookup, ControlLookupResult, InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, openRoleRunner, runRole } from "./role-runner.ts";
@@ -10,7 +10,7 @@ import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
 import type { ConsoleHistory } from "./console/history.ts";
 import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
-import { formatTurn } from "./turn.ts";
+import { formatRoleGuidance, formatTurn } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 
 export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks"> {
@@ -272,7 +272,7 @@ export class CCApplication {
       }
       this.#rememberReceipt(receipt.id, "delivery", "sent");
       const task = this.ledger.task(receipt.taskId);
-      if (task?.phase === "completed" && task.work?.eventId === receipt.workEventId && task.review?.accepted !== false) {
+      if (task?.phase === "completed" && task.work?.eventId === receipt.workEventId && task.review?.accepted === true) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
         this.#event("channel.reply", "Channel confirmed prior delivery", "router", receipt.taskId);
       }
@@ -393,7 +393,7 @@ export class CCApplication {
       if (isNew && decision.expectedAt) this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
       if (isNew && decision.text) await this.#reply(source, decision.text, operation + ":ack", task);
       const attachments = await this.#materialize(entry, task.id);
-      this.#startWork(task, [decision.instruction ?? text, ...attachments].join("\n"));
+      this.#startWork(task, decision.instruction ?? text, undefined, attachments);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
     } else if (decision.action === "assist" && decision.assistance) {
@@ -480,25 +480,16 @@ export class CCApplication {
   }
 
   async #materialize(entry: InboxEntry, taskId: string): Promise<string[]> {
-    const { message } = entry;
-    return Promise.all((message.attachments ?? []).map(async attachment => {
-      try {
-        const bytes = await this.channels.receiveResource({
-          channel: message.channel, conversationId: message.conversationId, messageId: message.messageId, attachment
-        });
-        const directory = join(this.#taskWorkspace(taskId), "inputs");
-        await mkdir(directory, { recursive: true });
-        const extension = extname(attachment.name ?? "").match(/^.[a-zA-Z0-9]{1,8}$/)?.[0]
-          ?? (attachment.kind === "image" ? ".png" : "");
-        const local = join(directory, id([message.channel, message.conversationId, message.messageId, attachment.id]) + extension);
-        await writeFile(local, bytes);
-        return "Input attachment available using native Read: " + local;
-      } catch {
-        this.#event("channel.attachment", "Attachment download failed", "work");
-        return "Attachment could not be downloaded: " + (attachment.name ?? attachment.kind);
-      }
+    const directory = join(this.#taskWorkspace(taskId), "inputs");
+    return Promise.all(this.channels.resourcesFor(sourceOf(entry)).map(async ref => {
+      const receipt = await this.channels.materializeResource(ref.source, directory);
+      if (receipt?.state === "downloaded") return "Use native Read on " + receipt.path;
+      const status = receipt?.state === "store-failed" ? "Storage failed" : "Download unavailable";
+      this.#event("channel.attachment", status, "work", taskId);
+      return status + ": " + (ref.attachment.name ?? ref.attachment.kind);
     }));
   }
+
   #askRouter(turn: Turn, handoff?: ReviewHandoff): Promise<Decision> {
     const next = this.#routerTurn.then(async () => {
       const result = await this.#role("router", turn, {
@@ -536,7 +527,7 @@ export class CCApplication {
     }
   }
 
-  #startWork(task: Task, instruction: string, handoff?: ReviewHandoff): void {
+  #startWork(task: Task, instruction: string, handoff?: ReviewHandoff, attachments?: string[]): void {
     this.#trackWork(task.id, async () => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
@@ -545,7 +536,7 @@ export class CCApplication {
       let workResult: RoleResult;
       try {
         workResult = await this.#role("work", {
-          objective: instruction, message: task.title,
+          objective: instruction, message: task.title, task: task.id, attachments,
           evidence: [
             ...(current.work || current.interruption ? [describe(current)] : []),
             ...(current.interruption?.reason === "unknown-effect"
@@ -680,6 +671,7 @@ export class CCApplication {
 
   async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: ReviewHandoff; relay?: ReviewRelay; publisher?: AbortController } = {}) {
     const resources = this.#options.resources?.(role);
+    turn = { ...turn, role };
     const { dataDir, model, env, run = runRole } = this.#options;
     const abortController = input.publisher ?? this.#options.abortController;
     const workspace = input.taskId && (role === "work" || role === "review") ? this.#taskWorkspace(input.taskId) : this.#options.workspace;
@@ -692,7 +684,7 @@ export class CCApplication {
       let relayIssued = false;
       const options: RoleRunOptions = {
         role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
-        resources: resources?.sdk, guidance: [input.guidance, ...(resources?.indexes ?? [])].filter(Boolean).join("\n"),
+        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         hooks: input.relay ? { ...resources?.hooks, PreToolUse: [{ matcher: "^SendMessage$", hooks: [async () => {
           if (relayIssued) return { decision: "block", reason: "This review handoff has already been attempted." };
