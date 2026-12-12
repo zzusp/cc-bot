@@ -751,6 +751,8 @@ export class CCApplication {
       .flatMap(({ replySourceId }) => replySourceId ? [replySourceId] : []);
     const seen = new Set([source.messageId]);
     let frontier = replySources(source.messageId);
+    const observedReply = this.channels.store.message(channel, conversationId, source.messageId, true)?.message;
+    if (observedReply?.own && observedReply.replyTo) frontier.push(observedReply.replyTo);
     while (frontier.length) {
       const references = [...new Set(frontier)].filter(messageId => !seen.has(messageId));
       for (const messageId of references) seen.add(messageId);
