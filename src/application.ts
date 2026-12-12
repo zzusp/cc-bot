@@ -949,6 +949,7 @@ export class CCApplication {
     onStarted?: () => void, startEventId?: string, currentRequests: readonly InboxEntry[] = []): Promise<void> {
     return this.#trackWork(task.id, async hasLaterWork => {
       const current = this.ledger.task(task.id) ?? task;
+      if (current.phase === "closed" && current.closure?.eventId !== task.closure?.eventId) return;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
       this.ledger.record(task.id, {id:startEventId,kind:"start"});
       if (this.#routerId) this.ledger.record(task.id, {kind:"link-session",role:"router",sessionId:this.#routerId});
