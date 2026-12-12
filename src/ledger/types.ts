@@ -26,7 +26,7 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
   expectedAt?: string;
-  work?: { eventId: string; sessionId: string; result: string; at: string };
+  work?: { eventId: string; sessionId: string; result: string; instruction?: string; at: string };
   review?: { sessionId: string; accepted: boolean; reason?: string; at: string };
   delivery?: { eventId: string; receiptId: string; at: string };
   closure?: { eventId: string; reason: string; cancelled: boolean; at: string };
@@ -45,7 +45,7 @@ export type TaskEvent = (
   | { kind: "link-session"; role: SessionRole; sessionId: string }
   | { kind: "start" }
   | { kind: "estimate"; expectedAt: string }
-  | { kind: "work-complete"; sessionId: string; result: string }
+  | { kind: "work-complete"; sessionId: string; result: string; instruction?: string }
   | { kind: "review"; sessionId: string; accepted: boolean; reason?: string; workEventId?: string }
   | { kind: "interrupted"; sessionId?: string; reason: InterruptionReason; detail?: string }
   | { kind: "resume" }
