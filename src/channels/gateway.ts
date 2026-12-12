@@ -1,9 +1,15 @@
+import { resolve } from "node:path";
+import { attachmentKey, hasMaterial, writeMaterial } from "./material.ts";
 import type { ChannelStore } from "./store.ts";
-import type { ChannelAdapter, DeliveryReceipt, InboxEntry, InboundMessage, ReceiveResource, SendIntent } from "./types.ts";
+import type {
+  AttachmentReceipt, AttachmentSource, ChannelAdapter, DeliveryReceipt, Destination,
+  InboxEntry, InboundMessage, ReceivedAttachment, ReceiveResource, SendIntent
+} from "./types.ts";
 
 export class ChannelGateway {
   readonly store: ChannelStore;
   readonly #adapters: Map<string, ChannelAdapter>;
+  readonly #downloads = new Map<string, Promise<AttachmentReceipt | undefined>>();
 
   constructor({ store, adapters }: { store: ChannelStore; adapters: readonly ChannelAdapter[] }) {
     this.store = store;
@@ -82,6 +88,75 @@ export class ChannelGateway {
         { cause: failures[0]!.reason });
     }
     return intake;
+  }
+
+  resourcesFor({ channel, conversationId, messageId }: Destination & { messageId: string }): ReceivedAttachment[] {
+    const entry = this.store.message(channel, conversationId, messageId);
+    if (!entry) return [];
+    const replyTo = entry.message.replyTo;
+    const quoted = replyTo && replyTo !== messageId ? this.store.message(channel, conversationId, replyTo) : undefined;
+    return [entry, ...(quoted ? [quoted] : [])].flatMap(({ message, receivedAt }) =>
+      (message.attachments ?? []).map(attachment => ({
+        source: { channel, conversationId, messageId: message.messageId, attachmentId: attachment.id },
+        attachment, receivedAt
+      })));
+  }
+
+  #attachment(source: AttachmentSource): ReceivedAttachment | undefined {
+    const entry = this.store.message(source.channel, source.conversationId, source.messageId);
+    const attachment = entry?.message.attachments?.find(item => item.id === source.attachmentId);
+    return entry && attachment ? { source, attachment, receivedAt: entry.receivedAt } : undefined;
+  }
+
+  async resourceReceipt(source: AttachmentSource, directory: string): Promise<AttachmentReceipt | undefined> {
+    const resource = this.#attachment(source);
+    if (!resource) return undefined;
+    const receipt = this.store.resourceReceipt(attachmentKey(source, resolve(directory)));
+    if (receipt?.state === "downloaded" && !await hasMaterial(receipt.path, receipt.bytes)) {
+      return { ...resource, state: "received" };
+    }
+    return receipt ?? { ...resource, state: "received" };
+  }
+
+  materializeResource(source: AttachmentSource, directory: string): Promise<AttachmentReceipt | undefined> {
+    const destination = resolve(directory);
+    const key = attachmentKey(source, destination);
+    const active = this.#downloads.get(key);
+    if (active) return active;
+    const work = this.#materialize(source, destination, key).finally(() => { this.#downloads.delete(key); });
+    this.#downloads.set(key, work);
+    return work;
+  }
+
+  async #materialize(source: AttachmentSource, directory: string, key: string): Promise<AttachmentReceipt | undefined> {
+    const resource = await this.resourceReceipt(source, directory);
+    if (!resource || resource.state === "downloaded") return resource;
+    const base = { source: resource.source, attachment: resource.attachment, receivedAt: resource.receivedAt };
+    const adapter = this.#adapters.get(source.channel);
+    let receipt: AttachmentReceipt;
+    if (!adapter?.receiveResource) {
+      receipt = { ...base, state: "download-failed", reason: "unavailable", at: Date.now() };
+    } else {
+      let bytes: Uint8Array;
+      try {
+        bytes = await adapter.receiveResource({
+          channel: source.channel, conversationId: source.conversationId, messageId: source.messageId,
+          attachment: base.attachment
+        });
+      } catch {
+        receipt = { ...base, state: "download-failed", reason: "provider", at: Date.now() };
+        this.store.recordResource(key, receipt);
+        return receipt;
+      }
+      try {
+        const path = await writeMaterial(directory, source, base.attachment, bytes);
+        receipt = { ...base, state: "downloaded", path, bytes: bytes.byteLength, at: Date.now() };
+      } catch {
+        receipt = { ...base, state: "store-failed", bytes: bytes.byteLength, at: Date.now() };
+      }
+    }
+    this.store.recordResource(key, receipt);
+    return receipt;
   }
 
   receiveResource(resource: ReceiveResource): Promise<Uint8Array> {
