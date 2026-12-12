@@ -1,26 +1,16 @@
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import type { Server } from "node:http";
-import { DingTalkChannel, FeishuChannel } from "./channels/index.ts";
-import type { ChannelAdapter, DingTalkSubscription } from "./channels/index.ts";
+import { configuredDingTalk, configuredFeishu } from "./channels/config.ts";
+import type { ChannelAdapter } from "./channels/index.ts";
 import { startService } from "./service.ts";
 
 const env = process.env;
 const dataDir = resolve(env.CC_BOT_DATA_DIR ?? "data");
 const adapters: ChannelAdapter[] = [];
-const ding = env.CC_DINGTALK_SELF_ID ? new DingTalkChannel({
-  selfSenderId: env.CC_DINGTALK_SELF_ID,
-  binary: env.CC_DINGTALK_BINARY,
-  profile: env.CC_DINGTALK_PROFILE
-}) : undefined;
-if (ding) adapters.push(ding);
-
-const feishu = env.CC_FEISHU_APP_ID && env.CC_FEISHU_APP_SECRET && env.CC_FEISHU_VERIFICATION_TOKEN
-  ? new FeishuChannel({
-      appId: env.CC_FEISHU_APP_ID, appSecret: env.CC_FEISHU_APP_SECRET,
-      verificationToken: env.CC_FEISHU_VERIFICATION_TOKEN,
-      encryptKey: env.CC_FEISHU_ENCRYPT_KEY, botOpenId: env.CC_FEISHU_BOT_ID
-    }) : undefined;
+const ding = configuredDingTalk(env);
+if (ding) adapters.push(ding.adapter);
+const feishu = configuredFeishu(env)?.adapter;
 if (feishu) adapters.push(feishu);
 
 const service = await startService({
@@ -66,12 +56,11 @@ if (feishu && env.CC_FEISHU_WEBHOOK_PORT) {
   callback.listen(Number(env.CC_FEISHU_WEBHOOK_PORT), env.CC_FEISHU_WEBHOOK_HOST ?? "127.0.0.1");
 }
 
-const subscriptions = JSON.parse(env.CC_DINGTALK_SUBSCRIPTIONS ?? "[]") as DingTalkSubscription[];
-if (ding) for (const subscription of subscriptions) {
+if (ding) for (const subscription of ding.subscriptions) {
   const since = Date.now();
   const recover = "conversationId" in subscription
-    ? () => service.channels.catchUp(ding.id, subscription.conversationId, since) : undefined;
-  void ding.listen(subscription, message => { service.channels.receive(message); }, {
+    ? () => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since) : undefined;
+  void ding.adapter.listen(subscription, message => { service.channels.receive(message); }, {
     recover, signal: service.signal, onDisconnect: () => console.error("DingTalk stream disconnected")
   }).catch(() => { if (!service.signal.aborted) console.error("DingTalk stream stopped"); });
 }
