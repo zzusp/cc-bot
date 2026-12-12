@@ -52,6 +52,7 @@ export interface ConsoleSnapshot {
 export interface ConsoleHistoryPage {
   events: readonly ConsoleEvent[];
   nextCursor?: string;
+  cursorUnavailable?: true;
 }
 
 export interface ConsoleOptions {
@@ -187,6 +188,6 @@ export async function startConsole({
   };
 }
 
-function projectHistory({ events, nextCursor }: ConsoleHistoryPage) {
-  return { events: events.slice(0, eventPageSize).map(projectEvent), nextCursor };
+function projectHistory({ events, nextCursor, cursorUnavailable }: ConsoleHistoryPage) {
+  return { events: events.slice(0, eventPageSize).map(projectEvent), nextCursor, cursorUnavailable };
 }
