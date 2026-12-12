@@ -291,7 +291,8 @@ export class DingTalkChannel implements ChannelAdapter {
       }
     } else output = await plain(["--text", intent.text]);
     const result = outcome(output);
-    return result.success || result.pending ? delivery(result.data, base) : base;
+    const submitted = intent.text && intent.file?.kind !== "file" ? { ...base, sentText: intent.text } : base;
+    return result.success || result.pending ? delivery(result.data, submitted) : base;
   }
 
   async status(receipt: DeliveryReceipt): Promise<DeliveryReceipt> {
