@@ -66,7 +66,7 @@ interface Pending {
   first?: number;
   error?: string;
   background: Map<string, { runId?: string; parallel: boolean; wakesRole: boolean }>;
-  nativeWakePending?: boolean;
+  nativeWakePending?: Set<string>;
   supplement?: ActiveSupplement;
   peer?: { reference: string; received: boolean; publisher: AbortController; stopOnReceipt?: symbol; sending?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
   observe?: Observer;
@@ -115,7 +115,7 @@ export function openRoleRunner(options: RoleRunOptions) {
         const turn = pending;
         if (event.type === "system" && event.subtype === "init") {
           sessionId = event.session_id;
-          if (turn) turn.nativeWakePending = false;
+          turn?.nativeWakePending?.clear();
         }
         if (!turn) continue;
         if (turn.peer && !turn.peer.received) {
@@ -126,6 +126,15 @@ export function openRoleRunner(options: RoleRunOptions) {
           } else {
             if (event.type === "system" && event.subtype === "init") turn.observe?.(event);
             continue;
+          }
+        }
+        if (turn.nativeWakePending?.size && event.type === "user" && !event.parent_tool_use_id &&
+          event.origin?.kind === "task-notification" && !event.origin.subkind) {
+          const body = event.message.content;
+          const text = typeof body === "string" ? [body] : body.flatMap(block => block.type === "text" ? [block.text] : []);
+          for (const block of text) {
+            const taskId = /^<task-notification>\s*<task-id>([^<]+)<\/task-id>/.exec(block)?.[1];
+            if (taskId) turn.nativeWakePending.delete(taskId);
           }
         }
         const supplement = turn.supplement;
@@ -161,7 +170,7 @@ export function openRoleRunner(options: RoleRunOptions) {
             if (event.status !== "completed" && (!task.parallel || event.reason)) {
               take();
               rejectTurn(turn, new RoleRunError("background-" + event.status, undefined, sessionId));
-            } else if (task.wakesRole && !event.reason) turn.nativeWakePending = true;
+            } else if (task.wakesRole && !event.reason) (turn.nativeWakePending ??= new Set()).add(event.task_id);
           }
         }
         if (event.type !== "result") continue;
@@ -176,7 +185,7 @@ export function openRoleRunner(options: RoleRunOptions) {
         }
         if (event.num_turns === 0 && !event.result && event.structured_output === undefined &&
           (options.resume || event.origin?.kind === "task-notification")) continue;
-        if (turn.background.size || turn.nativeWakePending) continue;
+        if (turn.background.size || turn.nativeWakePending?.size) continue;
         const result: RoleResult = {
           sessionId: event.session_id, output: event.structured_output, text: event.result,
           durationMs: performance.now() - turn.start, firstOutputMs: turn.first,
