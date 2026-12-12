@@ -703,3 +703,109 @@ test("an unreceived native relay cancels its SDK sender before reopening the ori
     await receiver.close();
   }
 });
+
+test("saved Control result uses native messaging after restart rather than rechecking or mixing requests", { timeout: 65000 }, async t => {
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const releaseLookup = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
+  const fact = "Original Control checked unique finding.";
+  let lookups = 0, publishers = 0, received = 0, ordinaryRequests = 0;
+  const f = await fixture(t, request => {
+    const system = JSON.stringify(request.system), all = JSON.stringify(request.messages);
+    const current = JSON.stringify(request.messages.at(-1));
+    if (system.includes("You are Control")) {
+      if (!all.includes("Relay the already recorded Control lookup result")) {
+        assert.match(current, /Check original release evidence/);
+        lookups++;
+        return { type: "text", text: fact, wait: releaseLookup.promise };
+      }
+      if (all.includes('"tool_use_id":"toolu_relay_control_result"'))
+        return { type: "text", text: "The result was sent" };
+      assert.match(all, /Original Control checked unique finding/);
+      const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+      const reference = current.match(/control-handoff:[a-f0-9-]+/)?.[0];
+      assert.ok(to && reference);
+      publishers++;
+      return { type: "tool_use", id: "toolu_relay_control_result", name: "SendMessage",
+        input: { to, message: reference + " wrong placeholder", summary: "Original Control result" } };
+    }
+    if (current.includes("Use the completed Control lookup")) {
+      assert.match(current, /control-handoff:/);
+      assert.match(current, /Original Control checked unique finding/);
+      assert.doesNotMatch(current, /wrong placeholder|Unrelated ordinary chat/);
+      received++;
+      return { type: "tool_use", id: "toolu_control_reply", name: "StructuredOutput",
+        input: { action: "reply", text: "Original finding, verified" } };
+    }
+    if (current.includes("Unrelated ordinary chat")) {
+      assert.doesNotMatch(current, /control-handoff:|Original Control checked unique finding/);
+      ordinaryRequests++;
+      return { type: "tool_use", id: "toolu_ordinary_reply", name: "StructuredOutput",
+        input: { action: "reply", text: "Unrelated answer" }, ...(ordinaryRequests === 1 && { wait: releaseOrdinary.promise }) };
+    }
+    assert.match(current, /What is the original release status/);
+    return { type: "tool_use", id: "toolu_lookup_original", name: "StructuredOutput",
+      input: { action: "control", instruction: "Check original release evidence" } };
+  });
+  const { CCApplication } = await import("../src/application.ts");
+  const { ChannelGateway, ChannelStore } = await import("../src/channels/index.ts");
+  const { TaskLedger } = await import("../src/ledger/index.ts");
+  const store = new ChannelStore(join(f.dataDir, "channels.sqlite"));
+  const ledger = new TaskLedger(join(f.dataDir, "tasks.sqlite"));
+  const sent: (string | undefined)[][] = [];
+  const channels = new ChannelGateway({ store, adapters: [{
+    id: "fixture", async send(intent) {
+      sent.push([intent.conversationId, intent.replyTo, intent.text]);
+      return { id: intent.id, channel: intent.channel, conversationId: intent.conversationId, state: "sent", messageId: "sent-" + sent.length };
+    }
+  }] });
+  const originalController = new AbortController();
+  const original = new CCApplication({ ...f, channels, ledger, abortController: originalController });
+  let ordinary: Promise<number | undefined> | undefined, restored: InstanceType<typeof CCApplication> | undefined;
+  const until = async (satisfied: () => boolean) => {
+    for (let i = 0; i < 160 && !satisfied(); i++) await delay(50);
+    assert.ok(satisfied(), "Expected SDK or ledger stage did not arrive");
+  };
+  const add = (room: string, messageId: string, text: string) => channels.receive({
+    channel: "fixture", conversationId: room, messageId, senderId: "operator",
+    text, revision: "1", kind: "message", occurredAt: Date.now()
+  });
+  try {
+    add("original-room", "first-request", "What is the original release status?");
+    assert.equal(await original.poll(), 1);
+    await until(() => lookups === 1);
+    add("other-room", "other-request", "Unrelated ordinary chat");
+    ordinary = original.poll().catch(() => undefined);
+    await until(() => ordinaryRequests === 1);
+    releaseLookup.resolve();
+    await until(() => !!store.pendingControl(1, [])[0]?.result?.sessionId);
+    const savedControl = store.pendingControl(1, [])[0]?.result;
+    assert.equal(savedControl?.text, fact);
+    assert.deepEqual([publishers, received, sent.length], [0, 0, 0]);
+    const routerSession = join(f.dataDir, "router-session");
+    const originalRouterId = await readFile(routerSession, "utf8");
+    originalController.abort();
+    releaseOrdinary.resolve();
+    await ordinary;
+    await original.close();
+
+    restored = new CCApplication({ ...f, channels, ledger });
+    await restored.poll();
+    await restored.waitForControl();
+    assert.equal(await readFile(routerSession, "utf8"), originalRouterId);
+    assert.deepEqual([lookups, publishers, received], [1, 1, 1]);
+    assert.deepEqual(sent.sort((a,b) => a[0]!.localeCompare(b[0]!)), [
+      ["original-room", "first-request", "Original finding, verified"],
+      ["other-room", "other-request", "Unrelated answer"]
+    ]);
+    assert.equal(store.pendingCount(), 0);
+  } finally {
+    originalController.abort();
+    releaseLookup.resolve();
+    releaseOrdinary.resolve();
+    await ordinary;
+    await original.close();
+    await restored?.close();
+    ledger.close();
+    store.close();
+  }
+});

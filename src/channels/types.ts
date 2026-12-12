@@ -42,6 +42,7 @@ export interface ControlLookup {
 export interface ControlLookupResult {
   text: string;
   at: string;
+  sessionId?: string;
 }
 
 export interface SendIntent extends Destination {

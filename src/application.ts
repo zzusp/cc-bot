@@ -99,8 +99,8 @@ const taskSummary = (task: Task) => ({
 const describe = (task: Task) => JSON.stringify(taskSummary(task));
 
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
-type ReviewHandoff = { taskId: string; sessionId: string };
-type ReviewRelay = { to: string; message: string; summary: string };
+type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
+type PeerRelay = { to: string; message: string; summary: string };
 
 export class CCApplication {
   readonly #options: ApplicationOptions;
@@ -184,7 +184,6 @@ export class CCApplication {
     const text = entry.message.text;
     let result = prior;
     if (!result) {
-      let answer: string;
       try {
         const checked = await this.#role("control", {
           objective: intent.instruction, message: text, evidence: [reference, ...snapshot().map(x => x.evidence)]
@@ -192,12 +191,12 @@ export class CCApplication {
         if (intent.taskId) this.ledger.record(intent.taskId, {
           id: operation + ":control-session", kind: "link-session", role: "control", sessionId: checked.sessionId
         });
-        answer = checked.text;
+        result = { text: checked.text, at: new Date().toISOString(), sessionId: checked.sessionId };
       } catch (error) {
         if (!this.#available()) return;
-        answer = "The read-only query did not return verified facts: " + (error instanceof RoleRunError ? error.code : "lookup-failed");
+        const reason = error instanceof RoleRunError ? error.code : "lookup-failed";
+        result = { text: "The read-only query did not return verified facts: " + reason, at: new Date().toISOString() };
       }
-      result = { text: answer, at: new Date().toISOString() };
       store.saveControlResult(sequence, result);
     }
     if (!this.#available()) return;
@@ -211,7 +210,7 @@ export class CCApplication {
         "Control answered the original request above at " + result.at + ". An observed Work excerpt is not a verified outcome.",
         result.text
       ]
-    });
+    }, result.sessionId ? { taskId: intent.taskId, sessionId: result.sessionId, from: "control" } : undefined);
     if (!this.#available()) return;
     if (!original()) return acknowledge();
     if ((decision.action === "reply" && !decision.text?.trim()) || !await this.#applyDecision(entry, candidates, decision))
@@ -490,7 +489,7 @@ export class CCApplication {
       }
     }));
   }
-  #askRouter(turn: Turn, handoff?: ReviewHandoff): Promise<Decision> {
+  #askRouter(turn: Turn, handoff?: PeerHandoff): Promise<Decision> {
     const next = this.#routerTurn.then(async () => {
       const result = await this.#role("router", turn, {
         resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide, handoff
@@ -527,7 +526,7 @@ export class CCApplication {
     }
   }
 
-  #startWork(task: Task, instruction: string, handoff?: ReviewHandoff): void {
+  #startWork(task: Task, instruction: string, handoff?: PeerHandoff): void {
     this.#trackWork(task.id, async () => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
@@ -669,7 +668,7 @@ export class CCApplication {
     return {path, kind: artifact.kind};
   }
 
-  async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: ReviewHandoff; relay?: ReviewRelay; publisher?: AbortController } = {}) {
+  async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; publisher?: AbortController } = {}) {
     const resources = this.#options.resources?.(role);
     const { dataDir, model, env, run = runRole } = this.#options;
     const abortController = input.publisher ?? this.#options.abortController;
@@ -686,7 +685,7 @@ export class CCApplication {
         resources: resources?.sdk, guidance: [input.guidance, ...(resources?.indexes ?? [])].filter(Boolean).join("\n"),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         ...(input.relay && { hooks: { PreToolUse: [{ matcher: "^SendMessage$", hooks: [async () => {
-          if (relayIssued) return { decision: "block", reason: "This review handoff has already been attempted." };
+          if (relayIssued) return { decision: "block", reason: "This peer handoff has already been attempted." };
           relayIssued = true;
           return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: input.relay } };
         }] }] } })
@@ -709,13 +708,16 @@ export class CCApplication {
       let output: RoleResult;
       if (handoff) {
         const receiver = resident ?? openRoleRunner(options);
-        const reference = "review-handoff:" + randomUUID();
+        const from = handoff.from ?? "review";
+        const reference = from + "-handoff:" + randomUUID();
+        const summary = from === "control" ? "Control lookup result" : from === "work" ? "Work result"
+          : role === "router" ? "Review passed" : "Review returned to Work";
+        const resultKind = from === "control" ? "Control lookup result" : from === "work" ? "Work result" : "review verdict";
         try {
           output = await receiver.receivePeer(reference, async publisher => {
-            const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference,
-              summary: role === "router" ? "Review passed" : "Review returned to Work" };
-            await this.#role("review", {
-              objective: "Relay the already recorded review verdict to the original session using native SendMessage.",
+            const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference, summary };
+            await this.#role(from, {
+              objective: "Relay the already recorded " + resultKind + " to the original session using native SendMessage.",
               message: "Send to " + relay.to + ". Use the handoff reference and stop after sending.",
               evidence: [reference]
             }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher });
