@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { script, page, style } from "./page.ts";
+import { projectTiming } from "./telemetry.ts";
 
 export { observeSdkEvents, summarizeSdkEvent } from "./sdk.ts";
 
@@ -27,8 +28,9 @@ export interface ConsoleEvent {
   role?: ConsoleRole;
   taskId?: string;
   requestId?: string;
+  traceId?: string;
   callId?: string;
-  state?: "running" | "completed" | "failed" | "stopped";
+  state?: "running" | "completed" | "failed" | "stopped" | "unknown";
   code?: string;
   usage?: ConsoleUsage;
   compact?: { trigger: "auto" | "manual"; beforeTokens: number; afterTokens?: number };
@@ -61,10 +63,10 @@ export interface ConsoleOptions {
 }
 
 export function projectEvent({
-  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, callId, state, code, usage, compact
+  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, state, code, usage, compact
 }: ConsoleEvent): ConsoleEvent {
   return {
-    id, kind, label, at, timingMs, timingSource, role, taskId, requestId, callId, state, code,
+    id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, state, code,
     usage: usage && {
       source: usage.source,
       inputTokens: usage.inputTokens,
@@ -81,6 +83,7 @@ export function projectEvent({
 }
 
 function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean) {
+  const events = (snapshot.events ?? []).slice(0, eventPageSize).map(projectEvent);
   return {
     roles: (snapshot.roles ?? []).map(({ role, status, since }) => ({ role, status, since })),
     inbox: snapshot.inbox
@@ -90,7 +93,8 @@ function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean) {
       .map(({ id, title, status, updatedAt }) => ({ id, title, status, updatedAt })),
     receipts: (snapshot.receipts ?? []).slice(0, eventPageSize)
       .map(({ id, kind, state, at }) => ({ id, kind, state, at })),
-    events: (snapshot.events ?? []).slice(0, eventPageSize).map(projectEvent),
+    events,
+    ...projectTiming(events),
     hasHistory
   };
 }
