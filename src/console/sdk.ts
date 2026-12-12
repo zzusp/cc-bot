@@ -85,7 +85,10 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
 }
 
 export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "traceId">) {
-  const streams = new Map<string, { id: string; started: number; firstContent?: true; depth: number; ambiguous?: true }>();
+  const streams = new Map<string, {
+    id: string; started: number; firstContent?: true; depth: number; ambiguous?: true;
+    tools?: Map<number, { callId: string; firstAt?: number }>;
+  }>();
   return (message: SDKMessage): ConsoleEvent[] => {
     const context = { ...scope, at: new Date().toISOString() };
     if (message.type !== "stream_event") return summarizeSdkEvent(message, context);
@@ -111,9 +114,24 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
     }
     const scoped = { ...context, requestId: stream.id };
     const elapsed = { timingMs: Math.round(now - stream.started), timingSource: "host" as const };
-    if (event.type === "content_block_delta" && !stream.firstContent) {
-      stream.firstContent = true;
-      return [{ ...scoped, ...elapsed, id: message.uuid, kind: "model.first-content", label: "流开始至首个内容增量" }];
+    if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+      (stream.tools ??= new Map()).set(event.index, { callId: event.content_block.id });
+    }
+    if (event.type === "content_block_delta") {
+      const tool = event.delta?.type === "input_json_delta" ? stream.tools?.get(event.index) : undefined;
+      if (tool) tool.firstAt ??= now;
+      if (!stream.firstContent) {
+        stream.firstContent = true;
+        return [{ ...scoped, ...elapsed, id: message.uuid, kind: "model.first-content", label: "流开始至首个内容增量" }];
+      }
+    }
+    if (event.type === "content_block_stop") {
+      const tool = stream.tools?.get(event.index);
+      stream.tools?.delete(event.index);
+      if (tool?.firstAt !== undefined) return [{
+        ...scoped, id: message.uuid, kind: "model.tool-arguments", label: "工具参数首段至参数块结束",
+        callId: tool.callId, timingMs: Math.round(now - tool.firstAt), timingSource: "host"
+      }];
     }
     const rows = summarizeSdkEvent(message, scoped);
     if (event.type !== "message_stop") return rows;
