@@ -10,7 +10,7 @@ const coordinate = [
   "Use native Agent for a few independent checks and native Workflow (parallel or pipeline) for larger or multi-stage evidence gathering. Combine the findings in one result.",
   "Keep shared edits, merges, deployments, and external effects serial in the owning session, not in parallel branches.",
   "A Workflow launch is not its outcome. Use its native completion and distinguish verified findings from unfinished branches.",
-  "If an unfinished read-only Workflow needs to continue after a restart, use the same SDK session, original script, and recorded runId as Workflow.resumeFromRunId. Check which findings were reused or rerun; never use a resume to repeat a refused action."
+  "To continue an unfinished read-only Workflow, resume its original SDK session. Call Workflow with the persisted scriptPath and runId from its previous Workflow tool result, passing that runId as resumeFromRunId and keeping the original args. Check which findings were reused and which reran. Never resume a refused step."
 ].join(" ");
 
 const roles = {
