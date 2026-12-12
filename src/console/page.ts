@@ -154,6 +154,11 @@ const tokens = usage => {
 };
 const items = (id, rows, empty, tag = "li") => $(id).replaceChildren(...(rows.length ? rows : [el(tag, empty, "empty")]));
 const duration = value => value ? map(value.source, sources) + " " + count(value.ms) + " ms" : "无记录";
+const contextWindowDetails = window => window ? [
+  "SDK 窗口估算 " + count(window.estimatedTokens) + " / " + count(window.maxTokens) + " tokens",
+  !window.autoCompactEnabled ? "SDK 自动压缩关闭" : typeof window.thresholdTokens === "number"
+    ? "SDK 自动压缩阈值 " + count(window.thresholdTokens) + " tokens" : "SDK 自动压缩阈值无记录"
+] : [];
 const channelOrigins = { live: "实时推送", history: "历史补拉" };
 const traceStages = {"channel.received":"应用收件","channel.inbox":"消息落库","router.handoff":"收件箱交接","router.queue":"Router 实际出队",
   "router.resources":"应用准备 Router 资源",
@@ -177,7 +182,8 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
     time(c.at), c.role && map(c.role, roles), c.taskId && "任务 " + c.taskId,
     "SDK 压缩前 " + count(c.beforeTokens) + " tokens",
     "SDK 压缩后 " + (typeof c.afterTokens === "number" ? count(c.afterTokens) + " tokens" : "无记录"),
-    "压缩耗时 " + duration(c.timing)
+    "压缩耗时 " + duration(c.timing),
+    c.window && "窗口采样于 " + time(c.window.at), ...contextWindowDetails(c.window)
   ].filter(Boolean))), "暂无 SDK 压缩记录");
   $("tracing").hidden = !traces.length;
   items("traces", traces.map(trace => row("链路 " + trace.traceId, [
@@ -240,7 +246,7 @@ function eventRow(e, trace) {
       typeof e.timingMs === "number" && (e.timingSource ? map(e.timingSource, sources) + " " : "") + count(e.timingMs) + " ms",
       e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)
         + (typeof e.compact.afterTokens === "number" ? " → " + count(e.compact.afterTokens) : "") + " tokens",
-      e.code && map(e.code, eventCode), ...tokens(e.usage)].filter(Boolean);
+      ...contextWindowDetails(e.contextWindow), e.code && map(e.code, eventCode), ...tokens(e.usage)].filter(Boolean);
     const item = row(map(e.kind, traceStages) === e.kind ? e.label : map(e.kind, traceStages), details,
       e.state ? status(map(e.state, eventState), e.state) : null);
     if (!trace && e.traceId && historyAvailable) item.append(traceButton(e.traceId));

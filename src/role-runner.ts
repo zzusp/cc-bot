@@ -1,4 +1,4 @@
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKControlGetContextUsageResponse, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { openConversation } from "./conversation.ts";
 import type { SessionOptions } from "./runtime.ts";
 import type { InterruptionReason } from "./ledger/types.ts";
@@ -6,7 +6,7 @@ import { formatTurn } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 
 export type RoleRunOptions = Omit<SessionOptions, "input">;
-type Observer = (event: SDKMessage) => void;
+type Observer = (event: SDKMessage, readContext?: () => Promise<SDKControlGetContextUsageResponse>) => void;
 
 export interface RoleResult {
   sessionId: string;
@@ -76,6 +76,7 @@ interface Pending {
 
 export function openRoleRunner(options: RoleRunOptions) {
   const handle = openConversation(options);
+  const readContext = () => handle.session.getContextUsage({ detail: "summary" });
   let pending: Pending | undefined;
   let closed: RoleRunError | undefined;
   let sessionId = options.resume;
@@ -137,7 +138,7 @@ export function openRoleRunner(options: RoleRunOptions) {
           turn.first = performance.now() - turn.start;
         }
         if (event.type === "assistant" && event.error) turn.error = event.error;
-        turn.observe?.(event);
+        turn.observe?.(event, event.type === "system" && event.subtype === "compact_boundary" ? readContext : undefined);
         const refused = event.type === "stream_event" && !event.parent_tool_use_id &&
           event.event.type === "message_delta" && event.event.delta.stop_reason === "refusal"
           || event.type === "assistant" && !event.parent_tool_use_id && event.message.stop_reason === "refusal"

@@ -1306,8 +1306,16 @@ export class CCApplication {
         }] }] } : relayHooks
       };
       const project = observeSdkEvents({ role, taskId: input.taskId, ...scope });
-      const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
+      const observe: NonNullable<Parameters<typeof runRole>[2]> = (event, readContext) => {
         this.#recordEvents(project(event));
+        if (readContext && (role === "router" || role === "work") && event.type === "system" && event.subtype === "compact_boundary") {
+          void readContext().then(usage => this.#recordEvents([{
+            ...scope, id: event.uuid + ":window", role, taskId: input.taskId, kind: "session.context",
+            label: "SDK 压缩后窗口采样", at: new Date().toISOString(),
+            contextWindow: { compactId: event.uuid, estimatedTokens: usage.totalTokens, maxTokens: usage.maxTokens,
+              thresholdTokens: usage.autoCompactThreshold, autoCompactEnabled: usage.isAutoCompactEnabled }
+          }])).catch(() => {});
+        }
         const relay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
         if (relay?.toolUseId && event.type === "user" && Array.isArray(event.message.content) &&
           event.message.content.some(block => block.type === "tool_result" && block.tool_use_id === relay.toolUseId)) {
