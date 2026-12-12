@@ -16,7 +16,7 @@ import type { Turn } from "./turn.ts";
 export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks"> {
   channels: ChannelGateway;
   ledger: TaskLedger;
-  resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[] };
+  resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"] };
   run?: typeof runRole;
   eventHistory?: ConsoleHistory;
 }
@@ -685,11 +685,11 @@ export class CCApplication {
         role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
         resources: resources?.sdk, guidance: [input.guidance, ...(resources?.indexes ?? [])].filter(Boolean).join("\n"),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
-        ...(input.relay && { hooks: { PreToolUse: [{ matcher: "^SendMessage$", hooks: [async () => {
+        hooks: input.relay ? { ...resources?.hooks, PreToolUse: [{ matcher: "^SendMessage$", hooks: [async () => {
           if (relayIssued) return { decision: "block", reason: "This review handoff has already been attempted." };
           relayIssued = true;
           return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: input.relay } };
-        }] }] } })
+        }] }] } : resources?.hooks
       };
       const project = observeSdkEvents({ role, taskId: input.taskId });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
