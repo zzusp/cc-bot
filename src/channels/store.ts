@@ -42,6 +42,8 @@ export class ChannelStore {
       CREATE TABLE IF NOT EXISTS channel_receipt (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS channel_receipt_message ON channel_receipt
         (json_extract(body, '$.channel'), json_extract(body, '$.conversationId'), json_extract(body, '$.messageId'));
+      CREATE INDEX IF NOT EXISTS channel_receipt_pending ON channel_receipt(id)
+        WHERE json_extract(body, '$.state') IN ('pending', 'unknown') AND json_extract(body, '$.providerId') IS NOT NULL;
       CREATE TABLE IF NOT EXISTS channel_cursor (
         channel TEXT NOT NULL, conversation_id TEXT NOT NULL, recovered_through INTEGER NOT NULL,
         PRIMARY KEY (channel, conversation_id)
@@ -185,6 +187,14 @@ export class ChannelStore {
   receipt(id: string): DeliveryReceipt | undefined {
     const row = this.#db.prepare("SELECT body FROM channel_receipt WHERE id = ?").get(id) as { body: string } | undefined;
     return row && (JSON.parse(row.body) as DeliveryReceipt);
+  }
+
+  pendingProviderReceipts(after: string, limit: number): string[] {
+    const rows = this.#db.prepare(`SELECT id FROM channel_receipt
+      WHERE id > ? AND json_extract(body, '$.state') IN ('pending', 'unknown')
+        AND json_extract(body, '$.providerId') IS NOT NULL
+      ORDER BY id LIMIT ?`).all(after, limit) as { id: string }[];
+    return rows.map(row => row.id);
   }
 
   reserve(receipt: DeliveryReceipt): boolean {

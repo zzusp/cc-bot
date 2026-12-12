@@ -48,6 +48,7 @@ export interface SendIntent extends Destination {
   id: string;
   text: string;
   replyTo?: string;
+  replySourceId?: string;
   mentions?: string[];
   file?: { path: string; kind: "image" | "file" };
 }
@@ -56,6 +57,7 @@ export interface DeliveryReceipt extends Destination {
   id: string;
   state: "pending" | "sent" | "unknown" | "failed" | "recalled" | "recall-unknown";
   messageId?: string;
+  replySourceId?: string;
   providerId?: string;
   reason?: string;
 }

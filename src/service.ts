@@ -47,12 +47,17 @@ export async function startService(options: ServiceOptions) {
     history: before => eventHistory.page(before)
   });
   let active: Promise<void> | undefined;
+  let activeReplies: Promise<void> | undefined;
   let nextPatrol = 0;
   let nextProbe = 0;
   let lastProblem: string | undefined;
 
   const tick = () => {
-    if (active || stop.signal.aborted) return;
+    if (stop.signal.aborted) return;
+    activeReplies ??= app.reconcileReplies().catch(() => {
+      if (!stop.signal.aborted) console.error("Ordinary reply receipt check failed");
+    }).finally(() => { activeReplies = undefined; });
+    if (active) return;
     active = (async () => {
       const now = Date.now();
       await app.reconcileDeliveries();
@@ -96,7 +101,7 @@ export async function startService(options: ServiceOptions) {
     async close() {
       stop.abort();
       clearInterval(timer);
-      await active;
+      await Promise.all([active, activeReplies]);
       await app.waitForWork();
       await app.close();
       await web?.close();

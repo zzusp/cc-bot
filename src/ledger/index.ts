@@ -43,6 +43,9 @@ export class TaskLedger {
       );
       CREATE INDEX IF NOT EXISTS task_events_task ON task_events (task_id, seq);
       CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS pending_reply_receipts ON receipts(id)
+        WHERE json_extract(body, '$.purpose')='reply' AND json_extract(body, '$.final') IS NOT 1
+          AND json_extract(body, '$.outcome')='unknown';
       CREATE INDEX IF NOT EXISTS receipts_task_recent
         ON receipts (json_extract(body, '$.taskId'), json_extract(body, '$.at') DESC);
       CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -91,6 +94,14 @@ export class TaskLedger {
         )
       )
     `).all() as BodyRow[];
+    return rows.map(row => bodyOf<RecordedReceipt>(row)!);
+  }
+
+  pendingReplies(after: string, limit: number): RecordedReceipt[] {
+    const rows = this.#db.prepare(`SELECT body FROM receipts
+      WHERE id > ? AND json_extract(body, '$.purpose')='reply' AND json_extract(body, '$.final') IS NOT 1
+        AND json_extract(body, '$.outcome')='unknown'
+      ORDER BY id LIMIT ?`).all(after, limit) as BodyRow[];
     return rows.map(row => bodyOf<RecordedReceipt>(row)!);
   }
 

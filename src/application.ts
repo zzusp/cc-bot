@@ -110,6 +110,8 @@ export class CCApplication {
   #routerId?: string;
   #router?: ReturnType<typeof openRoleRunner>;
   #busy = false;
+  #replyCursor = "";
+  #replyLedgerCursor = "";
   #closed = false;
   #routerTurn: Promise<unknown> = Promise.resolve();
 
@@ -269,6 +271,38 @@ export class CCApplication {
         this.#event("channel.reply", "Channel confirmed prior delivery", "router", receipt.taskId);
       }
     }
+  }
+
+  async reconcileReplies() {
+    const store = this.channels.store;
+    const limit = 15;
+    const pendingReplies = this.ledger.pendingReplies(this.#replyLedgerCursor, limit);
+    this.#replyLedgerCursor = pendingReplies.length === limit ? pendingReplies.at(-1)!.id : "";
+    for (const pending of pendingReplies) {
+      const receipt = store.receipt(pending.id);
+      if (receipt) this.#observeReply(pending, receipt);
+    }
+    const ids = store.pendingProviderReceipts(this.#replyCursor, limit);
+    this.#replyCursor = ids.length === limit ? ids.at(-1)! : "";
+    for (const id of ids) {
+      if (this.#options.abortController?.signal.aborted) break;
+      const pending = this.ledger.receipt(id);
+      if (pending && (pending.purpose !== "reply" || pending.final || pending.outcome !== "unknown")) continue;
+      const receipt = await this.channels.refresh(id);
+      if (receipt) this.#observeReply(pending, receipt);
+    }
+  }
+
+  #observeReply(pending: Receipt | undefined, receipt: DeliveryReceipt) {
+    const state = receipt.state === "failed" ? "failed"
+      : receipt.state === "sent" && receipt.messageId ? "sent" : undefined;
+    if (!state) return;
+    if (pending) this.ledger.recordReceipt({
+      ...pending, outcome: state, messageId: receipt.messageId, at: undefined
+    });
+    this.#rememberReceipt(receipt.id, "reply", state);
+    this.#event("channel.reply", state === "sent" ? "Channel confirmed prior reply" : "Channel rejected prior reply",
+      "router", pending?.taskId);
   }
 
   async waitForControl() {
@@ -523,13 +557,13 @@ export class CCApplication {
   }
 
   async #reply(source: SourceRef, text: string, operation: string, task?: Task, delivery = false, file?: {path:string;kind:"image"|"file"}) {
-    if (task && delivery) this.ledger.recordReceipt({
-      id: operation, taskId: task.id, source, outcome: "unknown", final: true,
-      workEventId: task.work?.eventId
+    if (task) this.ledger.recordReceipt({
+      id: operation, taskId: task.id, source, outcome: "unknown",
+      ...(delivery && { final: true, workEventId: task.work?.eventId })
     });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
-      text, replyTo: source.messageId, ...(file && { file })
+      text, replyTo: source.messageId, ...(delivery ? {} : { replySourceId: source.messageId }), ...(file && { file })
     });
     const kind = delivery ? "delivery" : "reply";
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
