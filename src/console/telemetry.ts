@@ -86,7 +86,7 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
 }
 
 const traceStages = [
-  "channel.received", "channel.inbox", "router.handoff", "router.queue", "role.start", "role.complete",
+  "channel.received", "channel.inbox", "router.handoff", "router.queue", "router.resources", "role.start", "role.complete",
   "control.handoff", "work.handoff", "work.recorded", "peer.relay", "peer.received", "peer.complete",
   "model.request", "model.response", "model.first-content", "model.end", "channel.send", "channel.ack",
   "channel.reply", "channel.delivery", "channel.assistance"

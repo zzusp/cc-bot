@@ -154,6 +154,7 @@ const tokens = usage => {
 const items = (id, rows, empty, tag = "li") => $(id).replaceChildren(...(rows.length ? rows : [el(tag, empty, "empty")]));
 const duration = value => value ? map(value.source, sources) + " " + count(value.ms) + " ms" : "无记录";
 const traceStages = {"channel.received":"应用收件","channel.inbox":"消息落库","router.handoff":"收件箱交接","router.queue":"Router 实际出队",
+  "router.resources":"应用准备 Router 资源",
   "control.handoff":"派给 Control","work.handoff":"派给 Work","work.recorded":"保存 Work 结果","role.start":"会话处理开始","role.complete":"会话处理结束",
   "peer.relay":"开始原生回传","peer.received":"确认原生回传","peer.complete":"回传会话结束",
   "model.request":"SDK 记录首个请求发出","model.response":"SDK 等待响应开始","model.first-content":"响应开始至首段",
