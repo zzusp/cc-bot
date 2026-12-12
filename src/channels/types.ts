@@ -33,6 +33,7 @@ export interface InboxEntry {
   receivedAt: number;
   storedAt: number;
   handedOffAt?: number;
+  disposition?: "refused";
 }
 
 export type ControlTaskOperation = { action: "close"; reason?: string } | { action: "follow_up"; plan: FollowUp }

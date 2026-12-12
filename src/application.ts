@@ -140,6 +140,7 @@ const requestReference = (entry: InboxEntry) => "Original channel request: " +
 const operationOf = ({ message }: InboxEntry) =>
   id([message.channel, message.conversationId, message.messageId, message.revision]);
 const traceOf = (entry: InboxEntry) => id(["inbox", entry.sequence, operationOf(entry)]);
+const wasRefused = (error: unknown) => error instanceof RoleRunError && error.code === "refusal";
 const inConversation = (a: Pick<SourceRef, "channel" | "conversationId">, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId;
 const taskSummary = (task: Task) => ({
@@ -231,15 +232,26 @@ export class CCApplication {
           { at: handedOffAt, id: traceId + ":inbox-handoff", traceId });
       }
       const context = batch.length > 1 ? batch.map(entry => this.#routeContext(entry)) : undefined;
-      const planned = context ? await this.#planBatch(batch, context) : undefined;
+      const planned = context ? await this.#planBatch(batch, context).catch(error => {
+        if (!wasRefused(error)) throw error;
+        this.#refuseSources(batch);
+        return undefined;
+      }) : undefined;
+      if (context && !planned) return admitted.length - batch.length;
       const started = planned ? new Set<string>() : undefined;
       const workBatch = planned ? new Map<string, QueuedBatchWork>() : undefined;
       let processed = admitted.length - batch.length;
       for (const [index, entry] of batch.entries()) {
         if (!this.#available()) break;
         const decision = planned?.get(index + 1);
-        if (await this.#routeEntry(entry, decision, started, decision ? context?.[index] : undefined, workBatch))
-          this.channels.acknowledge([entry.sequence]);
+        try {
+          if (await this.#routeEntry(entry, decision, started, decision ? context?.[index] : undefined, workBatch))
+            this.channels.acknowledge([entry.sequence]);
+        } catch (error) {
+          if (!wasRefused(error)) throw error;
+          this.#refuseSources([entry]);
+          continue;
+        }
         if (started) {
           const taskId = operationOf(entry);
           if (this.ledger.task(taskId)) started.add(taskId);
@@ -254,6 +266,12 @@ export class CCApplication {
     }
   }
 
+  #refuseSources(entries: readonly InboxEntry[], role: Role = "router") {
+    this.channels.store.refuse(entries.map(entry => entry.sequence));
+    for (const entry of entries) this.#event("inbox.refused", "Provider refused this turn; original source retained", role,
+      undefined, undefined, { traceId: traceOf(entry), state: "failed" });
+  }
+
   #available(): boolean {
     return !this.#closed && !this.#options.abortController?.signal.aborted && this.ledger.modelAvailability() === "available";
   }
@@ -264,6 +282,7 @@ export class CCApplication {
     const store = this.channels.store;
     for (const { entry, intent, result } of store.pendingControl(slots, [...this.#controlInFlight.keys()])) {
       const running = this.#finishControl(entry, intent, result).catch(error => {
+        if (wasRefused(error)) return this.#refuseSources([entry], "control");
         if (this.#available()) store.delayControl(entry.sequence, Date.now() + 60_000);
         this.#event("control.error", error instanceof RoleRunError ? error.code : "Control request remains pending", "control", intent.taskId);
       }).finally(() => this.#controlInFlight.delete(entry.sequence));
@@ -309,6 +328,7 @@ export class CCApplication {
         result = { text: match?.evidence ?? checked.text, at: new Date().toISOString(), sessionId: checked.sessionId,
           outcome: intent.operation ? taskId ? "matched" : "not-found" : "checked", taskId };
       } catch (error) {
+        if (wasRefused(error)) throw error;
         if (!this.#available()) return;
         const reason = error instanceof RoleRunError ? error.code : "lookup-failed";
         result = { outcome: "not-executed", text: "The read-only query did not return verified facts: " + reason, at: new Date().toISOString() };
@@ -396,7 +416,7 @@ export class CCApplication {
       return { outcome: "recorded", task: readback(this.ledger.task(task.id) ?? task),
         reason: "The instruction is recorded against the original Work, not a completed result; check its actual receipt or interruption." };
     } catch (error) {
-      if (error instanceof RoleRunError && error.availability) throw error;
+      if (error instanceof RoleRunError && (error.availability || wasRefused(error))) throw error;
       return notExecuted("ledger-transaction-not-applied");
     }
   }
@@ -415,10 +435,19 @@ export class CCApplication {
       evidence: [...(task ? [describe(task), ...this.#recipientEvidence(task.sources)] : []),
         ...(prerequisite ? ["Prerequisite: " + describe(prerequisite)] : [])]
     };
-    let decision = await this.#askRouter(turn);
-    if (task && decision.action === "control") {
-      const facts = await this.#role("control", { ...turn, objective: decision.instruction ?? "Verify the current facts for this due task." }, { taskId: task.id });
-      decision = await this.#askRouter({ ...turn, evidence: [...(turn.evidence ?? []), facts.text] });
+    let decision: Decision;
+    try {
+      decision = await this.#askRouter(turn);
+      if (task && decision.action === "control") {
+        const facts = await this.#role("control", { ...turn, objective: decision.instruction ?? "Verify the current facts for this due task." }, { taskId: task.id });
+        decision = await this.#askRouter({ ...turn, evidence: [...(turn.evidence ?? []), facts.text] });
+      }
+    } catch (error) {
+      if (!wasRefused(error)) throw error;
+      this.ledger.acknowledgeDue(notice);
+      this.#event("patrol.refused", "Provider refused this due notice; task retained", "router", task?.id,
+        undefined, { state: "failed" });
+      return notice;
     }
     if (decision.action === "control") return;
     if (decision.action === "work") {
@@ -707,8 +736,9 @@ export class CCApplication {
 
   #sourceHistory(entry: InboxEntry) {
     const quote = quoteOf(entry);
-    const message = quote && this.channels.store.message(quote.channel, quote.conversationId, quote.messageId, true)?.message;
-    return message ? ["Quoted message: " + message.text] : [];
+    const original = quote && this.channels.store.message(quote.channel, quote.conversationId, quote.messageId, true);
+    if (original?.disposition === "refused") return ["The quoted request was refused and not processed. A follow-up is not authorization to repeat it."];
+    return original ? ["Quoted message: " + original.message.text] : [];
   }
 
   #outboundEvidence({ channel, conversationId }: SourceRef, messageId?: string, text?: string) {
@@ -996,9 +1026,10 @@ export class CCApplication {
           this.#deferredReviews.set(task.id, work.eventId);
           return;
         }
-        if (error.code === "peer-not-received") {
-          this.ledger.record(task.id, { kind: "interrupted", reason: "disconnected",
-            detail: "Router did not receive the saved review result." });
+        if (error.code === "peer-not-received" || wasRefused(error)) {
+          this.ledger.record(task.id, { kind: "interrupted", reason: wasRefused(error) ? "refused" : "disconnected",
+            detail: wasRefused(error) ? "Provider refused the delivery decision; the review result is retained."
+              : "Router did not receive the saved review result." });
         }
       }
       throw error;
@@ -1186,6 +1217,10 @@ export class CCApplication {
       if (role === "router") {
         await this.#router?.close();
         this.#router = undefined;
+        if (wasRefused(error)) {
+          this.#routerId = undefined;
+          writeFileSync(join(this.#options.dataDir, "router-session"), "");
+        }
       }
       if (error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
