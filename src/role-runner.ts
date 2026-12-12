@@ -43,9 +43,11 @@ export function roleInterruption(error: unknown): { reason: InterruptionReason; 
   return { reason, detail: error.code };
 }
 
-const providerAvailability = (error: string | undefined) => {
-  if (error === "rate_limit" || error === "billing_error") return "quota" as const;
-  if (error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "unknown") return "unavailable" as const;
+const providerAvailability = (error: string | undefined, status?: number | null) => {
+  if (status === 402 || status === 429 || error === "rate_limit" || error === "billing_error") return "quota" as const;
+  if (status === 400) return;
+  if (status === 401 || status === 408 || (status != null && status >= 500) ||
+    error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "overloaded") return "unavailable" as const;
 };
 
 const nativePeerWaitMs = 30_000;
@@ -163,8 +165,12 @@ export function openRoleRunner(options: RoleRunOptions) {
         }
         if (event.type !== "result") continue;
         if (event.subtype !== "success" || event.is_error) {
+          const status = event.subtype === "success" ? event.api_error_status : undefined;
+          const cancelled = event.terminal_reason === "aborted_streaming" || event.terminal_reason === "aborted_tools";
+          const availability = cancelled ? undefined : providerAvailability(turn.error, status);
+          const code = cancelled ? "session-cancelled" : status === 400 && !availability ? "http-400" : (status != null && (!turn.error || turn.error === "unknown") ? "http-" + status : turn.error ?? event.subtype);
           take();
-          rejectTurn(turn, new RoleRunError(turn.error ?? event.subtype, providerAvailability(turn.error), event.session_id));
+          rejectTurn(turn, new RoleRunError(code, availability, event.session_id));
           continue;
         }
         if (event.num_turns === 0 && !event.result && event.structured_output === undefined &&
@@ -194,7 +200,7 @@ export function openRoleRunner(options: RoleRunOptions) {
     } catch (error) {
       if (!closed) end(error instanceof RoleRunError ? error : new RoleRunError(
         options.abortController?.signal.aborted ? "session-cancelled" : "session-disconnected",
-        providerAvailability(pending?.error), sessionId
+        options.abortController?.signal.aborted ? undefined : providerAvailability(pending?.error), sessionId
       ));
     }
   };

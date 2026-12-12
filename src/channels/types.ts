@@ -34,7 +34,7 @@ export interface InboxEntry {
   storedAt: number;
   handedOffAt?: number;
   admittedAt?: number;
-  disposition?: "refused";
+  disposition?: "refused" | "failed";
 }
 
 export type ControlTaskOperation = { action: "close"; reason?: string } | { action: "follow_up"; plan: FollowUp }
@@ -42,6 +42,7 @@ export type ControlTaskOperation = { action: "close"; reason?: string } | { acti
 
 export interface ControlLookup {
   instruction: string;
+  routerSessionId?: string;
   candidates: { id: string; exact: boolean; quote: boolean }[];
   taskId?: string;
   operation?: ControlTaskOperation;
