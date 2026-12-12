@@ -40,4 +40,4 @@ Put short, standing directions that need to reach multiple roles in the instance
 - Record and check which environment actually handled the acceptance action.
 ```
 
-The service reads the file on startup and passes only the matching bullets to each role's SDK system instructions. Restart the service after changing the file so the resident Router and new sessions use the same set. Task input, channel history and the ordinary memory or contact bodies are not scanned for principles.
+Each newly opened or resumed SDK session reads the current file and receives only the bullets that apply to its role. No service restart is needed for the next Work, Control or Review session to use an update. An SDK session that is already running keeps the system instructions it started with. Task input, channel history and the ordinary memory or contact bodies are not scanned for principles.

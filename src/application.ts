@@ -16,7 +16,7 @@ import type { RolePrinciple, Turn } from "./turn.ts";
 export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks"> {
   channels: ChannelGateway;
   ledger: TaskLedger;
-  resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[] };
+  resources?: (role: Role) => Promise<{ sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[] }>;
   run?: typeof runRole;
   eventHistory?: ConsoleHistory;
 }
@@ -1063,7 +1063,7 @@ export class CCApplication {
   }
 
   async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
-    const resources = this.#options.resources?.(role);
+    const resources = await this.#options.resources?.(role);
     turn = { ...turn, role };
     const { dataDir, model, env, run = runRole } = this.#options;
     const abortController = input.publisher ?? this.#options.abortController;
