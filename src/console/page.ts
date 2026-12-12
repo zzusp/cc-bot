@@ -37,6 +37,11 @@ export const page = `<!doctype html>
 <h2 id="trace-heading">消息处理分段</h2><p class="note">只合并同一链路的观测。不用排队时间代替模型等待，也不补算未记录的阶段。</p>
 <ul id="traces" class="records"></ul>
 </section>
+<section id="trace-history" aria-labelledby="trace-history-heading" hidden>
+<div class="section-head"><h2 id="trace-history-heading">单条消息链路</h2><button id="trace-close">关闭链路</button></div>
+<p id="trace-status" role="status"></p><ul id="trace-events" class="records"></ul>
+<button id="trace-earlier" hidden>读取更早阶段</button>
+</section>
 <section aria-labelledby="event-heading">
 <div class="section-head"><h2 id="event-heading">事件与耗时</h2><button id="earlier" hidden>查看更早事件</button></div>
 <p id="history-status" role="status"></p><ul id="events" class="records"></ul>
@@ -135,8 +140,13 @@ const tokens = usage => {
 };
 const items = (id, rows, empty, tag = "li") => $(id).replaceChildren(...(rows.length ? rows : [el(tag, empty, "empty")]));
 const duration = value => value ? map(value.source, sources) + " " + count(value.ms) + " ms" : "无记录";
-const traceStages = {"channel.inbox":"入库","router.queue":"排队至 Router","role.start":"会话开始","role.complete":"会话结束","channel.reply":"渠道回执","channel.assistance":"协助回执"};
-function renderTiming({modelRequests, compactions, traces}) {
+const traceStages = {"channel.received":"应用收件","channel.inbox":"消息落库","router.handoff":"收件箱交接","router.queue":"Router 实际出队",
+  "control.handoff":"派给 Control","work.handoff":"派给 Work","work.recorded":"保存 Work 结果","role.start":"会话处理开始","role.complete":"会话处理结束",
+  "peer.relay":"开始原生回传","peer.received":"确认原生回传","peer.complete":"回传会话结束",
+  "model.request":"SDK 记录首个请求发出","model.response":"SDK 等待响应开始","model.first-content":"响应开始至首段",
+  "model.end":"响应开始至流结束","channel.send":"准备发送","channel.ack":"接活确认回执","channel.reply":"回复回执",
+  "channel.delivery":"结果送达回执","channel.assistance":"协助回执"};
+function renderTiming({modelRequests, compactions, traces, hasHistory}) {
   items("model-requests", modelRequests.map(r => row("响应 " + r.requestId, [
     time(r.at), r.role && map(r.role, roles), r.taskId && "任务 " + r.taskId,
     "响应开始等待 " + duration(r.firstResponse),
@@ -151,30 +161,79 @@ function renderTiming({modelRequests, compactions, traces}) {
     "压缩耗时 " + duration(c.timing)
   ].filter(Boolean))), "暂无 SDK 压缩记录");
   $("tracing").hidden = !traces.length;
-  items("traces", traces.map(trace => row("链路 " + trace.traceId, trace.stages.map(stage => [
-    map(stage.kind, traceStages), stage.role && map(stage.role, roles), time(stage.at),
-    stage.timing && duration(stage.timing), stage.state && map(stage.state, eventState)
-  ].filter(Boolean).join(" ")))), "暂无同链路观测");
+  items("traces", traces.map(trace => row("链路 " + trace.traceId, [
+    typeof trace.confirmedAfterInboxMs === "number" && "入库至确认送达 " + count(trace.confirmedAfterInboxMs) + " ms",
+    ...trace.stages.map(stage => [map(stage.kind, traceStages), stage.role && map(stage.role, roles), time(stage.at),
+      stage.timing && duration(stage.timing), stage.state && map(stage.state, eventState)].filter(Boolean).join(" "))
+  ].filter(Boolean), hasHistory && traceButton(trace.traceId))), "暂无同链路观测");
 }
-let etag = null, current = [], archived = [], before, loadedHistory = false;
+let etag = null, current = [], archived = [], before, loadedHistory = false, selectedTrace;
+function traceButton(id) {
+  const button = el("button", "查看链路");
+  button.addEventListener("click", () => {
+    selectedTrace = { id, events: [] };
+    $("trace-history").hidden = false;
+    $("trace-events").replaceChildren();
+    $("trace-history-heading").textContent = "单条消息链路 " + id;
+    $("trace-history").scrollIntoView({ block: "nearest" });
+    void loadTrace(selectedTrace);
+  });
+  return button;
+}
+async function loadTrace(view) {
+  if (!view) return;
+  $("trace-earlier").disabled = true;
+  $("trace-status").textContent = "正在读取";
+  try {
+    const response = await fetch("/api/events?trace=" + encodeURIComponent(view.id) +
+      (view.before ? "&before=" + encodeURIComponent(view.before) : ""));
+    if (!response.ok) throw Error("Unavailable");
+    const page = await response.json();
+    if (selectedTrace !== view) return;
+    view.events.push(...page.events);
+    view.before = page.nextCursor;
+    $("trace-earlier").hidden = !view.before;
+    const stored = view.events.find(event => event.kind === "channel.inbox");
+    const sent = view.events.find(event => ["channel.reply", "channel.delivery"].includes(event.kind) && event.state === "completed");
+    const elapsed = stored && sent ? Date.parse(sent.at) - Date.parse(stored.at) : undefined;
+    $("trace-status").textContent = [elapsed >= 0 ? "入库至确认送达 " + count(elapsed) + " ms" : "",
+      view.before ? "按需读取更早阶段" : "已显示保留的全部记录"].filter(Boolean).join(" · ");
+    items("trace-events", view.events.slice().reverse().sort((a,b) => a.at.localeCompare(b.at)).map(e => eventRow(e, true)), "暂无可读记录");
+  } catch {
+    if (selectedTrace === view) $("trace-status").textContent = "暂时无法读取链路";
+  } finally {
+    if (selectedTrace === view) $("trace-earlier").disabled = false;
+  }
+}
+$("trace-earlier").addEventListener("click", () => void loadTrace(selectedTrace));
+$("trace-close").addEventListener("click", () => {
+  selectedTrace = undefined;
+  $("trace-history").hidden = true;
+});
 function renderEvents() {
   const seen = new Set();
   const events = [...current, ...archived].filter(e => !seen.has(e.id) && seen.add(e.id));
-  items("events", events.map(e => {
-    const details = [time(e.at), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && (e.kind.startsWith("model.") ? "响应 " : "请求 ") + e.requestId,
+  items("events", events.map(e => eventRow(e, false)), "暂无运行事件");
+}
+function eventRow(e, trace) {
+    const details = [trace ? e.at : time(e.at), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && (e.kind.startsWith("model.") ? "响应 " : "请求 ") + e.requestId,
       e.callId && "调用 " + e.callId,
       typeof e.timingMs === "number" && (e.timingSource ? map(e.timingSource, sources) + " " : "") + count(e.timingMs) + " ms",
       e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)
         + (typeof e.compact.afterTokens === "number" ? " → " + count(e.compact.afterTokens) : "") + " tokens",
       e.code, ...tokens(e.usage)].filter(Boolean);
-    return row(e.label, details, e.state ? status(map(e.state, eventState), e.state) : null);
-  }), "暂无运行事件");
+    const item = row(map(e.kind, traceStages) === e.kind ? e.label : map(e.kind, traceStages), details,
+      e.state ? status(map(e.state, eventState), e.state) : null);
+    if (!trace && e.traceId && historyAvailable) item.append(traceButton(e.traceId));
+    return item;
 }
+let historyAvailable = false;
 function render(value) {
   items("roles", value.roles.map(r => card(map(r.role, roles), map(r.status, roleState), time(r.since))), "暂无会话状态", "div");
   items("inbox", value.inbox ? [card("排队中", count(value.inbox.queued)), card("处理中", count(value.inbox.processing))] : [], "暂无队列信息", "div");
   items("tasks", value.tasks.map(t => row(t.title, [t.id, time(t.updatedAt)].filter(Boolean), status(map(t.status, taskState), t.status))), "暂无任务");
   items("receipts", value.receipts.map(r => row(map(r.kind, receiptKind), [time(r.at), r.id].filter(Boolean), status(map(r.state, receiptState), r.state))), "暂无渠道回执");
+  historyAvailable = value.hasHistory;
   renderTiming(value);
   if (loadedHistory) {
     const ids = new Set(value.events.map(e => e.id));

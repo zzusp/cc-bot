@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ConsoleEvent } from "./index.ts";
 
@@ -10,6 +11,9 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
       callId: block.id, state: "running" as const
     }] : []);
   }
+  if (message.type === "user" && message.origin?.kind === "peer") return [{
+    ...context, id: message.uuid ?? randomUUID(), kind: "peer.received", label: "SDK confirmed native handoff receipt", state: "completed"
+  }];
   if (message.type === "user" && Array.isArray(message.message.content)) {
     return message.message.content.flatMap(block => block.type === "tool_result" ? [{
       ...context, id: "result:" + block.tool_use_id, kind: "tool.result", label: "工具结果",
@@ -42,7 +46,11 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
     }];
     return [];
   }
-  if (message.type === "result") return [{
+  if (message.type === "result") return [
+    ...(message.subtype === "success" && message.request_sent_wall_ms && !message.is_error
+      ? [{ ...context, id: message.uuid + ":request-sent", at: new Date(message.request_sent_wall_ms).toISOString(),
+        kind: "model.request", label: "SDK recorded first model request sent", timingMs: message.time_to_request_ms,
+        timingSource: "sdk" as const }] : []), {
     ...context, id: message.uuid, kind: "session.result", label: "SDK 回合结束",
     state: message.subtype === "success" && !message.is_error ? "completed" : "failed",
     code: message.subtype === "success" ? undefined : message.subtype,

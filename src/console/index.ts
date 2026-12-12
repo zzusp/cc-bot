@@ -56,7 +56,7 @@ export interface ConsoleHistoryPage {
 
 export interface ConsoleOptions {
   snapshot(): ConsoleSnapshot | Promise<ConsoleSnapshot>;
-  history?(before: string | undefined, limit: number): ConsoleHistoryPage | Promise<ConsoleHistoryPage>;
+  history?(before: string | undefined, limit: number, traceId?: string): ConsoleHistoryPage | Promise<ConsoleHistoryPage>;
   host?: string;
   port?: number;
   token?: string;
@@ -153,7 +153,8 @@ export async function startConsole({
     try {
       const value = url.pathname === "/api/snapshot"
         ? projectSnapshot(await snapshot(), !!history)
-        : projectHistory(await history!(url.searchParams.get("before") ?? undefined, eventPageSize));
+        : projectHistory(await history!(url.searchParams.get("before") ?? undefined, eventPageSize,
+          url.searchParams.get("trace") ?? undefined));
       const body = JSON.stringify(value);
       const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
       res.setHeader("ETag", etag);

@@ -10,6 +10,8 @@ export class ConsoleHistory {
   readonly #recent: StatementSync;
   readonly #cursor: StatementSync;
   readonly #older: StatementSync;
+  readonly #trace: StatementSync;
+  readonly #event: StatementSync;
   #writeFailed = false;
 
   constructor(path: string) {
@@ -22,12 +24,15 @@ export class ConsoleHistory {
         id TEXT NOT NULL UNIQUE,
         event TEXT NOT NULL
       ) STRICT;
+      CREATE INDEX IF NOT EXISTS console_events_trace ON console_events (json_extract(event, '$.traceId'), seq);
     `);
     this.#insert = this.#db.prepare("INSERT INTO console_events(id, event) VALUES (?, ?) ON CONFLICT(id) DO NOTHING");
     this.#trim = this.#db.prepare("DELETE FROM console_events WHERE seq <= ?");
     this.#recent = this.#db.prepare("SELECT event FROM console_events ORDER BY seq DESC LIMIT ?");
     this.#cursor = this.#db.prepare("SELECT seq FROM console_events WHERE id = ?");
     this.#older = this.#db.prepare("SELECT event FROM console_events WHERE seq < ? ORDER BY seq DESC LIMIT ?");
+    this.#trace = this.#db.prepare("SELECT event FROM console_events WHERE json_extract(event, '$.traceId') = ? AND seq < ? ORDER BY seq DESC LIMIT ?");
+    this.#event = this.#db.prepare("SELECT event FROM console_events WHERE id = ?");
   }
 
   append(events: readonly ConsoleEvent[]) {
@@ -49,12 +54,17 @@ export class ConsoleHistory {
     }
   }
 
-  page(before?: string): ConsoleHistoryPage {
+  event(id: string): ConsoleEvent | undefined {
+    const row = this.#event.get(id);
+    return row ? JSON.parse(row.event as string) as ConsoleEvent : undefined;
+  }
+
+  page(before?: string, traceId?: string): ConsoleHistoryPage {
     const cursor = before === undefined ? undefined : this.#cursor.get(before);
     if (before !== undefined && !cursor) return { events: [] };
-    const rows = cursor
-      ? this.#older.all(cursor.seq, eventPageSize + 1)
-      : this.#recent.all(eventPageSize + 1);
+    const rows = traceId
+      ? this.#trace.all(traceId, cursor?.seq ?? Number.MAX_SAFE_INTEGER, eventPageSize + 1)
+      : cursor ? this.#older.all(cursor.seq, eventPageSize + 1) : this.#recent.all(eventPageSize + 1);
     const events = rows.slice(0, eventPageSize).map(row => JSON.parse(row.event as string) as ConsoleEvent);
     return { events, nextCursor: rows.length > eventPageSize ? events.at(-1)?.id : undefined };
   }

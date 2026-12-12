@@ -371,7 +371,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     assert.equal(task!.phase, "delivered");
     assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
     assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
-    dashboard = await startConsole({ snapshot: () => app.snapshot(), history: before => history.page(before) });
+    dashboard = await startConsole({ snapshot: () => app.snapshot(), history: (before, _, trace) => history.page(before, trace) });
     const snapshot = await (await fetch(dashboard.url + "/api/snapshot")).json() as ReturnType<typeof app.snapshot>;
     assert.ok((snapshot.events?.length ?? 0) <= eventPageSize);
     const latest = await (await fetch(dashboard.url + "/api/events")).json() as ReturnType<typeof history.page>;
@@ -379,6 +379,16 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       ? await (await fetch(dashboard.url + "/api/events?before=" + encodeURIComponent(latest.nextCursor))).json() as ReturnType<typeof history.page>
       : { events: [] };
     const observed = [...latest.events, ...earlier.events];
+    const deliveredStage = observed.find(event => event.kind === "channel.delivery");
+    assert.ok(deliveredStage?.traceId && deliveredStage.state === "completed");
+    const elapsedStages = (await import("../src/console/telemetry.ts")).projectTiming(observed).traces;
+    const deliveryTrace = elapsedStages.find(value => value.traceId === deliveredStage.traceId)!;
+    assert.ok(deliveryTrace.confirmedAfterInboxMs !== undefined && deliveryTrace.confirmedAfterInboxMs >= 0);
+    assert.deepEqual(deliveryTrace.stages.slice(0, 4).map(event => event.kind),
+      ["channel.received", "channel.inbox", "router.handoff", "router.queue"]);
+    assert.ok(deliveryTrace.stages.some(event => event.kind === "peer.received" && event.role === "review"));
+    assert.ok(deliveryTrace.stages.some(event => event.kind === "peer.received" && event.role === "router"));
+    assert.ok(observed.every(event => event.traceId === deliveredStage.traceId));
     const starts = observed.filter(event => event.kind === "model.response");
     assert.ok(starts.filter(event => event.role === "router").length >= 2);
     assert.ok(starts.some(event => event.role === "work"));
@@ -422,6 +432,13 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     await app.waitForControl();
     assert.deepEqual(delivered, ["Verified fixture", "B verified first.", "The fixture was verified and delivered."]);
     assert.deepEqual(replyTargets, ["fixture-original", "fixture-b", "fixture-progress"]);
+    const progressTrace = history.page().events.find(event => event.kind === "peer.received" && event.role === "router")?.traceId;
+    assert.ok(progressTrace && progressTrace !== deliveredStage.traceId);
+    const progressEvents = history.page(undefined, progressTrace).events;
+    assert.ok(progressEvents.some(event => event.kind === "control.handoff"));
+    assert.ok(progressEvents.some(event => event.kind === "role.complete" && event.role === "control"));
+    assert.ok(progressEvents.some(event => event.kind === "channel.reply" && event.state === "completed"));
+    assert.doesNotMatch(JSON.stringify(progressEvents), /fixture-progress|fixture-room|Control found/);
     const control = f.requests.find(request => JSON.stringify(request.system).includes("You are Control"));
     assert.ok(control);
     const facts = JSON.stringify(control.messages);
