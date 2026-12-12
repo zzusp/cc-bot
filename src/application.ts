@@ -423,7 +423,7 @@ export class CCApplication {
         const handoff: PeerHandoff = { taskId: task.id, sessionId, from: "control" };
         const sent = await this.#supplementWork(task.id, {
           task: task.id, objective: action.instruction, message: entry.message.text,
-          attachments, evidence: [requestReference(entry)]
+          attachments, citations: [requestReference(entry)], history: this.#sourceHistory(entry)
         }, traceId, handoff);
         if (sent) this.ledger.record(task.id, { id: eventId, kind: "add-source", source, requirement: true });
         else {
@@ -686,7 +686,7 @@ export class CCApplication {
       const attachments = await this.#materialize(entry, task.id);
       if (isNew || !await this.#supplementWork(task.id, {
         task: task.id, objective: instruction, message: text,
-        attachments, evidence: [requestReference(entry)]
+        attachments, citations: [requestReference(entry)], history: this.#sourceHistory(entry)
       }, traceId)) this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry]);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
@@ -1017,6 +1017,7 @@ export class CCApplication {
           : inputs[0]?.message.text ?? task.title;
         workResult = await this.#role("work", {
           objective: instruction, message, task: task.id, attachments, citations: inputs.map(requestReference),
+          history: [...new Set(inputs.flatMap(entry => this.#sourceHistory(entry)))],
           evidence: [
             ...(current.work || current.interruption ? [describe(current)] : []),
             ...(current.interruption?.reason === "unknown-effect"
@@ -1059,18 +1060,19 @@ export class CCApplication {
       const original = current.source && readSource(current.source);
       const updates = (current.requirementSources ?? []).map(readSource)
         .filter((entry): entry is InboxEntry => !!entry && entry.sequence !== original?.sequence);
+      const requirements = [...(original ? [original] : []), ...updates];
       const receivedSessionEventId = work.eventId + ":review-received";
       const receivedSession = this.ledger.event(receivedSessionEventId);
       const resume = receivedSession?.kind === "link-session" ? receivedSession.sessionId : undefined;
       try {
         const directory = join(this.#taskWorkspace(task.id), "inputs");
-        const attachments = resume ? undefined : await Promise.all([...(original ? [original] : []), ...updates].flatMap(entry =>
-          (entry.message.attachments ?? []).map(async attachment => {
-            const receipt = await this.channels.resourceReceipt({ ...sourceOf(entry), attachmentId: attachment.id }, directory);
+        const attachments = resume ? undefined : [...new Set(await Promise.all(
+          requirements.flatMap(entry => this.channels.resourcesFor(sourceOf(entry))).map(async ({ source, attachment }) => {
+            const receipt = await this.channels.resourceReceipt(source, directory);
             const file = receipt?.state === "downloaded" && await this.#artifact(task.id, { name: receipt.path, kind: "file" });
             const label = attachment.name ?? attachment.kind;
             return file ? label + ": Use native Read on " + file.path : "Attachment unavailable: " + label;
-          })));
+          })))];
         const review = await this.#role("review", resume ? {
           objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: task.title
         } : {
@@ -1078,7 +1080,7 @@ export class CCApplication {
           message: original ? original.message.text || (original.message.attachments?.length
             ? "The original request is in the attached material." : "The original request has no text.")
             : current.source ? "The original message text is unavailable." : current.title,
-          attachments,
+          attachments, history: [...new Set(requirements.flatMap(entry => this.#sourceHistory(entry)))],
           evidence: [
             ...(original ? [requestReference(original)] : []),
             ...updates.map(entry => "Requirement update: " + JSON.stringify({
