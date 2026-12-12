@@ -98,6 +98,7 @@ const taskState = {queued:"已入队",running:"执行中",working:"执行中",re
 const receiptKind = {reply:"回复",assistance:"协助",delivery:"交付"};
 const receiptState = {prepared:"仅已登记",sent:"渠道确认发送",failed:"发送失败",unknown:"效果未确认"};
 const eventState = {running:"运行中",completed:"已完成",failed:"失败",stopped:"已停止",unknown:"效果未确认"};
+const eventCode = {worker_restart:"工作进程重启（worker_restart）",unfinished_at_resume:"续办时未找到结束记录（unfinished_at_resume）"};
 const sources = {provider:"供应商",sdk:"SDK",host:"应用",estimated:"估算"};
 const time = value => value ? new Date(value).toLocaleString("zh-CN", {hour12:false}) : "";
 const count = n => n.toLocaleString("zh-CN");
@@ -221,7 +222,7 @@ function eventRow(e, trace) {
       typeof e.timingMs === "number" && (e.timingSource ? map(e.timingSource, sources) + " " : "") + count(e.timingMs) + " ms",
       e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)
         + (typeof e.compact.afterTokens === "number" ? " → " + count(e.compact.afterTokens) : "") + " tokens",
-      e.code, ...tokens(e.usage)].filter(Boolean);
+      e.code && map(e.code, eventCode), ...tokens(e.usage)].filter(Boolean);
     const item = row(map(e.kind, traceStages) === e.kind ? e.label : map(e.kind, traceStages), details,
       e.state ? status(map(e.state, eventState), e.state) : null);
     if (!trace && e.traceId && historyAvailable) item.append(traceButton(e.traceId));
