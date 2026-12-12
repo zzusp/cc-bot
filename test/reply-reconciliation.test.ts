@@ -41,7 +41,7 @@ test("pending Control progress replies reconcile after restart without re-sendin
     }
   };
   const options: ServiceOptions = {
-    dataDir, workspace: dataDir, adapters: [adapter],
+    dataDir, workspace: dataDir, adapters: [adapter], console: {},
     async run(options, turn) {
       if (options.role === "control") {
         controlRuns++;
@@ -69,6 +69,10 @@ test("pending Control progress replies reconcile after restart without re-sendin
     assert.equal(service.ledger.receipt(operation("standalone")), undefined);
     assert.equal(service.ledger.receipt(operation("linked-success"))?.outcome, "unknown");
     assert.equal(service.ledger.receipt(operation("linked-failure"))?.outcome, "unknown");
+    const startingEvents = service.app.snapshot().events!;
+    const originalSend = startingEvents.find(event => event.id === "send:" + operation("standalone"));
+    assert.ok(originalSend?.traceId);
+    assert.equal(startingEvents.find(event => event.id === "receipt:" + operation("standalone") + ":prepared")?.state, "unknown");
     const routedBefore = routerRuns;
     assert.equal(controlRuns, 3);
 
@@ -86,6 +90,10 @@ test("pending Control progress replies reconcile after restart without re-sendin
     assert.equal(states.get(operation("standalone")), "sent");
     assert.equal(states.get(operation("linked-success")), "sent");
     assert.equal(states.get(operation("linked-failure")), "failed");
+    const confirmation = service.app.snapshot().events?.find(event => event.id === "receipt:" + operation("standalone") + ":sent");
+    assert.equal(confirmation?.traceId, originalSend.traceId);
+    assert.equal(confirmation?.state, "completed");
+    assert.ok(confirmation.timingMs !== undefined && confirmation.timingMs >= 0);
     assert.equal(service.channels.store.receipt(operation("standalone"))?.replySourceId, "standalone");
     const successful = service.ledger.receipt(operation("linked-success"));
     assert.equal(successful?.source.messageId, "linked-success");

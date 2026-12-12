@@ -44,7 +44,7 @@ export async function startService(options: ServiceOptions) {
   });
   const web = options.console && eventHistory && await startConsole({
     ...options.console, snapshot: () => app.snapshot(),
-    history: before => eventHistory.page(before)
+    history: (before, _, traceId) => eventHistory.page(before, traceId)
   });
   let active: Promise<void> | undefined;
   let activeReplies: Promise<void> | undefined;

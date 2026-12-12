@@ -65,14 +65,23 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
   return {
     modelRequests: requests,
     compactions,
-    traces: [...traces].map(([traceId, rows]) => ({
-      traceId,
-      stages: rows.slice().reverse().map(event => ({ kind: event.kind, at: event.at, role: event.role,
-        state: event.state, timing: latency(event) }))
-    }))
+    traces: [...traces].map(([traceId, rows]) => {
+      const stages = rows.slice().reverse().sort((a, b) => a.at.localeCompare(b.at));
+      const inbox = stages.find(event => event.kind === "channel.inbox");
+      const confirmed = stages.findLast(event => ["channel.reply", "channel.delivery"].includes(event.kind) && event.state === "completed");
+      const elapsed = confirmed && inbox ? Date.parse(confirmed.at) - Date.parse(inbox.at) : undefined;
+      return {
+        traceId, confirmedAfterInboxMs: elapsed !== undefined && elapsed >= 0 ? elapsed : undefined,
+        stages: stages.map(event => ({ kind: event.kind, at: event.at, role: event.role,
+          state: event.state, timing: latency(event) }))
+      };
+    })
   };
 }
 
 const traceStages = [
-  "channel.inbox", "router.queue", "role.start", "role.complete", "channel.reply", "channel.assistance"
+  "channel.received", "channel.inbox", "router.handoff", "router.queue", "role.start", "role.complete",
+  "control.handoff", "work.handoff", "work.recorded", "peer.relay", "peer.received", "peer.complete",
+  "model.request", "model.response", "model.first-content", "model.end", "channel.send", "channel.ack",
+  "channel.reply", "channel.delivery", "channel.assistance"
 ];

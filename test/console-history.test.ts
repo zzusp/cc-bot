@@ -52,6 +52,12 @@ test("service restart keeps bounded console event history and a stable indexed c
   assert.equal(latest.hasHistory, true);
   assert.equal(latest.events?.length, eventPageSize);
   assert.ok(latest.events?.some(event => event.kind === "tool.call"));
+  const trace = latest.events!.find(event => event.traceId)!.traceId;
+  const traceUrl = "/api/events?trace=" + encodeURIComponent(trace!);
+  const scopedPage = await (await fetch(service.consoleUrl + traceUrl)).json() as ConsoleHistoryPage;
+  assert.equal(scopedPage.events.length, eventPageSize);
+  assert.ok(scopedPage.events.every(event => event.traceId === trace));
+  assert.doesNotMatch(JSON.stringify(scopedPage), /fixture-only|console-test/);
   const cursor = latest.events!.at(-1)!.id;
   const historyUrl = "/api/events?before=" + encodeURIComponent(cursor);
   const firstPage = await (await fetch(service.consoleUrl + historyUrl)).json() as ConsoleHistoryPage;
@@ -69,6 +75,8 @@ test("service restart keeps bounded console event history and a stable indexed c
     assert.doesNotMatch(raw as string, new RegExp(privateInput + "|" + privateOutput));
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT event FROM console_events WHERE seq < ? ORDER BY seq DESC LIMIT ?").all(1999, 51);
     assert.match(JSON.stringify(plan), /SEARCH.+INTEGER PRIMARY KEY/);
+    const scopedPlan = db.prepare("EXPLAIN QUERY PLAN SELECT event FROM console_events WHERE json_extract(event, '$.traceId') = ? AND seq < ? ORDER BY seq DESC LIMIT ?").all(trace, 1999, 51);
+    assert.match(JSON.stringify(scopedPlan), /SEARCH.+console_events_trace/);
   } finally {
     db.close();
   }
@@ -77,6 +85,11 @@ test("service restart keeps bounded console event history and a stable indexed c
   const recentAfter = await (await fetch(service.consoleUrl + "/api/snapshot")).json() as ConsoleSnapshot;
   assert.deepEqual(recentAfter.events, latest.events);
   await admit(service, "second");
+  const scopedAfterRestart = await (await fetch(service.consoleUrl + traceUrl)).json();
+  assert.deepEqual(scopedAfterRestart, scopedPage);
+  const scopedEarlier = await (await fetch(service.consoleUrl + traceUrl + "&before=" + encodeURIComponent(scopedPage.nextCursor!))).json() as ConsoleHistoryPage;
+  assert.equal(scopedEarlier.events.length, eventPageSize);
+  assert.ok(scopedEarlier.events.every(event => event.traceId === trace && !scopedPage.events.some(other => other.id === event.id)));
   const samePage = await (await fetch(service.consoleUrl + historyUrl)).json();
   assert.deepEqual(samePage, firstPage);
   const nextPage = await (await fetch(service.consoleUrl + "/api/events?before=" + encodeURIComponent(firstPage.nextCursor!))).json() as ConsoleHistoryPage;
