@@ -39,7 +39,10 @@ export async function startService(options: ServiceOptions) {
     dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, eventHistory,
     resources: role => {
       const { indexPaths, guidance, hooks, ...sdk } = knowledge.session(role);
-      return { sdk, indexes: [guidance, ...indexPaths.map(path => "Use SDK Read when needed for this index: " + path)], hooks };
+      return {
+        sdk, indexes: [guidance, ...indexPaths.map(path => "Use SDK Read when needed for this index: " + path)],
+        hooks, principles: knowledge.principles
+      };
     }
   });
   const web = options.console && eventHistory && await startConsole({

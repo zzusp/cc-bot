@@ -11,12 +11,12 @@ import type { ConsoleHistory } from "./console/history.ts";
 import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
 import { formatRoleGuidance, formatTurn } from "./turn.ts";
-import type { Turn } from "./turn.ts";
+import type { RolePrinciple, Turn } from "./turn.ts";
 
 export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks"> {
   channels: ChannelGateway;
   ledger: TaskLedger;
-  resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"] };
+  resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[] };
   run?: typeof runRole;
   eventHistory?: ConsoleHistory;
 }
@@ -30,12 +30,14 @@ type Assistance = {
 };
 
 type Decision = {
-  action: "reply" | "work" | "control" | "close" | "follow_up" | "assist" | "ignore";
+  action: "reply" | "work" | "control" | "close" | "follow_up" | "assist" | "correct" | "ignore";
   text?: string;
   taskId?: string;
   title?: string;
   instruction?: string;
   expectedAt?: string;
+  outboundQuery?: string;
+  correction?: { receiptId: string; replacement?: string };
   artifact?: { name: string; kind: "image" | "file" };
   followUp?: FollowUp;
   assistance?: Assistance;
@@ -46,10 +48,14 @@ const decisionSchema = {
   type: "object",
   required: ["action"],
   properties: {
-    action: { enum: ["reply", "work", "control", "close", "follow_up", "assist", "ignore"] },
+    action: { enum: ["reply", "work", "control", "close", "follow_up", "assist", "correct", "ignore"] },
     text: { type: "string" }, taskId: { type: "string" }, title: { type: "string" },
-    instruction: { type: "string" }, expectedAt: { type: "string" },
+    instruction: { type: "string" }, expectedAt: { type: "string" }, outboundQuery: { type: "string" },
     controlAction: { enum: ["close", "follow_up"] },
+    correction: {
+      type: "object", required: ["receiptId"],
+      properties: { receiptId: { type: "string" }, replacement: { type: "string" } }, additionalProperties: false
+    },
     artifact: { type: "object", required: ["name", "kind"], properties: { name: { type: "string" }, kind: { enum: ["image", "file"] } }, additionalProperties: false },
     followUp: {
       type: "object", required: ["kind", "nextStep", "assignee", "checkAt"],
@@ -86,7 +92,18 @@ const reviewSchema = {
   additionalProperties: false
 };
 
-const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. If the current request directs a close or supplies a complete follow-up but the target needs research, choose control and give controlAction, the reason or followUp plan, and how to identify the task. Control can resolve and apply that exact decision in one pass; do not use controlAction for a status question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Bot tasks do not belong to a conversation. Use task facts to match, not sender or origin. An internal match does not authorize quoting or sending another conversation\u0027s records. Reply to the source that asked. Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time.";
+const dispatchGuide = [
+  "Router decides whether to reply, wait, advance a task, or do nothing. Control finds facts; Work executes business actions.",
+  "For a progress question, combine the active request and its conversation or quote with matching task status, Work findings, review, and delivery receipts. Answer what's done and what's still needed. Ask Control to find missing facts across the available refs and keywords, not the requester to find task IDs. Distinguish live Work notes from checked results. If a fact is still missing, say which one. A question alone does not reopen Work.",
+  "If the request directs a close or supplies a complete follow-up and the target needs research, choose control. Give controlAction, the reason or followUp plan, and how to identify the task. Control can resolve and apply that exact decision in one pass; do not use controlAction for a status question.",
+  "For new work, write a brief acknowledgment in the requester's language in text. When enough is known, include a natural estimated completion in that acknowledgment and return expectedAt as an ISO timestamp with timezone for the ledger. Use the requested deadline if feasible; clarify scope instead of making up an estimate.",
+  "For an existing task, apply supplements or changes to the same Work. Set text only if acknowledgment, a useful change in plan, or a focused question is warranted. Related consecutive supplements need not each get a reply; choose ignore for chatter or updates that need no action. Ask about a concrete blocking question when it first matters rather than waiting.",
+  "Post routine business Issue/PR progress in the corresponding Issue/PR discussion, not a group chat. Delegate an authorized posting to Work; only answer in chat when the conversation calls for it, such as when somebody explicitly asks for progress there.",
+  "When facts show that a prior bot message in this conversation is wrong, decide whether to retract it alone or retract and replace it. Choose correct with the observed receiptId; include replacement only to send the corrected content. Use control with outboundQuery (a phrase or the empty string for recent sends) to find a matching sent message when not quoted.",
+  "Bot tasks do not belong to a conversation. Use task facts to match, not sender or origin. An internal match does not authorize quoting or sending another conversation's records. Reply to the source that asked.",
+  "Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded.",
+  "Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time."
+].join("\n");
 const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -95,11 +112,12 @@ const sourceOf = ({ message }: InboxEntry): SourceRef =>
 const quoteOf = (entry: InboxEntry) => entry.message.replyTo
   ? { ...sourceOf(entry), messageId: entry.message.replyTo } : undefined;
 const requestReference = (entry: InboxEntry) => "Original channel request: " +
-  JSON.stringify({ source: sourceOf(entry), revision: entry.message.revision, quote: quoteOf(entry) });
+  JSON.stringify({ source: sourceOf(entry), revision: entry.message.revision, kind: entry.message.kind,
+    occurredAt: entry.message.occurredAt, quote: quoteOf(entry) });
 const operationOf = ({ message }: InboxEntry) =>
   id([message.channel, message.conversationId, message.messageId, message.revision]);
 const traceOf = (entry: InboxEntry) => id(["inbox", entry.sequence, operationOf(entry)]);
-const inConversation = (a: SourceRef, b: SourceRef) =>
+const inConversation = (a: Pick<SourceRef, "channel" | "conversationId">, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId;
 const taskSummary = (task: Task) => ({
   id: task.id, title: task.title, status: task.phase, updatedAt: task.updatedAt,
@@ -197,6 +215,8 @@ export class CCApplication {
     const operation = operationOf(entry), traceId = traceOf(entry);
     if (!original() || store.receipt(operation + ":reply") || store.receipt(operation + ":assistance")) return acknowledge();
     const source = sourceOf(entry), reference = requestReference(entry);
+    const archive = () => this.#outboundEvidence(source, entry.message.replyTo, intent.outboundQuery);
+    const history = this.#sourceHistory(entry);
     const snapshot = () => intent.candidates.flatMap(match => {
       const task = this.ledger.task(match.id);
       return task ? [{ task, evidence: this.#controlEvidence(task, source, match.exact, match.quote) }] : [];
@@ -210,7 +230,7 @@ export class CCApplication {
             ? "Identify the one task for the already decided " + intent.operation.action +
               " operation. Return its recorded task ID and why it matches; if unclear, return the evidence without a task ID. " + intent.instruction
             : intent.instruction,
-          message: text, evidence: [reference, ...snapshot().map(x => x.evidence)]
+          message: text, history, evidence: [reference, ...snapshot().map(x => x.evidence), ...archive()]
         }, { taskId: intent.taskId, traceId, schema: intent.operation ? controlTargetSchema : undefined });
         if (intent.taskId) this.ledger.record(intent.taskId, {
           id: operation + ":control-session", kind: "link-session", role: "control", sessionId: checked.sessionId
@@ -248,8 +268,8 @@ export class CCApplication {
       objective: operationResult
         ? "Communicate the recorded Control operation result to the original requester when appropriate. Do not repeat the operation."
         : "Use the completed Control lookup to address this exact original question, not any newer message.",
-      message: text, evidence: [
-        reference, ...facts.map(x => x.evidence),
+      message: text, history, evidence: [
+        reference, ...facts.map(x => x.evidence), ...archive(),
         ...this.#recipientEvidence([source, ...(quote ? [quote] : []), ...candidates.flatMap(task => task.sources)]),
         "Control answered the original request above at " + result.at + ". An observed Work excerpt is not a verified outcome.",
         result.text, ...(operationResult ? [operationResult] : [])
@@ -396,8 +416,8 @@ export class CCApplication {
     const quoteSource = quoteOf(entry);
     const quote = quoteSource ? this.ledger.tasksForMessage(quoteSource) : [];
     const local = new Set(this.ledger.tasksInScope(source).map(task => task.id));
-    const clues = [text, entry.message.replyTo ? this.channels.store.message(source.channel,
-      source.conversationId, entry.message.replyTo)?.message.text ?? "" : ""].join(" ");
+    const history = this.#sourceHistory(entry);
+    const clues = [text, ...history].join(" ");
     const terms = [...new Set(normalized(clues).match(/[a-z0-9_-]{2,}|[\p{Script=Han}]{2}/gu) ?? [])];
     const candidatesByTitle = this.ledger.tasks().map(task => {
       const keys = normalized(task.id + " " + task.title);
@@ -408,15 +428,16 @@ export class CCApplication {
     const candidates = [...new Map([...exact, ...quote, ...candidatesByTitle].map(task => [task.id, task])).values()];
     const recipients = this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []),
       ...candidates.filter(task => local.has(task.id)).flatMap(task => task.sources)]);
-    const turn: Turn = { objective: "Understand and process this channel message.", message: text,
-      evidence: [...candidates.map(task => local.has(task.id) ? describe(task) : JSON.stringify(taskIdentity(task))),
-        requestReference(entry), ...recipients] };
+    const turn: Turn = { objective: "Understand and process this channel message.", message: text, history,
+      evidence: [...candidates.map(task => this.#controlEvidence(task, source,
+        exact.some(item => item.id === task.id), quote.some(item => item.id === task.id))),
+        requestReference(entry), ...recipients, ...this.#outboundEvidence(source, entry.message.replyTo)] };
     const traceId = traceOf(entry);
     const decision = await this.#askRouter(turn, undefined, { traceId }, entry.handedOffAt);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
       this.channels.store.deferControl(entry.sequence, {
-        taskId: selected?.id,
+        taskId: selected?.id, outboundQuery: decision.outboundQuery,
         operation: decision.controlAction === "close" ? { action: "close", reason: decision.text }
           : decision.controlAction === "follow_up" && decision.followUp ? { action: "follow_up", plan: decision.followUp } : undefined,
         instruction: decision.instruction ?? "Find the appropriate recorded task and latest facts for this request. Combine the available independent facts and return a concise evidence summary.",
@@ -436,22 +457,23 @@ export class CCApplication {
     if (decision.action === "ignore") return true;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
     const operation = operationOf(entry), traceId = traceOf(entry);
-    if (decision.action === "work") {
+    if (decision.action === "correct" && decision.correction) {
+      await this.#correct(source, decision.correction, task, traceId);
+    } else if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
       if (!isNew) this.ledger.record(task.id, { kind: "add-source", source, requirement: true });
-      if (isNew && decision.expectedAt) this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
-      if (isNew && decision.text) await this.#reply(source, decision.text, operation + ":ack", task, false, undefined, traceId);
+      task = await this.#acknowledgeWork(task, source, operation, decision, traceId);
       this.#event("work.handoff", "Router delegated to Work", "work", task.id, undefined, { traceId });
       const attachments = await this.#materialize(entry, task.id);
       this.#startWork(task, decision.instruction ?? text, undefined, attachments, traceId);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
+      if (decision.text) await this.#reply(source, decision.text, operation + ":reply", task, false, undefined, traceId);
     } else if (decision.action === "assist" && decision.assistance) {
-      const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
       if (!task.source) task = this.ledger.record(task.id, {kind:"add-source",source});
-      if (isNew && decision.expectedAt) this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
+      task = await this.#acknowledgeWork(task, source, operation, decision, traceId);
       await this.#assist(task, task.source ?? source, decision.assistance, operation + ":assistance", traceId);
     } else if (decision.action === "close" && task) {
       this.ledger.record(task.id, {kind:"close",reason:decision.instruction ?? decision.text ?? "No work remains"});
@@ -464,13 +486,49 @@ export class CCApplication {
     return true;
   }
 
+  async #acknowledgeWork(task: Task, source: SourceRef, operation: string, decision: Decision, traceId?: string) {
+    if (decision.expectedAt) task = this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
+    const reply = decision.text?.trim();
+    if (reply) await this.#reply(source, reply, operation + ":ack", task, false, undefined, traceId);
+    return task;
+  }
+
+  async #correct(source: SourceRef, correction: NonNullable<Decision["correction"]>, task?: Task, traceId?: string) {
+    const target = this.channels.store.receipt(correction.receiptId);
+    const recalled = target && inConversation(target, source) ? await this.channels.recall(target.id) : undefined;
+    const confirmed = recalled?.state === "recalled";
+    this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", task?.id,
+      undefined, { traceId });
+    const replacement = correction.replacement?.trim();
+    if (confirmed && replacement) {
+      await this.#reply({ ...source, messageId: recalled.originalReplyTo ?? source.messageId },
+        replacement, id([recalled.id, "replacement"]), task, false, undefined, traceId);
+    }
+  }
+
+  #sourceHistory(entry: InboxEntry) {
+    const quote = quoteOf(entry);
+    const message = quote && this.channels.store.message(quote.channel, quote.conversationId, quote.messageId, true)?.message;
+    return message ? ["Quoted message: " + message.text] : [];
+  }
+
+  #outboundEvidence({ channel, conversationId }: SourceRef, messageId?: string, text?: string) {
+    const receipts = [
+      ...(messageId ? this.channels.store.outbound(channel, conversationId, { messageId }) : []),
+      ...(text === undefined ? [] : this.channels.store.outbound(channel, conversationId, { text }))
+    ];
+    return [...new Map(receipts.map(receipt => [receipt.id, receipt])).values()].map(receipt => "Bot send in this conversation: " +
+      JSON.stringify({ receiptId: receipt.id, messageId: receipt.messageId, state: receipt.state, text: receipt.sentText?.slice(0, 600) }));
+  }
+
   #controlEvidence(task: Task, source: SourceRef, exact: boolean, quote: boolean) {
     const sources = task.sources.filter(ref => inConversation(ref, source));
     const nativeWorkObservation = sources.length && task.phase === "running" && !task.interruption
       ? this.#workObservations.get(task.id) : undefined;
     const recentReceipts = this.ledger.recentReceiptsInScope(task.id, source).map(receipt => ({
       id: receipt.id, purpose: receipt.purpose, outcome: receipt.outcome, at: receipt.at,
-      final: receipt.final, messageId: receipt.messageId, workEventId: receipt.workEventId
+      final: receipt.final, messageId: receipt.messageId, workEventId: receipt.workEventId,
+      channelState: this.channels.store.receipt(receipt.id)?.state
     }));
     return JSON.stringify({
       ...(sources.length ? taskSummary(task) : taskIdentity(task)),
@@ -769,7 +827,7 @@ export class CCApplication {
       let relayIssued = false;
       const options: RoleRunOptions = {
         role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
-        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes }),
+        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         hooks: input.relay ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async () => {
           if (relayIssued) return { decision: "block", reason: "This peer handoff has already been attempted." };

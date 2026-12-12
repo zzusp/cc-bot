@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { Role } from "../runtime.ts";
+import type { RolePrinciple } from "../turn.ts";
 
 type SessionKnowledge = Pick<Options, "additionalDirectories" | "plugins" | "skills"> & {
   indexPaths: string[];
@@ -18,6 +19,7 @@ export interface Knowledge {
   contactsEntriesDir: string;
   contactsIndexPath: string;
   skillsDir: string;
+  principles: readonly RolePrinciple[];
   refreshIndexes(): Promise<void>;
   session(role: Role): SessionKnowledge;
 }
@@ -76,6 +78,31 @@ function isEntry(directory: string, file: string) {
   return name === basename(name) && name.endsWith(".md");
 }
 
+const principleRoles = new Set<string>(["router", "control", "work", "review"]);
+
+async function readPrinciples(path: string): Promise<RolePrinciple[]> {
+  const source = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  let scope: Role[] | "shared" | undefined;
+  const principles: RolePrinciple[] = [];
+  for (const raw of source.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith("## ")) {
+      const heading = line.slice(3).toLowerCase();
+      const roles = heading.split(",").map(role => role.trim());
+      scope = heading === "shared" ? "shared" : roles.every(role => principleRoles.has(role)) ? roles as Role[] : undefined;
+    } else if (line.startsWith("#")) {
+      scope = undefined;
+    } else if (scope && line.startsWith("- ")) {
+      const text = line.slice(2).trim();
+      if (text) principles.push(scope === "shared" ? { text } : { text, roles: scope });
+    }
+  }
+  return principles;
+}
+
 export async function openKnowledge(dataDir: string): Promise<Knowledge> {
   const root = resolve(dataDir, "knowledge");
   const memoryDir = join(root, "memory");
@@ -101,10 +128,10 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
     await Promise.all([refreshMemory(), refreshContacts()]);
   }
 
-  await refreshIndexes();
+  const [principles] = await Promise.all([readPrinciples(join(memoryDir, "principles.md")), refreshIndexes()]);
   return {
     memoryDir, memoryEntriesDir, memoryIndexPath, contactsDir, contactsEntriesDir, contactsIndexPath,
-    skillsDir, refreshIndexes,
+    skillsDir, principles, refreshIndexes,
     session(role) {
       const router = role === "router";
       return {
