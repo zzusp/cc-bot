@@ -31,6 +31,13 @@ test("the operator CLI drains existing work, preserves new ingress and resumes w
   const options: ServiceOptions = {
     dataDir, workspace: dataDir, adapters: [],
     async run(_options, turn) {
+      if (turn.objective.startsWith("Process this numbered batch")) {
+        const batch: { position: number; text: string }[] = JSON.parse(turn.message);
+        routed.push(...batch.map(entry => entry.text));
+        return { sessionId: "router", text: "", durationMs: 1, output: {
+          action: "batch", decisions: batch.map(({ position }) => ({ position, decision: { action: "ignore" } }))
+        } };
+      }
       routed.push(turn.message);
       return { sessionId: "router", text: "", output: { action: "ignore" }, durationMs: 1 };
     }

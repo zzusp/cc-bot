@@ -16,6 +16,13 @@ const result = (sessionId: string, text = "", output?: unknown) => ({
   usage: {inputTokens: 20, outputTokens: 5}
 });
 
+type BatchInput = { position: number; text: string; source: { conversationId: string; messageId: string }; taskIdIfNew: string };
+const readBatch = (turn: { objective: string; message: string }): BatchInput[] | undefined =>
+  turn.objective.startsWith("Process this numbered batch") ? JSON.parse(turn.message) as BatchInput[] : undefined;
+const ignoreBatch = (batch: BatchInput[]) => ({
+  action: "batch", decisions: batch.map(({ position }) => ({ position, decision: { action: "ignore" } }))
+});
+
 const message = (messageId: string, text: string, replyTo?: string): InboundMessage => ({
   channel: "fixture", conversationId: "test-room", messageId, text, replyTo,
   occurredAt: Date.now(), senderId: "operator", revision: "1", kind: "message"
@@ -101,10 +108,11 @@ test("channel → Router → Work → review → original Work → confirmed del
 
 test("model quota pauses Router but does not lose intake", async t => {
   let calls = 0;
-  const f = await fixture(t, async () => {
+  const f = await fixture(t, async (_options, turn) => {
     calls++;
     if (calls === 1) throw new RoleRunError("rate_limit", "quota");
-    return result("router", "", { action: "ignore" });
+    const batch = readBatch(turn);
+    return result("router", "", batch ? ignoreBatch(batch) : { action: "ignore" });
   });
   f.channels.receive(message("quota", "First"));
   await assert.rejects(f.app.poll(), /rate_limit/);
@@ -114,7 +122,7 @@ test("model quota pauses Router but does not lose intake", async t => {
   assert.equal(calls, 1);
   f.ledger.setModelAvailability("available");
   assert.equal(await f.app.poll(), 2);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
 });
 
 test("Control sees a bounded current Work observation, not a completion or a child transcript", async t => {
@@ -243,6 +251,11 @@ test("quota stops queued review and patrol, then resumes results and stored mess
       failingRouter.resolve();
       await fail.promise;
       throw new RoleRunError("rate_limit", "quota");
+    }
+    const batch = readBatch(turn);
+    if (batch) {
+      received.push(...batch.map(entry => entry.text));
+      return result("router", "", ignoreBatch(batch));
     }
     received.push(turn.message);
     return result("router", "", { action: "ignore" });
