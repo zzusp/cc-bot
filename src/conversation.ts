@@ -9,7 +9,12 @@ async function* messages(readable: Readable): AsyncGenerator<SDKUserMessage> {
 
 export function openConversation(options: Omit<SessionOptions, "input">) {
   const inputs = new Readable({ objectMode: true, read() {} });
-  const session = startSession({ ...options, input: messages(inputs) });
+  const parent = options.abortController?.signal;
+  const controller = parent && new AbortController();
+  const abort = () => controller?.abort(parent?.reason);
+  if (parent?.aborted) abort();
+  const session = startSession({ ...options, abortController: controller, input: messages(inputs) });
+  parent?.addEventListener("abort", abort, { once: true });
 
   return {
     session,
@@ -25,6 +30,7 @@ export function openConversation(options: Omit<SessionOptions, "input">) {
       inputs.push(null);
     },
     close() {
+      parent?.removeEventListener("abort", abort);
       inputs.destroy();
       session.close();
     }
