@@ -24,7 +24,7 @@ export interface Knowledge {
   session(role: Role): SessionKnowledge;
 }
 
-const memoryGuidance = "Use the shared index when prior facts matter; read only relevant entries. Maintain lasting team conventions in the existing Markdown entry with native Read, Write or Edit. Keep one short lookup description after the title. Never edit the generated index.";
+const memoryGuidance = "Use the shared index when prior facts matter; read only relevant entries. Maintain lasting team conventions in the existing Markdown entry with native Read, Write or Edit. Start each indexed Markdown record with a # Title and a > one-line lookup description. Update its record rather than editing the generated index.";
 const contactGuidance = "When a sender, form of address or responsible person matters, consult the private contact index and read the matching profile. Distinguish namesakes using verified actor IDs and evidence, not the same display name. Put only verified identity, responsibilities and lasting preferences in one Markdown file per person; link names or identities only when verified. Correct the same file with native Edit when the person corrects a fact. Temporary assignments belong in the task ledger; do not quote or attach the private profile in a channel.";
 
 const escapeLabel = (value: string) => value.replace(/[\\\[\]]/g, "\\$&");
@@ -139,6 +139,16 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
         indexPaths: router ? [memoryIndexPath, contactsIndexPath] : [memoryIndexPath],
         guidance: router ? memoryGuidance + "\n" + contactGuidance : memoryGuidance,
         hooks: {
+          ...(router && {
+            SessionStart: [{ matcher: "compact", hooks: [async () => {
+              const index = await readFile(contactsIndexPath, "utf8").catch(() => "");
+              const rows = index.split(/\r?\n/).filter(line => line.startsWith("- ["));
+              return rows.length ? { hookSpecificOutput: {
+                hookEventName: "SessionStart",
+                additionalContext: "Current private contacts index. Use these lookup entries to find the matching profile.\n" + rows.join("\n")
+              } } : {};
+            }] }]
+          }),
           PostToolUse: [{ matcher: "^(Write|Edit)$", hooks: [async event => {
             if (event.hook_event_name !== "PostToolUse") return {};
             const input = event.tool_input as { file_path?: unknown } | undefined;
