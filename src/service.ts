@@ -37,11 +37,11 @@ export async function startService(options: ServiceOptions) {
   const eventHistory = options.console ? new ConsoleHistory(join(dataDir, "console.sqlite")) : undefined;
   const app = new CCApplication({
     dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, eventHistory,
-    resources: role => {
+    resources: async role => {
       const { indexPaths, guidance, hooks, ...sdk } = knowledge.session(role);
       return {
         sdk, indexes: [guidance, ...indexPaths.map(path => "Use SDK Read when needed for this index: " + path)],
-        hooks, principles: knowledge.principles
+        hooks, principles: await knowledge.readPrinciples()
       };
     }
   });

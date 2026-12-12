@@ -19,7 +19,7 @@ export interface Knowledge {
   contactsEntriesDir: string;
   contactsIndexPath: string;
   skillsDir: string;
-  principles: readonly RolePrinciple[];
+  readPrinciples(): Promise<readonly RolePrinciple[]>;
   refreshIndexes(): Promise<void>;
   session(role: Role): SessionKnowledge;
 }
@@ -114,6 +114,7 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
   const manifestDir = join(plugin, ".claude-plugin");
   const memoryIndexPath = join(memoryDir, "index.md");
   const contactsIndexPath = join(contactsDir, "index.md");
+  const principlesPath = join(memoryDir, "principles.md");
 
   await Promise.all([memoryEntriesDir, contactsEntriesDir, skillsDir, manifestDir]
     .map((path) => mkdir(path, { recursive: true })));
@@ -128,10 +129,10 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
     await Promise.all([refreshMemory(), refreshContacts()]);
   }
 
-  const [principles] = await Promise.all([readPrinciples(join(memoryDir, "principles.md")), refreshIndexes()]);
+  await refreshIndexes();
   return {
     memoryDir, memoryEntriesDir, memoryIndexPath, contactsDir, contactsEntriesDir, contactsIndexPath,
-    skillsDir, principles, refreshIndexes,
+    skillsDir, refreshIndexes, readPrinciples: () => readPrinciples(principlesPath),
     session(role) {
       const router = role === "router";
       return {
