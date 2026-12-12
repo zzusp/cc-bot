@@ -40,4 +40,6 @@ Put short, standing directions that need to reach multiple roles in the instance
 - Record and check which environment actually handled the acceptance action.
 ```
 
-Each newly opened or resumed SDK session reads the current file and receives only the bullets that apply to its role. No service restart is needed for the next Work, Control or Review session to use an update. An SDK session that is already running keeps the system instructions it started with. Task input, channel history and the ordinary memory or contact bodies are not scanned for principles.
+A fresh SDK session reads the current file and receives only the bullets that apply to its role. A new Work, Control or Review session can use an update without a service restart. An already running SDK session can still use its existing system prompt.
+
+Resuming the same SDK session ID is not a fresh start, even after a service restart. The first resumed model request uses the SDK's saved system prompt, which can still contain the earlier principles. On the next natural foreground compaction in that resumed session, subsequent requests use the role-scoped principles loaded when the session resumed. This is separate from the SDK's native skill reload described above. Task input, channel history and the ordinary memory or contact bodies are not scanned for principles.
