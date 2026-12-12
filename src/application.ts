@@ -11,12 +11,12 @@ import type { ConsoleHistory } from "./console/history.ts";
 import type { RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
 import { formatRoleGuidance, formatTurn } from "./turn.ts";
-import type { Turn } from "./turn.ts";
+import type { RolePrinciple, Turn } from "./turn.ts";
 
 export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks"> {
   channels: ChannelGateway;
   ledger: TaskLedger;
-  resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"] };
+  resources?: (role: Role) => { sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[] };
   run?: typeof runRole;
   eventHistory?: ConsoleHistory;
 }
@@ -696,7 +696,7 @@ export class CCApplication {
       let relayIssued = false;
       const options: RoleRunOptions = {
         role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
-        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes }),
+        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         hooks: input.relay ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async () => {
           if (relayIssued) return { decision: "block", reason: "This peer handoff has already been attempted." };
