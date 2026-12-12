@@ -160,6 +160,7 @@ type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "wor
 type PeerRelay = { to: string; message: string; summary: string };
 type TraceScope = Pick<ConsoleEvent, "traceId" | "taskId">;
 type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId"> & { at: string | number };
+type ResidentRelay = { payload: PeerRelay; beginSend: () => boolean; toolUseId?: string; sent?: boolean };
 
 export class CCApplication {
   readonly #options: ApplicationOptions;
@@ -168,6 +169,8 @@ export class CCApplication {
   readonly #lastEvents: ConsoleEvent[] = [];
   readonly #activeRoles = new Map<Role, number>();
   readonly #workObservations = new Map<string, WorkObservation>();
+  readonly #liveWork = new Map<string, { name: string; runner: ReturnType<typeof openRoleRunner> }>();
+  #residentRelay?: ResidentRelay;
   readonly #receipts: { id: string; kind: "reply" | "delivery"; state: "prepared" | "sent" | "failed" | "unknown"; at: string }[] = [];
   #routerId?: string;
   #router?: ReturnType<typeof openRoleRunner>;
@@ -542,7 +545,10 @@ export class CCApplication {
       }
       this.#event("work.handoff", "Router delegated to Work", "work", task.id, undefined, { traceId });
       const attachments = await this.#materialize(entry, task.id);
-      this.#startWork(task, instruction, undefined, attachments, traceId);
+      if (isNew || !await this.#supplementWork(task.id, {
+        task: task.id, objective: instruction, message: text,
+        attachments, evidence: [requestReference(entry)]
+      }, traceId)) this.#startWork(task, instruction, undefined, attachments, traceId);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
       if (decision.text) await this.#reply(source, decision.text, operation + ":reply", task, false, undefined, traceId);
@@ -697,7 +703,7 @@ export class CCApplication {
   }
 
   #askRouter<T extends Decision | RouterBatch = Decision>(turn: Turn, handoff?: PeerHandoff,
-    scope?: TraceScope, handedOffAt?: number, batchMembers: readonly InboxEntry[] = []): Promise<T> {
+    scope?: TraceScope & { relay?: ResidentRelay }, handedOffAt?: number, batchMembers: readonly InboxEntry[] = []): Promise<T> {
     const next = this.#routerTurn.then(async () => {
       const startedAt = Date.now();
       const queueLabel = batchMembers.length ? "Router dequeued shared batch message" : "Router dequeued message";
@@ -707,15 +713,48 @@ export class CCApplication {
         this.#event("router.queue", queueLabel, "router", undefined, startedAt - entry.handedOffAt,
           { traceId: traceOf(entry), at: startedAt });
       }
-      const result = await this.#role("router", turn, {
-        traceId: scope?.traceId, resume: this.#routerId, schema: routerSchema, guidance: dispatchGuide, handoff
-      });
-      this.#routerId = result.sessionId;
-      writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
-      return result.output as T;
+      this.#residentRelay = scope?.relay;
+      try {
+        const result = await this.#role("router", turn, {
+          traceId: scope?.traceId, resume: this.#routerId, schema: routerSchema, guidance: dispatchGuide, handoff
+        });
+        this.#routerId = result.sessionId;
+        writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
+        return result.output as T;
+      } finally { this.#residentRelay = undefined; }
     });
     this.#routerTurn = next.catch(() => {});
     return next;
+  }
+
+  async #supplementWork(taskId: string, turn: Turn, traceId?: string): Promise<boolean> {
+    const work = this.#liveWork.get(taskId);
+    if (!work) return false;
+    const reference = "work-supplement:" + randomUUID();
+    const reservation = work.runner.reserveSupplement(reference);
+    if (!reservation) return false;
+    const relay: ResidentRelay = { beginSend: reservation.beginSend, payload: {
+      to: work.name, summary: "Original Work supplement", message: formatTurn({ ...turn, role: "work" }) + "\n" + reference
+    } };
+    try {
+      await this.#askRouter({
+        objective: "Deliver the already decided supplement to the original live Work using SendMessage, then return action ignore.",
+        message: "Send the supplement to " + work.name + ".", task: taskId
+      }, undefined, { traceId, taskId, relay });
+    } catch (error) {
+      if (error instanceof RoleRunError && error.availability && (!relay.toolUseId || relay.sent === false)) {
+        reservation.releaseUnsent();
+        throw error;
+      }
+      if (error instanceof RoleRunError && error.code === "refusal") {
+        this.#event("work.supplement", "Native supplement relay was refused", "router", taskId, undefined, { traceId });
+        if (!relay.toolUseId || relay.sent === false) reservation.preserveAfterRefusal();
+        return true;
+      }
+    }
+    if (relay.toolUseId && relay.sent !== false) return true;
+    reservation.releaseUnsent();
+    return false;
   }
 
   #workResultsRecovered = false;
@@ -744,7 +783,7 @@ export class CCApplication {
 
   #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[], traceId?: string,
     onStarted?: () => void): void {
-    this.#trackWork(task.id, async () => {
+    this.#trackWork(task.id, async hasLaterWork => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
       this.ledger.record(task.id, {kind:"start"});
@@ -763,6 +802,9 @@ export class CCApplication {
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
         if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "work", sessionId });
+        if (error instanceof RoleRunError && error.previousResult)
+          this.ledger.record(task.id, { kind: "work-complete", sessionId: error.previousResult.sessionId,
+            result: error.previousResult.text, instruction });
         this.ledger.record(task.id, { kind: "interrupted", sessionId, ...roleInterruption(error) });
         throw error;
       }
@@ -770,7 +812,13 @@ export class CCApplication {
       const completed = this.ledger.record(task.id, {kind:"work-complete",sessionId:workResult.sessionId,result:workResult.text,instruction});
       this.#event("work.recorded", "Work result persisted", "work", task.id, undefined,
         { id: "work:" + completed.work!.eventId, traceId });
-      await this.#finishWork(completed, traceId);
+      if (workResult.supplementInterruption) {
+        this.ledger.record(task.id, { kind: "interrupted", sessionId: workResult.sessionId, reason: workResult.supplementInterruption,
+          detail: workResult.supplementInterruption === "refused" ? "Native supplement relay was refused; the original Work result is preserved."
+            : "Native supplement consumption was not confirmed; the original Work result is preserved." });
+        return;
+      }
+      if (!hasLaterWork()) await this.#finishWork(completed, traceId);
     });
   }
 
@@ -851,9 +899,9 @@ export class CCApplication {
     }
   }
 
-  #trackWork(taskId: string, run: () => Promise<void>) {
+  #trackWork(taskId: string, run: (hasLaterWork: () => boolean) => Promise<void>) {
     const previous = this.#inFlight.get(taskId);
-    const work = (previous ?? Promise.resolve()).then(run).catch((error: unknown) => {
+    const work: Promise<void> = (previous ?? Promise.resolve()).then(() => run(() => this.#inFlight.get(taskId) !== work)).catch((error: unknown) => {
       this.#event("work.error",error instanceof RoleRunError ? error.code : "Work ended before completion","work",taskId);
     }).finally(() => {
       if (this.#inFlight.get(taskId) === work) this.#inFlight.delete(taskId);
@@ -934,19 +982,35 @@ export class CCApplication {
         role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
         resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
-        hooks: input.relay ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async () => {
-          if (relayIssued) return { decision: "block", reason: "This peer handoff has already been attempted." };
-          relayIssued = true;
-          return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: input.relay } };
+        hooks: input.relay || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
+          const residentRelay = role === "router" ? this.#residentRelay : undefined;
+          const payload = input.relay ?? residentRelay?.payload;
+          if (!payload) return {};
+          if (residentRelay) {
+            if (residentRelay.toolUseId || !residentRelay.beginSend())
+              return { decision: "block", reason: "The live supplement is no longer pending." };
+            if (event.hook_event_name === "PreToolUse") residentRelay.toolUseId = event.tool_use_id;
+          } else {
+            if (relayIssued) return { decision: "block", reason: "This peer handoff has already been attempted." };
+            relayIssued = true;
+          }
+          return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: payload } };
         }] }] } : resources?.hooks
       };
       const project = observeSdkEvents({ role, taskId: input.taskId, ...scope });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
         this.#recordEvents(project(event));
+        const relay = role === "router" ? this.#residentRelay : undefined;
+        if (relay?.toolUseId && event.type === "user" && Array.isArray(event.message.content) &&
+          event.message.content.some(block => block.type === "tool_result" && block.tool_use_id === relay.toolUseId)) {
+          const receipt = event.tool_use_result;
+          if (typeof receipt === "object" && receipt !== null && "success" in receipt && typeof receipt.success === "boolean")
+            relay.sent = receipt.success;
+        }
         if (input.taskId && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
         }
-        if (role === "work" && input.taskId && event.type === "assistant" && !event.parent_tool_use_id && !event.error) {
+        if (role === "work" && input.taskId && !input.relay && event.type === "assistant" && !event.parent_tool_use_id && !event.error) {
           const excerpt = event.message.content.flatMap(block => block.type === "text" ? [block.text] : [])
             .join("\n").trim().slice(0, 800);
           if (excerpt) this.#workObservations.set(input.taskId, { sessionId: event.session_id, observedAt: new Date().toISOString(), excerpt });
@@ -955,9 +1019,12 @@ export class CCApplication {
       const resident = role === "router" && !this.#options.run
         ? (this.#router ??= openRoleRunner(options)) : undefined;
       const handoff = !this.#options.run && input.handoff;
+      const liveWork = role === "work" && input.taskId && !input.relay && !this.#options.run
+        ? openRoleRunner(options) : undefined;
+      if (liveWork && input.taskId) this.#liveWork.set(input.taskId, { name: sessionName, runner: liveWork });
       let output: RoleResult;
       if (handoff) {
-        const receiver = resident ?? openRoleRunner(options);
+        const receiver = resident ?? liveWork ?? openRoleRunner(options);
         const from = handoff.from ?? "review";
         const reference = from + "-handoff:" + randomUUID();
         const summary = from === "control" ? "Control lookup result" : from === "work" ? "Work result"
@@ -975,6 +1042,9 @@ export class CCApplication {
         } finally {
           if (!resident) await receiver.close();
         }
+      } else if (liveWork) {
+        try { output = await liveWork.run(turn, observe); }
+        finally { await liveWork.close(); }
       } else {
         output = resident ? await resident.run(turn, observe) : await run(options, turn, observe);
       }
@@ -991,7 +1061,10 @@ export class CCApplication {
       if (error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
     } finally {
-      if (role === "work" && input.taskId) this.#workObservations.delete(input.taskId);
+      if (role === "work" && input.taskId && !input.relay) {
+        this.#liveWork.delete(input.taskId);
+        this.#workObservations.delete(input.taskId);
+      }
       this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 1) - 1);
     }
   }

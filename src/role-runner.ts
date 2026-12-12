@@ -15,25 +15,29 @@ export interface RoleResult {
   durationMs: number;
   firstOutputMs?: number;
   usage: { inputTokens: number; outputTokens: number };
+  supplementInterruption?: "unknown-effect" | "refused";
 }
 
 export class RoleRunError extends Error {
   readonly code: string;
   readonly availability?: "unavailable" | "quota";
   readonly sessionId?: string;
+  readonly previousResult?: RoleResult;
 
-  constructor(code: string, availability?: "unavailable" | "quota", sessionId?: string) {
+  constructor(code: string, availability?: "unavailable" | "quota", sessionId?: string, previousResult?: RoleResult) {
     super(code);
     this.name = "RoleRunError";
     this.code = code;
     this.availability = availability;
     this.sessionId = sessionId;
+    this.previousResult = previousResult;
   }
 }
 
 export function roleInterruption(error: unknown): { reason: InterruptionReason; detail?: string } {
   if (!(error instanceof RoleRunError)) return { reason: "disconnected" };
   const reason = error.code === "refusal" ? "refused"
+    : error.code === "unknown-effect" ? "unknown-effect"
     : error.availability === "quota" ? "model-quota"
     : error.availability === "unavailable" ? "model-unavailable" : "disconnected";
   return { reason, detail: error.code };
@@ -44,12 +48,24 @@ const providerAvailability = (error: string | undefined) => {
   if (error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "unknown") return "unavailable" as const;
 };
 
+const nativePeerWaitMs = 30_000;
+
+type ActiveSupplement = {
+  reference: string;
+  received: boolean;
+  attempted?: true;
+  refused?: true;
+  previous?: RoleResult;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 interface Pending {
   start: number;
   first?: number;
   error?: string;
   background: Map<string, { runId?: string; parallel: boolean; wakesRole: boolean }>;
   nativeWakePending?: boolean;
+  supplement?: ActiveSupplement;
   peer?: { reference: string; received: boolean; publisher: AbortController; sending?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
   observe?: Observer;
   resolve(result: RoleResult): void;
@@ -66,10 +82,16 @@ export function openRoleRunner(options: RoleRunOptions) {
     const turn = pending;
     pending = undefined;
     clearTimeout(turn?.peer?.timer);
+    clearTimeout(turn?.supplement?.timer);
     return turn;
   }
 
   function rejectTurn(turn: Pending, error: unknown) {
+    const supplement = turn.supplement;
+    if (error instanceof RoleRunError && supplement?.previous) {
+      const unknown = supplement.attempted && !supplement.received && !error.availability && error.code !== "refusal";
+      error = new RoleRunError(unknown ? "unknown-effect" : error.code, error.availability, error.sessionId, supplement.previous);
+    }
     if (!turn.peer) {
       turn.reject(error);
       return;
@@ -101,6 +123,12 @@ export function openRoleRunner(options: RoleRunOptions) {
             if (event.type === "system" && event.subtype === "init") turn.observe?.(event);
             continue;
           }
+        }
+        const supplement = turn.supplement;
+        if (supplement && event.type === "user" && event.origin?.kind === "peer" &&
+          event.origin.body?.includes(supplement.reference)) {
+          supplement.received = true;
+          clearTimeout(supplement.timer);
         }
         if (event.type === "stream_event" && event.event.type === "content_block_delta" && turn.first === undefined) {
           turn.first = performance.now() - turn.start;
@@ -140,12 +168,24 @@ export function openRoleRunner(options: RoleRunOptions) {
         }
         if (options.resume && event.num_turns === 0 && !event.result && event.structured_output === undefined) continue;
         if (turn.background.size || turn.nativeWakePending) continue;
-        take();
-        turn.resolve({
+        const result: RoleResult = {
           sessionId: event.session_id, output: event.structured_output, text: event.result,
           durationMs: performance.now() - turn.start, firstOutputMs: turn.first,
           usage: { inputTokens: event.usage.input_tokens, outputTokens: event.usage.output_tokens }
-        });
+        };
+        if (supplement && !supplement.received && !supplement.refused) {
+          supplement.previous = result;
+          supplement.timer ??= setTimeout(() => {
+            if (pending !== turn || turn.supplement !== supplement || supplement.received) return;
+            take();
+            closed = new RoleRunError("peer-not-received", undefined, sessionId);
+            handle.close();
+            turn.resolve(supplement.attempted ? { ...supplement.previous!, supplementInterruption: "unknown-effect" } : supplement.previous!);
+          }, nativePeerWaitMs);
+          continue;
+        }
+        take();
+        turn.resolve(supplement?.refused ? { ...result, supplementInterruption: "refused" } : result);
       }
       if (!closed) end(new RoleRunError("session-ended", providerAvailability(pending?.error), sessionId));
     } catch (error) {
@@ -166,7 +206,37 @@ export function openRoleRunner(options: RoleRunOptions) {
         handle.send(formatTurn(turn));
       });
     },
-    receivePeer(reference: string, send: (publisher: AbortController) => Promise<void>, observe?: Observer, waitMs = 30_000): Promise<RoleResult> {
+    reserveSupplement(reference: string) {
+      const turn = pending;
+      if (!turn || turn.supplement || (turn.peer && !turn.peer.received)) return undefined;
+      const supplement: ActiveSupplement = turn.supplement = { reference, received: false };
+      const waiting = () => pending === turn && turn.supplement === supplement && !supplement.received;
+      return {
+        beginSend() {
+          if (!waiting()) return false;
+          supplement.attempted = true;
+          return true;
+        },
+        releaseUnsent() {
+          if (!waiting()) return;
+          clearTimeout(supplement.timer);
+          turn.supplement = undefined;
+          if (supplement.previous) {
+            take();
+            turn.resolve(supplement.previous);
+          }
+        },
+        preserveAfterRefusal() {
+          if (!waiting()) return;
+          supplement.refused = true;
+          if (supplement.previous) {
+            take();
+            turn.resolve({ ...supplement.previous, supplementInterruption: "refused" });
+          }
+        }
+      };
+    },
+    receivePeer(reference: string, send: (publisher: AbortController) => Promise<void>, observe?: Observer, waitMs = nativePeerWaitMs): Promise<RoleResult> {
       if (closed) return Promise.reject(closed);
       if (pending) return Promise.reject(new Error("A role turn is still running"));
       return new Promise<RoleResult>((resolve, reject) => {
