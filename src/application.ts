@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway } from "./channels/index.ts";
-import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
+import type { DueNotice, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
@@ -13,7 +13,7 @@ import type { Role } from "./runtime.ts";
 import { formatRoleGuidance, formatTurn } from "./turn.ts";
 import type { RolePrinciple, Turn } from "./turn.ts";
 
-export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks"> {
+export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resume" | "outputFormat" | "resources" | "guidance" | "hooks" | "agents"> {
   channels: ChannelGateway;
   ledger: TaskLedger;
   resources?: (role: Role) => Promise<{ sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[] }>;
@@ -129,6 +129,7 @@ const dispatchGuide = [
 ].join("\n");
 const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
+const workControlAgent = "control-facts";
 const reviewReturnDisconnected = "Router did not receive the saved review result.";
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const sourceOf = ({ message }: InboxEntry): SourceRef =>
@@ -798,13 +799,7 @@ export class CCApplication {
     const sources = task.sources.filter(ref => inConversation(ref, source));
     const nativeWorkObservation = sources.length && task.phase === "running" && !task.interruption
       ? this.#workObservations.get(task.id) : undefined;
-    const recentReceipts = this.ledger.recentReceiptsInScope(task.id, source).map(receipt => {
-      const channelState = this.channels.store.receipt(receipt.id)?.state;
-      const outcome = channelState === "unknown" || channelState === "recall-unknown" ? "unknown"
-        : receipt.outcome === "unknown" ? channelState ?? "not-confirmed" : receipt.outcome;
-      return { id: receipt.id, purpose: receipt.purpose, outcome, at: receipt.at, final: receipt.final,
-        messageId: receipt.messageId, workEventId: receipt.workEventId, channelState };
-    });
+    const recentReceipts = this.ledger.recentReceiptsInScope(task.id, source).map(receipt => this.#receiptEvidence(receipt));
     return JSON.stringify({
       ...(sources.length ? taskSummary(task) : taskIdentity(task)),
       matchedBy: exact ? "request" : quote ? "quoted-message-or-sent-receipt" : sources.length ? "current-conversation-candidate" : "bot-ledger-candidate",
@@ -814,6 +809,37 @@ export class CCApplication {
       nativeWorkObservation: nativeWorkObservation?.sessionId === task.sessions.work ? nativeWorkObservation : undefined,
       recentReceipts
     });
+  }
+
+  #receiptEvidence(receipt: RecordedReceipt) {
+    const channelState = this.channels.store.receipt(receipt.id)?.state;
+    const outcome = channelState === "unknown" || channelState === "recall-unknown" ? "unknown"
+      : receipt.outcome === "unknown" ? channelState ?? "not-confirmed" : receipt.outcome;
+    return { id: receipt.id, purpose: receipt.purpose, outcome, at: receipt.at, final: receipt.final,
+      messageId: receipt.messageId, workEventId: receipt.workEventId, channelState };
+  }
+
+  #workControlFacts(taskId: string, requestedSource?: SourceRef) {
+    const task = this.ledger.task(taskId);
+    if (!task) return [];
+    const currentSource = (ref: SourceRef) => {
+      if (!task.sources.some(source => inConversation(source, ref) && source.messageId === ref.messageId)) return;
+      const entry = this.channels.store.message(ref.channel, ref.conversationId, ref.messageId, true);
+      return entry && !entry.disposition ? entry : undefined;
+    };
+    const source = requestedSource ?? task.source;
+    const active = source && currentSource(source);
+    const followUp = task.followUp?.plan;
+    return [JSON.stringify({
+      taskId, status: task.phase, updatedAt: task.updatedAt, expectedAt: task.expectedAt,
+      followUp: followUp && { kind: followUp.kind, checkAt: followUp.checkAt },
+      reviewed: task.review && { accepted: task.review.accepted, at: task.review.at },
+      interruption: task.interruption?.reason,
+      source: active && { ...sourceOf(active), revision: active.message.revision, occurredAt: active.message.occurredAt },
+      receipts: active && source ? this.ledger.recentReceiptsInScope(taskId, source)
+        .filter(receipt => inConversation(receipt.source, source) && currentSource(receipt.source))
+        .map(receipt => this.#receiptEvidence(receipt)) : []
+    })];
   }
 
   #observedRecipient({ channel, conversationId, messageId }: SourceRef) {
@@ -991,7 +1017,7 @@ export class CCApplication {
             ...(current.interruption?.reason === "unknown-effect"
               ? ["The prior turn's effect is unknown. Check what already happened before continuing; do not repeat it blindly."] : [])
           ]
-        }, { resume: current.sessions.work, taskId: task.id, traceId, handoff });
+        }, { resume: current.sessions.work, taskId: task.id, traceId, handoff, workSource: inputs[0] && sourceOf(inputs[0]) });
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
         if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "work", sessionId });
@@ -1187,7 +1213,7 @@ export class CCApplication {
     } catch { return; }
   }
 
-  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; receivedSessionEventId?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
+  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; receivedSessionEventId?: string; workSource?: SourceRef; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
     const preparingAt = role === "router" && input.traceId && this.#options.resources ? performance.now() : undefined;
     const resources = await this.#options.resources?.(role);
     if (preparingAt !== undefined) {
@@ -1207,11 +1233,8 @@ export class CCApplication {
     try {
       const sessionName = "cc-" + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12);
       let relayIssued = false;
-      const options: RoleRunOptions = {
-        role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
-        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
-        outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
-        hooks: input.relay || input.supplementRelay || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
+      const workTaskId = role === "work" && !input.relay ? input.taskId : undefined;
+      const relayHooks: RoleRunOptions["hooks"] = input.relay || input.supplementRelay || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
           const residentRelay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
           const payload = input.relay ?? residentRelay?.payload;
           if (!payload) return {};
@@ -1224,7 +1247,29 @@ export class CCApplication {
             relayIssued = true;
           }
           return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: payload } };
-        }] }] } : resources?.hooks
+        }] }] } : resources?.hooks;
+      const options: RoleRunOptions = {
+        role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
+        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
+        outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
+        agents: workTaskId ? { [workControlAgent]: {
+          description: "Get current read-only task status, source metadata, and confirmed or unconfirmed receipts for your assigned task.",
+          prompt: "You are the read-only Control facts specialist. Answer the question using only the provided facts. Point out what is not recorded.",
+          tools: [], omitClaudeMd: true, model: "inherit"
+        } } : undefined,
+        hooks: workTaskId ? { ...relayHooks, PreToolUse: [...(relayHooks?.PreToolUse ?? []), { matcher: "^Agent$", hooks: [async event => {
+          if (event.hook_event_name !== "PreToolUse") return {};
+          const request = event.tool_input as { subagent_type?: unknown };
+          if (request?.subagent_type !== workControlAgent) return {};
+          return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: {
+            subagent_type: workControlAgent, description: "Read recorded facts for the assigned task", fork_context: false, run_in_background: false,
+            prompt: formatTurn({
+              role: "control", objective: "Summarize current recorded facts for the assigned task.",
+              message: "Report task status, source metadata, and recent receipts. Distinguish confirmed delivery from other outcomes.",
+              task: workTaskId, currentFacts: this.#workControlFacts(workTaskId, input.workSource)
+            })
+          } } };
+        }] }] } : relayHooks
       };
       const project = observeSdkEvents({ role, taskId: input.taskId, ...scope });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
