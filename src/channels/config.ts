@@ -4,7 +4,7 @@ import type { DingTalkSubscription } from "./dingtalk.ts";
 
 export function configuredDingTalk(env: NodeJS.ProcessEnv) {
   if (!env.CC_DINGTALK_SELF_ID) return undefined;
-  const subscriptions = JSON.parse(env.CC_DINGTALK_SUBSCRIPTIONS ?? "[]") as DingTalkSubscription[];
+  const subscriptions = JSON.parse(env.CC_DINGTALK_SUBSCRIPTIONS ?? "[]") as (DingTalkSubscription & { recoverFrom?: string })[];
   const directPeers = Object.fromEntries(subscriptions.flatMap(sub => sub.kind === "direct"
     ? [[sub.conversationId, sub.peerId]] : []));
   const adapter = new DingTalkChannel({

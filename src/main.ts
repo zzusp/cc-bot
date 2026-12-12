@@ -57,7 +57,9 @@ if (feishu && env.CC_FEISHU_WEBHOOK_PORT) {
 }
 
 if (ding) for (const subscription of ding.subscriptions) {
-  const since = Date.now();
+  const recoverFrom = "conversationId" in subscription ? subscription.recoverFrom : undefined;
+  const since = recoverFrom === undefined ? Date.now() : Date.parse(recoverFrom);
+  if (!Number.isFinite(since)) throw new Error("DingTalk recoverFrom must be a timestamp, for example 2026-01-01T12:00:00Z.");
   const recover = "conversationId" in subscription
     ? () => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since) : undefined;
   void ding.adapter.listen(subscription, message => { service.channels.receive(message); }, {
