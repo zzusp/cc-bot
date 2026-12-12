@@ -10,6 +10,7 @@ type Request = {
   firstResponse?: Datum;
   firstContent?: Datum;
   streamEnd?: Datum;
+  toolArguments?: { callId: string; timing: Datum }[];
   providerTotalInputTokens?: number;
 };
 
@@ -34,7 +35,7 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
     id: string; at: string; role?: ConsoleRole; taskId?: string; traceId?: string; timing?: Datum
   })[] = [];
   for (const event of events) {
-    if (event.requestId && ["model.response", "model.first-content", "model.output", "model.end"].includes(event.kind)) {
+    if (event.requestId && ["model.response", "model.first-content", "model.output", "model.end", "model.tool-arguments"].includes(event.kind)) {
       const group = model.get(event.requestId) ?? [];
       group.push(event);
       model.set(event.requestId, group);
@@ -56,6 +57,10 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
     const sample = response ?? rows[0];
     const firstContent = rows.find(event => event.kind === "model.first-content");
     const streamEnd = rows.find(event => event.kind === "model.end");
+    const toolArguments = rows.flatMap(event => {
+      const timing = event.kind === "model.tool-arguments" && latency(event);
+      return timing && event.callId ? [{ callId: event.callId, timing }] : [];
+    });
     const usageBySource = (["provider", "sdk", "estimated"] as const).flatMap(source => measuredTokens(rows, source) ?? []);
     const provider = usageBySource.find(usage => usage.source === "provider");
     const total = provider?.inputTokens !== undefined && provider.cacheReadTokens !== undefined && provider.cacheWriteTokens !== undefined
@@ -64,6 +69,7 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
       requestId, at: sample.at, role: sample.role, taskId: sample.taskId, traceId: sample.traceId,
       firstResponse: response && latency(response), firstContent: firstContent && latency(firstContent),
       streamEnd: streamEnd && latency(streamEnd),
+      ...(toolArguments.length && { toolArguments }),
       providerTotalInputTokens: Number.isSafeInteger(total) ? total : undefined,
       usageBySource
     };
@@ -88,6 +94,6 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
 const traceStages = [
   "channel.received", "channel.inbox", "router.handoff", "router.queue", "router.resources", "role.start", "role.complete",
   "control.handoff", "work.handoff", "work.recorded", "peer.relay", "peer.received", "peer.complete",
-  "model.request", "model.response", "model.first-content", "model.end", "channel.send", "channel.ack",
+  "model.request", "model.response", "model.first-content", "model.tool-arguments", "model.end", "channel.send", "channel.ack",
   "channel.reply", "channel.delivery", "channel.assistance"
 ];
