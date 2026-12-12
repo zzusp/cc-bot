@@ -990,8 +990,10 @@ export class CCApplication {
     let judged = task;
     if (!task.review) {
       const current = this.ledger.task(task.id) ?? task;
-      const readSource = ({ channel, conversationId, messageId }: SourceRef) =>
-        this.channels.store.message(channel, conversationId, messageId, true);
+      const readSource = ({ channel, conversationId, messageId }: SourceRef) => {
+        const entry = this.channels.store.message(channel, conversationId, messageId, true);
+        return entry?.disposition === "refused" ? undefined : entry;
+      };
       const original = current.source && readSource(current.source);
       const updates = (current.requirementSources ?? []).map(readSource)
         .filter((entry): entry is InboxEntry => !!entry && entry.sequence !== original?.sequence);
