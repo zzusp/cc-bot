@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { script, page, style } from "./page.ts";
 import { projectTiming } from "./telemetry.ts";
+import type { FollowUp } from "../ledger/types.ts";
 
 export { observeSdkEvents, summarizeSdkEvent } from "./sdk.ts";
 
@@ -39,7 +40,10 @@ export interface ConsoleEvent {
 export interface ConsoleSnapshot {
   roles?: readonly { role: ConsoleRole; status: string; since?: string }[];
   inbox?: { queued: number; processing: number };
-  tasks?: readonly { id: string; title: string; status: string; updatedAt?: string; createdAt?: string; endedAt?: string }[];
+  tasks?: readonly {
+    id: string; title: string; status: string; updatedAt?: string; createdAt?: string; endedAt?: string;
+    waiting?: FollowUp["kind"];
+  }[];
   receipts?: readonly {
     id: string;
     kind: "reply" | "assistance" | "delivery";
@@ -91,9 +95,9 @@ function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean) {
       ? { queued: snapshot.inbox.queued, processing: snapshot.inbox.processing }
       : null,
     tasks: (snapshot.tasks ?? []).slice(0, eventPageSize)
-      .map(({ id, title, status, updatedAt, createdAt, endedAt }) => {
+      .map(({ id, title, status, updatedAt, createdAt, endedAt, waiting }) => {
         const elapsedMs = createdAt && endedAt ? Date.parse(endedAt) - Date.parse(createdAt) : undefined;
-        return { id, title, status, updatedAt,
+        return { id, title, status, updatedAt, waiting,
           ...(elapsedMs !== undefined && elapsedMs >= 0 && { createdAt, endedAt, elapsedMs }) };
       }),
     receipts: (snapshot.receipts ?? []).slice(0, eventPageSize)
