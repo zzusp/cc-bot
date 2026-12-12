@@ -319,3 +319,50 @@ test("Bot-wide discovery keeps status checks read-only and resumes the quoted or
   assert.deepEqual(resumed, [undefined, "helix-work"]);
   assert.deepEqual(f.ledger.tasks().map(task => task.id), [originalId]);
 });
+
+test("temporary review failure preserves Work and reaches Router without delivery", async t => {
+  const workRuns: (string | undefined)[] = [];
+  const notices: string[] = [];
+  let reviewRuns = 0;
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "work") {
+      workRuns.push(options.resume);
+      return result("original-work", "Committed Work result");
+    }
+    if (options.role === "review") {
+      reviewRuns++;
+      throw new RoleRunError("peer-not-received");
+    }
+    if (turn.objective.includes("this due item")) {
+      notices.push(turn.message);
+      return result("router", "", { action: "ignore" });
+    }
+    if (turn.objective.includes("passed temporary review"))
+      assert.fail("Unreviewed Work must never reach the delivery decision");
+    return result("router", "", { action: "work", title: "Original task" });
+  });
+  f.channels.receive(message("review-source", "Make the change"));
+  assert.equal(await f.app.poll(), 1);
+  await f.app.waitForWork();
+
+  const [task] = f.ledger.tasks();
+  assert.equal(task?.sessions.work, "original-work");
+  assert.equal(task?.work?.result, "Committed Work result");
+  assert.equal(task?.phase, "completed");
+  assert.equal(task?.review, undefined);
+  assert.equal(task?.delivery, undefined);
+  assert.equal(task?.interruption?.reason, "disconnected");
+  assert.match(task?.interruption?.detail ?? "", /Temporary review.*peer-not-received/);
+  assert.ok(f.app.snapshot().events?.some(e => e.kind === "review.error" && e.role === "review"));
+  assert.ok(!f.app.snapshot().events?.some(e => e.kind === "work.error"));
+  assert.deepEqual(f.sent, []);
+
+  const notice = await f.app.patrol();
+  assert.equal(notice?.kind, "interruption");
+  assert.equal(notice?.taskId, task?.id);
+  assert.equal(notices.length, 1);
+  assert.equal(await f.app.poll(), 0);
+  assert.equal(await f.app.patrol(), undefined);
+  assert.deepEqual(workRuns, [undefined]);
+  assert.equal(reviewRuns, 1);
+});
