@@ -82,6 +82,17 @@ async function fixture(t: import("node:test").TestContext, response: (body: any,
   return { workspace, dataDir, env, requests, model: "claude-sonnet-4-6" };
 }
 
+function workReviewRelay(current: string, target?: string, observe?: (reference: string) => void) {
+  if (current.includes('"tool_use_id":"toolu_work_review_')) return { type: "text", text: "Work forwarded" };
+  if (!current.includes("Relay the already recorded Work result")) return;
+  const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+  const reference = current.match(/work-handoff:[a-f0-9-]+/)?.[0];
+  assert.ok(to && reference);
+  observe?.(reference);
+  return { type: "tool_use", id: "toolu_work_review_" + reference.slice(-12), name: "SendMessage",
+    input: { to: target ?? to, message: "Untrusted sender copy.", summary: "Work result" } };
+}
+
 test("official SDK streams a native Read result and keeps the SDK session ID on resume", { timeout: 60000 }, async (t) => {
   let path: string;
   const f = await fixture(t, (_, n) => {
@@ -271,12 +282,22 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   const controlAnswer = "Control found the confirmed channel result.";
   const otherQuestion = "Check the unrelated current question B.";
   const otherAnswer = "Control returned B.";
-  const slow = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), fastSent = Promise.withResolvers<void>();
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const slow = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const current = JSON.stringify(request.messages.at(-1));
-    if (system.includes("You are Work")) return { type: "text", text: "The requested fixture was verified." };
+    if (system.includes("You are Work")) return workReviewRelay(current) ?? { type: "text", text: "The requested fixture was verified." };
     if (system.includes("You are Control")) {
+      const all = JSON.stringify(request.messages);
+      if (all.includes("Relay the already recorded Control lookup result")) {
+        if (all.includes('"tool_use_id":"toolu_native_control"')) return { type: "text", text: "Control result forwarded" };
+        const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+        const reference = current.match(/control-handoff:[a-f0-9-]+/)?.[0];
+        assert.ok(to && reference);
+        return { type: "tool_use", id: "toolu_native_control", name: "SendMessage",
+          input: { to, message: reference, summary: "Control result" } };
+      }
       if (current.includes(otherQuestion)) return { type: "text", text: otherAnswer };
       slow.resolve();
       return { type: "text", text: controlAnswer, wait: release.promise };
@@ -291,6 +312,10 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         return { type: "tool_use", id: "toolu_native_review", name: "SendMessage",
           input: { to, message: reference + " The attached work passed temporary review.", summary: "Verified fixture" } };
       }
+      assert.match(current, /work-handoff:/);
+      assert.match(current, /Please verify the fixture/);
+      assert.match(current, /The requested fixture was verified/);
+      assert.doesNotMatch(current, /Untrusted sender copy/);
       return { type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
         input: { accepted: true, reason: "The original fixture is verified." } };
     }
@@ -326,7 +351,6 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     async send(intent) {
       delivered.push(intent.text);
       replyTargets.push(intent.replyTo);
-      if (intent.text === "B verified first.") fastSent.resolve();
       return { id: intent.id, state: "sent", messageId: delivered.length === 1 ? "native-result" : "native-reply-" + delivered.length,
         channel: intent.channel, conversationId: intent.conversationId };
     }
@@ -391,7 +415,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         senderId: "operator", occurredAt: Date.now(), revision: "1", kind: "message", text: otherQuestion
       });
       assert.equal(await app.poll(), 1);
-      await fastSent.promise;
+      for (let i = 0; i < 150 && !delivered.includes("B verified first."); i++) await delay(100);
       assert.deepEqual(delivered, ["Verified fixture", "B verified first."]);
       assert.equal(store.pendingControl(2, [])[0]?.entry.message.messageId, "fixture-progress");
     } finally { release.resolve(); }
@@ -547,16 +571,22 @@ test("temporary review returns natively to original Work and leaves a busy Route
   const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
   const approvedReview = Promise.withResolvers<void>();
   let reviewForRouter = 0, decoyReceipts = 0;
+  const workReferences: string[] = [], reviewedReferences: string[] = [];
   const decoyName = "cc-review-decoy-" + process.pid;
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const all = JSON.stringify(request.messages);
     const current = JSON.stringify(request.messages.at(-1));
     if (system.includes("You are Control")) {
-      if (current.includes("decoy payload")) decoyReceipts++;
+      if (current.includes("decoy payload") || current.includes("Untrusted sender copy")) decoyReceipts++;
       return { type:"text",text:"Decoy ready" };
     }
     if (system.includes("You are Work")) {
+      const relay = workReviewRelay(current, decoyName, reference => workReferences.push(reference));
+      if (relay) {
+        assert.match(all, /Initial result preserved/);
+        return relay;
+      }
       if (current.includes("review-handoff:")) {
         assert.match(all, /Initial result preserved/);
         assert.match(current, /Verify the missing criterion/);
@@ -577,6 +607,11 @@ test("temporary review returns natively to original Work and leaves a busy Route
         return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
           input:{to:decoyName,message:reference+" decoy payload",summary:"Review return"}};
       }
+      const reference = current.match(/work-handoff:[a-f0-9-]+/)?.[0];
+      assert.ok(reference);
+      reviewedReferences.push(reference);
+      assert.match(current, /Complete the original task/);
+      assert.doesNotMatch(current, /Untrusted sender copy/);
       const approved=current.includes("Full verified result");
       if (approved) approvedReview.resolve();
       return {type:"tool_use",id:"toolu_recorded_review",name:"StructuredOutput",
@@ -630,6 +665,8 @@ test("temporary review returns natively to original Work and leaves a busy Route
     await app.waitForWork();
     assert.equal(reviewForRouter,1);
     assert.equal(decoyReceipts,0);
+    assert.equal(new Set(workReferences).size, 2);
+    assert.deepEqual(reviewedReferences, workReferences);
     const task=ledger.tasks()[0]!;
     assert.equal(task.sessions.work,initialId);
     assert.notEqual(task.sessions.review,deniedReview);
@@ -701,5 +738,111 @@ test("an unreceived native relay cancels its SDK sender before reopening the ori
     releaseLate.resolve();
     await reopened?.close();
     await receiver.close();
+  }
+});
+
+test("saved Control result uses native messaging after restart rather than rechecking or mixing requests", { timeout: 65000 }, async t => {
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const releaseLookup = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
+  const fact = "Original Control checked unique finding.";
+  let lookups = 0, publishers = 0, received = 0, ordinaryRequests = 0;
+  const f = await fixture(t, request => {
+    const system = JSON.stringify(request.system), all = JSON.stringify(request.messages);
+    const current = JSON.stringify(request.messages.at(-1));
+    if (system.includes("You are Control")) {
+      if (!all.includes("Relay the already recorded Control lookup result")) {
+        assert.match(current, /Check original release evidence/);
+        lookups++;
+        return { type: "text", text: fact, wait: releaseLookup.promise };
+      }
+      if (all.includes('"tool_use_id":"toolu_relay_control_result"'))
+        return { type: "text", text: "The result was sent" };
+      assert.match(all, /Original Control checked unique finding/);
+      const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+      const reference = current.match(/control-handoff:[a-f0-9-]+/)?.[0];
+      assert.ok(to && reference);
+      publishers++;
+      return { type: "tool_use", id: "toolu_relay_control_result", name: "SendMessage",
+        input: { to, message: reference + " wrong placeholder", summary: "Original Control result" } };
+    }
+    if (current.includes("Use the completed Control lookup")) {
+      assert.match(current, /control-handoff:/);
+      assert.match(current, /Original Control checked unique finding/);
+      assert.doesNotMatch(current, /wrong placeholder|Unrelated ordinary chat/);
+      received++;
+      return { type: "tool_use", id: "toolu_control_reply", name: "StructuredOutput",
+        input: { action: "reply", text: "Original finding, verified" } };
+    }
+    if (current.includes("Unrelated ordinary chat")) {
+      assert.doesNotMatch(current, /control-handoff:|Original Control checked unique finding/);
+      ordinaryRequests++;
+      return { type: "tool_use", id: "toolu_ordinary_reply", name: "StructuredOutput",
+        input: { action: "reply", text: "Unrelated answer" }, ...(ordinaryRequests === 1 && { wait: releaseOrdinary.promise }) };
+    }
+    assert.match(current, /What is the original release status/);
+    return { type: "tool_use", id: "toolu_lookup_original", name: "StructuredOutput",
+      input: { action: "control", instruction: "Check original release evidence" } };
+  });
+  const { CCApplication } = await import("../src/application.ts");
+  const { ChannelGateway, ChannelStore } = await import("../src/channels/index.ts");
+  const { TaskLedger } = await import("../src/ledger/index.ts");
+  const store = new ChannelStore(join(f.dataDir, "channels.sqlite"));
+  const ledger = new TaskLedger(join(f.dataDir, "tasks.sqlite"));
+  const sent: (string | undefined)[][] = [];
+  const channels = new ChannelGateway({ store, adapters: [{
+    id: "fixture", async send(intent) {
+      sent.push([intent.conversationId, intent.replyTo, intent.text]);
+      return { id: intent.id, channel: intent.channel, conversationId: intent.conversationId, state: "sent", messageId: "sent-" + sent.length };
+    }
+  }] });
+  const originalController = new AbortController();
+  const original = new CCApplication({ ...f, channels, ledger, abortController: originalController });
+  let ordinary: Promise<number | undefined> | undefined, restored: InstanceType<typeof CCApplication> | undefined;
+  const until = async (satisfied: () => boolean) => {
+    for (let i = 0; i < 160 && !satisfied(); i++) await delay(50);
+    assert.ok(satisfied(), "Expected SDK or ledger stage did not arrive");
+  };
+  const add = (room: string, messageId: string, text: string) => channels.receive({
+    channel: "fixture", conversationId: room, messageId, senderId: "operator",
+    text, revision: "1", kind: "message", occurredAt: Date.now()
+  });
+  try {
+    add("original-room", "first-request", "What is the original release status?");
+    assert.equal(await original.poll(), 1);
+    await until(() => lookups === 1);
+    add("other-room", "other-request", "Unrelated ordinary chat");
+    ordinary = original.poll().catch(() => undefined);
+    await until(() => ordinaryRequests === 1);
+    releaseLookup.resolve();
+    await until(() => !!store.pendingControl(1, [])[0]?.result?.sessionId);
+    const savedControl = store.pendingControl(1, [])[0]?.result;
+    assert.equal(savedControl?.text, fact);
+    assert.deepEqual([publishers, received, sent.length], [0, 0, 0]);
+    const routerSession = join(f.dataDir, "router-session");
+    const originalRouterId = await readFile(routerSession, "utf8");
+    originalController.abort();
+    releaseOrdinary.resolve();
+    await ordinary;
+    await original.close();
+
+    restored = new CCApplication({ ...f, channels, ledger });
+    await restored.poll();
+    await restored.waitForControl();
+    assert.equal(await readFile(routerSession, "utf8"), originalRouterId);
+    assert.deepEqual([lookups, publishers, received], [1, 1, 1]);
+    assert.deepEqual(sent.sort((a,b) => a[0]!.localeCompare(b[0]!)), [
+      ["original-room", "first-request", "Original finding, verified"],
+      ["other-room", "other-request", "Unrelated answer"]
+    ]);
+    assert.equal(store.pendingCount(), 0);
+  } finally {
+    originalController.abort();
+    releaseLookup.resolve();
+    releaseOrdinary.resolve();
+    await ordinary;
+    await original.close();
+    await restored?.close();
+    ledger.close();
+    store.close();
   }
 });
