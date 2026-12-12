@@ -50,6 +50,7 @@ export interface SessionOptions {
   abortController?: AbortController;
   maxTurns?: number;
   outputFormat?: Options["outputFormat"];
+  relayOnly?: boolean;
   resources?: Pick<Options, "additionalDirectories" | "plugins" | "skills">;
   hooks?: Options["hooks"];
   agents?: Options["agents"];
@@ -57,7 +58,7 @@ export interface SessionOptions {
 }
 
 export function startSession({
-  role, workspace, dataDir, input, model, resume, sessionName, env = process.env, abortController, maxTurns, outputFormat, resources, hooks, agents, guidance
+  role, workspace, dataDir, input, model, resume, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, resources, hooks, agents, guidance
 }: SessionOptions): Query {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
@@ -70,8 +71,8 @@ export function startSession({
     settings: { idleCompaction: false, switchModelsOnFlag: false },
     ...(resources && { additionalDirectories: resources.additionalDirectories, plugins: resources.plugins, skills: resources.skills }),
     systemPrompt: { type: "preset", preset: "claude_code", append: [profile.instructions, guidance].filter(Boolean).join("\n") },
-    tools: [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
-    allowedTools: ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel)],
+    tools: relayOnly ? ["SendMessage"] : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
+    allowedTools: relayOnly ? ["SendMessage"] : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel)],
     permissionMode: role === "work" || (role === "router" && resources) ? "acceptEdits" : "default",
     permissionPrompts: "none",
     includePartialMessages: true,

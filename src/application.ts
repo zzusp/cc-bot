@@ -1280,7 +1280,8 @@ export class CCApplication {
         }] }] } : resources?.hooks;
       const options: RoleRunOptions = {
         role, workspace, dataDir, model, env, abortController, resume: input.resume, sessionName,
-        resources: resources?.sdk, guidance: formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
+        relayOnly: !!input.relay, resources: input.relay ? undefined : resources?.sdk,
+        guidance: input.relay ? undefined : formatRoleGuidance({ role, guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         agents: workTaskId ? { [workControlAgent]: {
           description: "Get current read-only task status, source metadata, and confirmed or unconfirmed receipts for your assigned task.",
