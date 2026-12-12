@@ -186,3 +186,51 @@ test("a business schedule can be edited and stopped, and one revision wakes once
   assert.equal(duplicate.acknowledgedAt, at(6));
   assert.equal(db.nextDue(at(12)), undefined);
 });
+
+test("delivery requires approval; a current final failure becomes a Router interruption, not a send", t => {
+  const db = new TaskLedger(":memory:");
+  t.after(() => db.close());
+  for (const taskId of ["unreviewed", "returned", "approved", "reopened", "closed"]) {
+    db.createTask({ id: taskId, title: taskId, source, at: at(0) });
+    const workEventId = taskId + "-work";
+    db.record(taskId, { kind: "work-complete", id: workEventId, sessionId: taskId, result: taskId, at: at(1) });
+    if (taskId !== "unreviewed") db.record(taskId, {
+      kind: "review", sessionId: taskId + "-review", workEventId, accepted: taskId !== "returned", at: at(2)
+    });
+    db.recordReceipt({ id: taskId + "-final", taskId, source, final: true, workEventId, outcome: "unknown", at: at(3) });
+  }
+  db.record("reopened", { kind: "resume", at: at(4) });
+  db.record("reopened", { kind: "work-complete", id: "new-work", sessionId: "reopened", result: "new result", at: at(4) });
+  db.record("closed", { kind: "close", reason: "withdrawn", at: at(4) });
+
+  for (const taskId of ["unreviewed", "returned"]) {
+    const id = taskId + "-final";
+    db.recordReceipt({ id, taskId, source, outcome: "sent", messageId: id, at: at(5) });
+    assert.equal(db.receipt(id)?.outcome, "sent");
+  }
+  assert.deepEqual(db.pendingDeliveries().map(r => r.taskId).sort(), ["approved", "closed", "reopened"]);
+  for (const taskId of ["unreviewed", "returned"]) {
+    assert.throws(() => db.record(taskId, { kind: "delivered", receiptId: taskId + "-final" }), /approved review/);
+    assert.equal(db.task(taskId)?.phase, "completed");
+  }
+
+  for (const taskId of ["approved", "reopened", "closed"])
+    db.recordReceipt({ id: taskId + "-final", taskId, source, outcome: "failed", at: at(6) });
+  db.recordReceipt({ id: "progress", taskId: "approved", source, outcome: "failed", at: at(6) });
+  assert.equal(db.task("reopened")?.interruption, undefined);
+  assert.equal(db.task("closed")?.interruption, undefined);
+  assert.equal(db.task("approved")?.phase, "completed");
+  assert.equal(db.task("approved")?.review?.accepted, true);
+  const due = db.nextDue(at(7))!;
+  assert.equal(due.kind === "interruption" && due.reason, "delivery-failed");
+  assert.equal(due.taskId, "approved");
+  db.recordReceipt({ id: "approved-final", taskId: "approved", source, outcome: "failed", at: at(7) });
+  assert.equal(db.events("approved").filter(x => x.kind === "interrupted").length, 1);
+
+  db.recordReceipt({ id: "approved-final", taskId: "approved", source, outcome: "sent", messageId: "provider-confirmed", at: at(8) });
+  assert.deepEqual(db.pendingDeliveries().map(r => r.taskId), ["approved"]);
+  db.record("approved", { kind: "delivered", receiptId: "approved-final", at: at(8) });
+  assert.equal(db.task("approved")?.phase, "delivered");
+  assert.equal(db.task("approved")?.interruption, undefined);
+  assert.equal(db.nextDue(at(8)), undefined);
+});
