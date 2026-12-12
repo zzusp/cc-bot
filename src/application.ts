@@ -77,7 +77,7 @@ const reviewSchema = {
 };
 
 const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Reply to the source that asked. Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time.";
-const reviewGuide = "Compare the Work report to the original request and required evidence. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
+const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const sourceOf = ({ message }: InboxEntry): SourceRef =>
@@ -377,7 +377,7 @@ export class CCApplication {
     if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
-      if (!isNew) this.ledger.record(task.id, {kind:"add-source",source});
+      if (!isNew) this.ledger.record(task.id, { kind: "add-source", source, requirement: true });
       if (isNew && decision.expectedAt) this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
       if (isNew && decision.text) await this.#reply(source, decision.text, operation + ":ack", task);
       const attachments = await this.#materialize(entry, task.id);
@@ -549,9 +549,24 @@ export class CCApplication {
     const work = task.work!;
     let judged = task;
     if (!task.review) {
+      const current = this.ledger.task(task.id) ?? task;
+      const readSource = ({ channel, conversationId, messageId }: SourceRef) =>
+        this.channels.store.message(channel, conversationId, messageId, true);
+      const original = current.source && readSource(current.source);
+      const updates = (current.requirementSources ?? []).flatMap(source => {
+        const entry = readSource(source);
+        return entry && entry.sequence !== original?.sequence
+          ? ["Requirement update: " + JSON.stringify({ source, revision: entry.message.revision, text: entry.message.text })] : [];
+      });
       const review = await this.#role("review", {
         objective: "Review the Work result against the task.",
-        message: work.instruction ?? task.title, evidence: [work.result]
+        message: original?.message.text || (current.source ? "The original message text is unavailable." : current.title),
+        evidence: [
+          ...(original ? [requestReference(original)] : []),
+          ...updates,
+          ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
+          "Work result to verify: " + work.result
+        ]
       }, { taskId: task.id, schema: reviewSchema, guidance: reviewGuide });
       const verdict = review.output as {accepted:boolean;reason:string};
       this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});

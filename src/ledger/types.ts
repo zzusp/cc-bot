@@ -22,6 +22,7 @@ export interface Task {
   phase: TaskPhase;
   source?: SourceRef;
   sources: SourceRef[];
+  requirementSources?: SourceRef[];
   sessions: Partial<Record<SessionRole, string>>;
   createdAt: string;
   updatedAt: string;
@@ -41,7 +42,7 @@ export interface Task {
 }
 
 export type TaskEvent = (
-  | { kind: "add-source"; source: SourceRef }
+  | { kind: "add-source"; source: SourceRef; requirement?: true }
   | { kind: "link-session"; role: SessionRole; sessionId: string }
   | { kind: "start" }
   | { kind: "estimate"; expectedAt: string }

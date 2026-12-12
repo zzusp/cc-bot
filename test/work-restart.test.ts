@@ -94,7 +94,9 @@ for (const stage of ["running", "returned", "reviewed", "delivery-not-started", 
       }
       if (options.role === "review") {
         calls.push("review");
-        assert.equal(turn.message, stage === "running" ? "Inspect prior effects before next step" : "Verify exact condition");
+        assert.equal(turn.message, "Start");
+        assert.ok(turn.evidence?.includes("Assigned Work instruction: " +
+          (stage === "running" ? "Inspect prior effects before next step" : "Verify exact condition")));
         return result("after-restart-review", "", {accepted:true,reason:"Verified"});
       }
       if (turn.objective.startsWith("The attached work")) {

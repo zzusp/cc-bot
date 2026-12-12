@@ -339,6 +339,9 @@ export class TaskLedger {
           task.sources.push(event.source);
           task.source ??= event.source;
         }
+        if (event.requirement && !task.requirementSources?.some(source => sameSource(source, event.source))) {
+          (task.requirementSources ??= []).push(event.source);
+        }
         return;
       case "link-session":
         task.sessions[event.role] = event.sessionId;
