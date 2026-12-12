@@ -547,7 +547,10 @@ export class CCApplication {
         { role: "review", status: this.#activeRoles.get("review") ? "running" : "idle" }
       ],
       inbox: { queued: this.channels.store.pendingCount(), processing: Number(this.#busy) },
-      tasks: this.ledger.tasks().map(task => ({ id: task.id, title: task.title, status: task.phase, updatedAt: task.updatedAt })),
+      tasks: this.ledger.tasks().map(task => ({
+        id: task.id, title: task.title, status: task.phase, createdAt: task.createdAt, updatedAt: task.updatedAt,
+        endedAt: task.phase === "delivered" ? task.delivery?.at : task.phase === "closed" ? task.closure?.at : undefined
+      })),
       receipts: this.#receipts.slice().reverse(),
       events: this.#options.eventHistory?.page().events ?? this.#lastEvents.slice().reverse()
     };

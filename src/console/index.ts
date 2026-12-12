@@ -39,7 +39,7 @@ export interface ConsoleEvent {
 export interface ConsoleSnapshot {
   roles?: readonly { role: ConsoleRole; status: string; since?: string }[];
   inbox?: { queued: number; processing: number };
-  tasks?: readonly { id: string; title: string; status: string; updatedAt?: string }[];
+  tasks?: readonly { id: string; title: string; status: string; updatedAt?: string; createdAt?: string; endedAt?: string }[];
   receipts?: readonly {
     id: string;
     kind: "reply" | "assistance" | "delivery";
@@ -91,7 +91,11 @@ function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean) {
       ? { queued: snapshot.inbox.queued, processing: snapshot.inbox.processing }
       : null,
     tasks: (snapshot.tasks ?? []).slice(0, eventPageSize)
-      .map(({ id, title, status, updatedAt }) => ({ id, title, status, updatedAt })),
+      .map(({ id, title, status, updatedAt, createdAt, endedAt }) => {
+        const elapsedMs = createdAt && endedAt ? Date.parse(endedAt) - Date.parse(createdAt) : undefined;
+        return { id, title, status, updatedAt,
+          ...(elapsedMs !== undefined && elapsedMs >= 0 && { createdAt, endedAt, elapsedMs }) };
+      }),
     receipts: (snapshot.receipts ?? []).slice(0, eventPageSize)
       .map(({ id, kind, state, at }) => ({ id, kind, state, at })),
     events,
