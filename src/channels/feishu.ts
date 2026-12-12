@@ -78,12 +78,16 @@ export class FeishuChannel implements ChannelAdapter {
     this.#api = options.api ?? "https://open.feishu.cn/open-apis";
   }
 
-  #normalize(message: unknown, senderValue?: unknown, identity?: { kind: "recall" | "reaction"; revision: string }): InboundMessage | undefined {
+  #normalize(message: unknown, senderValue?: unknown): InboundMessage | undefined {
     const m = fields(message), sender = fields(senderValue ?? m.sender), actor = fields(sender.sender_id);
     const conversationId = text(m.chat_id), messageId = text(m.message_id);
     if (!conversationId || !messageId) return undefined;
     const senderId = text(actor.open_id, actor.user_id, actor.union_id, sender.id, m.sender_id) ?? "";
     const sentAt = timestamp(m.create_time);
+    if (m.deleted === true) return {
+      channel: this.id, conversationId, messageId, senderId: "", kind: "recall",
+      revision: "recalled", text: "", occurredAt: sentAt
+    };
     const body = parseContent(fields(m.body).content ?? m.content);
     const replyTo = text(m.parent_id);
     const mentions = (Array.isArray(m.mentions) ? m.mentions : []).flatMap(tag => {
@@ -99,10 +103,9 @@ export class FeishuChannel implements ChannelAdapter {
     }
     const own = (sender.sender_type === "app" || sender.sender_type === "bot")
       && (senderId === this.#options.appId || senderId === this.#options.botOpenId);
-    const kind = identity?.kind ?? "message";
     return {
       channel: this.id, conversationId, messageId, senderId,
-      kind, revision: identity?.revision ?? (m.updated === true ? String(m.update_time ?? "edited") : "original"),
+      kind: "message", revision: m.updated === true ? String(m.update_time ?? "edited") : "original",
       text: body.text, occurredAt: sentAt, ...(replyTo ? { replyTo } : {}),
       ...(body.attachments.length ? { attachments: body.attachments } : {}),
       ...(mentions.length ? { mentions } : {}),
@@ -141,8 +144,7 @@ export class FeishuChannel implements ChannelAdapter {
       const message = this.#normalize(event.message, event.sender);
       if (message) await receive({ ...message, origin: "live" });
     } else if (header.event_type === "im.message.recalled_v1") {
-      const message = this.#normalize({ ...event, create_time: event.recall_time }, undefined,
-        { kind: "recall", revision: text(header.event_id) ?? String(event.recall_time ?? "recalled") });
+      const message = this.#normalize({ ...event, deleted: true, create_time: event.recall_time });
       if (message) await receive({ ...message, origin: "live" });
     }
     return Response.json({});
