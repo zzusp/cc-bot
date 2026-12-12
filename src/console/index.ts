@@ -39,6 +39,7 @@ export interface ConsoleEvent {
   code?: string;
   usage?: ConsoleUsage;
   compact?: { trigger: "auto" | "manual"; beforeTokens: number; afterTokens?: number };
+  contextWindow?: { compactId: string; estimatedTokens: number; maxTokens: number; thresholdTokens?: number; autoCompactEnabled: boolean };
 }
 
 export interface ConsoleSnapshot {
@@ -72,7 +73,7 @@ export interface ConsoleOptions {
 }
 
 export function projectEvent({
-  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, sdkTaskId, sdkRunId, state, code, usage, compact, channelOrigin, sharedRouterTraceId
+  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, sdkTaskId, sdkRunId, state, code, usage, compact, contextWindow, channelOrigin, sharedRouterTraceId
 }: ConsoleEvent): ConsoleEvent {
   return {
     id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, sdkTaskId, sdkRunId, state, code,
@@ -84,6 +85,11 @@ export function projectEvent({
       outputTokens: usage.outputTokens,
       cacheReadTokens: usage.cacheReadTokens,
       cacheWriteTokens: usage.cacheWriteTokens
+    },
+    contextWindow: contextWindow && {
+      compactId: contextWindow.compactId, estimatedTokens: contextWindow.estimatedTokens,
+      maxTokens: contextWindow.maxTokens, thresholdTokens: contextWindow.thresholdTokens,
+      autoCompactEnabled: contextWindow.autoCompactEnabled
     },
     compact: compact && {
       trigger: compact.trigger,

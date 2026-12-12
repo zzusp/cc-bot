@@ -31,6 +31,7 @@ const measuredTokens = (events: readonly ConsoleEvent[], source: ConsoleUsage["s
 export function projectTiming(events: readonly ConsoleEvent[]) {
   const model = new Map<string, ConsoleEvent[]>();
   const traces = new Map<string, ConsoleEvent[]>();
+  const windows = new Map<string, NonNullable<ConsoleEvent["contextWindow"]> & { at: string }>();
   const compactions: (NonNullable<ConsoleEvent["compact"]> & {
     id: string; at: string; role?: ConsoleRole; taskId?: string; traceId?: string; timing?: Datum
   })[] = [];
@@ -45,6 +46,8 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
       group.push(event);
       traces.set(event.traceId, group);
     }
+    if (event.kind === "session.context" && event.contextWindow)
+      windows.set(event.contextWindow.compactId, { ...event.contextWindow, at: event.at });
     if (event.kind === "session.compact" && event.compact) {
       compactions.push({
         id: event.id, at: event.at, role: event.role, taskId: event.taskId, traceId: event.traceId,
@@ -76,7 +79,7 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
   });
   return {
     modelRequests: requests,
-    compactions,
+    compactions: compactions.map(c => ({ ...c, window: windows.get(c.id) })),
     traces: [...traces].map(([traceId, rows]) => {
       const stages = rows.slice().reverse().sort((a, b) => a.at.localeCompare(b.at));
       const inbox = stages.find(event => event.kind === "channel.inbox");
