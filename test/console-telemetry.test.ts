@@ -44,7 +44,8 @@ test("console explains elapsed request stages, sources, and missing data without
   assert.deepEqual(value.compactions[0], {
     id: "compaction", at, role: "router", traceId: "chain-a", trigger: "auto", beforeTokens: 900, timing: { ms: 125, source: "sdk" }
   });
-  assert.deepEqual(value.traces[0].stages.map(({ kind }: ConsoleEvent) => kind), ["channel.inbox", "router.queue"]);
+  assert.deepEqual(value.traces[0].stages.slice(0, 3).map(({ kind }: ConsoleEvent) => kind),
+    ["channel.inbox", "router.queue", "model.response"]);
   assert.equal(value.traces[0].stages[0].timing.ms, 0);
   assert.equal(value.traces[1].stages[0].state, "unknown");
 

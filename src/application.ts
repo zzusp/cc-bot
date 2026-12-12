@@ -116,6 +116,7 @@ const requestReference = (entry: InboxEntry) => "Original channel request: " +
     occurredAt: entry.message.occurredAt, quote: quoteOf(entry) });
 const operationOf = ({ message }: InboxEntry) =>
   id([message.channel, message.conversationId, message.messageId, message.revision]);
+const traceOf = (entry: InboxEntry) => id(["inbox", entry.sequence, operationOf(entry)]);
 const inConversation = (a: Pick<SourceRef, "channel" | "conversationId">, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId;
 const taskSummary = (task: Task) => ({
@@ -130,6 +131,8 @@ const normalized = (text: string) => text.normalize("NFKC").toLowerCase();
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
 type PeerRelay = { to: string; message: string; summary: string };
+type TraceScope = Pick<ConsoleEvent, "traceId" | "taskId">;
+type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId"> & { at: string | number };
 
 export class CCApplication {
   readonly #options: ApplicationOptions;
@@ -170,8 +173,14 @@ export class CCApplication {
       let processed = 0;
       for (const entry of batch) {
         if (!this.#available()) break;
-        this.#event("channel.inbox", "Message accepted from channel", undefined, undefined, entry.storedAt - entry.receivedAt);
-        this.#event("router.queue", "Inbox to Router handoff", "router", undefined, Date.now() - entry.storedAt);
+        const traceId = traceOf(entry);
+        const handedOffAt = entry.handedOffAt ?? entry.storedAt;
+        this.#event("channel.received", "Channel event received", undefined, undefined, undefined,
+          { at: entry.receivedAt, id: traceId + ":received", traceId });
+        this.#event("channel.inbox", "Message stored in inbox", undefined, undefined, entry.storedAt - entry.receivedAt,
+          { at: entry.storedAt, id: traceId + ":inbox", traceId });
+        this.#event("router.handoff", "Inbox handed message to Router", "router", undefined, handedOffAt - entry.storedAt,
+          { at: handedOffAt, id: traceId + ":inbox-handoff", traceId });
         if (await this.#routeEntry(entry)) this.channels.acknowledge([entry.sequence]);
         this.#wakeControl();
         processed++;
@@ -203,7 +212,7 @@ export class CCApplication {
     const store = this.channels.store, { sequence } = entry;
     const original = () => store.currentControlSource(sequence);
     const acknowledge = () => this.channels.acknowledge([sequence]);
-    const operation = operationOf(entry);
+    const operation = operationOf(entry), traceId = traceOf(entry);
     if (!original() || store.receipt(operation + ":reply") || store.receipt(operation + ":assistance")) return acknowledge();
     const source = sourceOf(entry), reference = requestReference(entry);
     const archive = () => this.#outboundEvidence(source, entry.message.replyTo, intent.outboundQuery);
@@ -222,7 +231,7 @@ export class CCApplication {
               " operation. Return its recorded task ID and why it matches; if unclear, return the evidence without a task ID. " + intent.instruction
             : intent.instruction,
           message: text, history, evidence: [reference, ...snapshot().map(x => x.evidence), ...archive()]
-        }, { taskId: intent.taskId, schema: intent.operation ? controlTargetSchema : undefined });
+        }, { taskId: intent.taskId, traceId, schema: intent.operation ? controlTargetSchema : undefined });
         if (intent.taskId) this.ledger.record(intent.taskId, {
           id: operation + ":control-session", kind: "link-session", role: "control", sessionId: checked.sessionId
         });
@@ -265,11 +274,13 @@ export class CCApplication {
         "Control answered the original request above at " + result.at + ". An observed Work excerpt is not a verified outcome.",
         result.text, ...(operationResult ? [operationResult] : [])
       ]
-    }, result.sessionId ? { taskId: intent.taskId, sessionId: result.sessionId, from: "control" } : undefined);
+    }, result.sessionId ? { taskId: intent.taskId, sessionId: result.sessionId, from: "control" } : undefined, { taskId: intent.taskId, traceId });
     if (!this.#available()) return;
     if (!original()) return acknowledge();
     if (operationResult) {
-      if (decision.action === "reply" && decision.text?.trim()) await this.#reply(source, decision.text, operation + ":reply", target);
+      if (decision.action === "reply" && decision.text?.trim()) {
+        await this.#reply(source, decision.text, operation + ":reply", target, false, undefined, traceId);
+      }
       return acknowledge();
     }
     if ((decision.action === "reply" && !decision.text?.trim()) || !await this.#applyDecision(entry, candidates, decision))
@@ -320,7 +331,7 @@ export class CCApplication {
         if (current?.state === "failed") {
           this.ledger.recordReceipt({ ...receipt, outcome: "failed", at: new Date().toISOString() });
           this.#rememberReceipt(receipt.id, "delivery", "failed");
-          this.#event("channel.reply", "Channel rejected prior delivery", "router", receipt.taskId);
+          this.#observedReceipt(receipt.id, "delivery", "failed", receipt.taskId);
           continue;
         }
         if (current?.state !== "sent" || !current.messageId) continue;
@@ -330,7 +341,7 @@ export class CCApplication {
       const task = this.ledger.task(receipt.taskId);
       if (task?.phase === "completed" && task.work?.eventId === receipt.workEventId && task.review?.accepted === true) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
-        this.#event("channel.reply", "Channel confirmed prior delivery", "router", receipt.taskId);
+        this.#observedReceipt(receipt.id, "delivery", "sent", receipt.taskId);
       }
     }
   }
@@ -363,8 +374,7 @@ export class CCApplication {
       ...pending, outcome: state, messageId: receipt.messageId, at: undefined
     });
     this.#rememberReceipt(receipt.id, "reply", state);
-    this.#event("channel.reply", state === "sent" ? "Channel confirmed prior reply" : "Channel rejected prior reply",
-      "router", pending?.taskId);
+    this.#observedReceipt(receipt.id, receipt.id.endsWith(":ack") ? "ack" : "reply", state, pending?.taskId);
   }
 
   async waitForControl() {
@@ -422,7 +432,8 @@ export class CCApplication {
       evidence: [...candidates.map(task => this.#controlEvidence(task, source,
         exact.some(item => item.id === task.id), quote.some(item => item.id === task.id))),
         requestReference(entry), ...recipients, ...this.#outboundEvidence(source, entry.message.replyTo)] };
-    const decision = await this.#askRouter(turn);
+    const traceId = traceOf(entry);
+    const decision = await this.#askRouter(turn, undefined, { traceId }, entry.handedOffAt);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
       this.channels.store.deferControl(entry.sequence, {
@@ -434,6 +445,7 @@ export class CCApplication {
           id: candidate.id, exact: exact.some(x => x.id === candidate.id), quote: quote.some(x => x.id === candidate.id)
         }))
       });
+      this.#event("control.handoff", "Router queued the Control lookup", "control", selected?.id, undefined, { traceId });
       return false;
     }
     await this.#applyDecision(entry, candidates, decision);
@@ -444,51 +456,53 @@ export class CCApplication {
     const source = sourceOf(entry), text = entry.message.text;
     if (decision.action === "ignore") return true;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
-    const operation = operationOf(entry);
+    const operation = operationOf(entry), traceId = traceOf(entry);
     if (decision.action === "correct" && decision.correction) {
-      await this.#correct(source, decision.correction, task);
+      await this.#correct(source, decision.correction, task, traceId);
     } else if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
       if (!isNew) this.ledger.record(task.id, { kind: "add-source", source, requirement: true });
-      task = await this.#acknowledgeWork(task, source, operation, decision);
+      task = await this.#acknowledgeWork(task, source, operation, decision, traceId);
+      this.#event("work.handoff", "Router delegated to Work", "work", task.id, undefined, { traceId });
       const attachments = await this.#materialize(entry, task.id);
-      this.#startWork(task, decision.instruction ?? text, undefined, attachments);
+      this.#startWork(task, decision.instruction ?? text, undefined, attachments, traceId);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
-      if (decision.text) await this.#reply(source, decision.text, operation + ":reply", task);
+      if (decision.text) await this.#reply(source, decision.text, operation + ":reply", task, false, undefined, traceId);
     } else if (decision.action === "assist" && decision.assistance) {
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
       if (!task.source) task = this.ledger.record(task.id, {kind:"add-source",source});
-      task = await this.#acknowledgeWork(task, source, operation, decision);
-      await this.#assist(task, task.source ?? source, decision.assistance, operation + ":assistance");
+      task = await this.#acknowledgeWork(task, source, operation, decision, traceId);
+      await this.#assist(task, task.source ?? source, decision.assistance, operation + ":assistance", traceId);
     } else if (decision.action === "close" && task) {
       this.ledger.record(task.id, {kind:"close",reason:decision.instruction ?? decision.text ?? "No work remains"});
     } else if (decision.action === "reply" && decision.text) {
       if (task) this.ledger.record(task.id, {kind:"add-source",source});
-      await this.#reply(source, decision.text, operation + ":reply", task);
+      await this.#reply(source, decision.text, operation + ":reply", task, false, undefined, traceId);
     } else if (decision.action === "control") {
       throw new Error("Router has not decided how to use the Control result");
     } else return false;
     return true;
   }
 
-  async #acknowledgeWork(task: Task, source: SourceRef, operation: string, decision: Decision) {
+  async #acknowledgeWork(task: Task, source: SourceRef, operation: string, decision: Decision, traceId?: string) {
     if (decision.expectedAt) task = this.ledger.record(task.id, { kind: "estimate", expectedAt: decision.expectedAt });
     const reply = decision.text?.trim();
-    if (reply) await this.#reply(source, reply, operation + ":ack", task);
+    if (reply) await this.#reply(source, reply, operation + ":ack", task, false, undefined, traceId);
     return task;
   }
 
-  async #correct(source: SourceRef, correction: NonNullable<Decision["correction"]>, task?: Task) {
+  async #correct(source: SourceRef, correction: NonNullable<Decision["correction"]>, task?: Task, traceId?: string) {
     const target = this.channels.store.receipt(correction.receiptId);
     const recalled = target && inConversation(target, source) ? await this.channels.recall(target.id) : undefined;
     const confirmed = recalled?.state === "recalled";
-    this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", task?.id);
+    this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", task?.id,
+      undefined, { traceId });
     const replacement = correction.replacement?.trim();
     if (confirmed && replacement) {
       await this.#reply({ ...source, messageId: recalled.originalReplyTo ?? source.messageId },
-        replacement, id([recalled.id, "replacement"]), task);
+        replacement, id([recalled.id, "replacement"]), task, false, undefined, traceId);
     }
   }
 
@@ -541,7 +555,7 @@ export class CCApplication {
     return [...people];
   }
 
-  async #assist(task: Task, source: SourceRef, request: Assistance, operation: string) {
+  async #assist(task: Task, source: SourceRef, request: Assistance, operation: string, traceId?: string) {
     const { recipientRef, text, replyTo, nextStep, checkAt } = request;
     const { channel, conversationId } = recipientRef;
     const recipientId = task.sources.some(scope => scope.channel === channel && scope.conversationId === conversationId)
@@ -558,6 +572,8 @@ export class CCApplication {
       assistance: { channel, conversationId, nextStep: nextStep.trim(), checkAt: new Date(checkAt).toISOString() }
     });
     if (pending.outcome !== "unknown") return;
+    this.#event("channel.send", "Channel assistance send started", "router", task.id, undefined,
+      { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({ id: operation, channel, conversationId, text, replyTo,
       mentions: [recipientId] });
     this.#observeAssistance(pending, receipt);
@@ -570,8 +586,7 @@ export class CCApplication {
       : receipt.state === "failed" ? "failed" : "unknown";
     if (outcome === "unknown") return;
     this.ledger.recordReceipt({ ...pending, outcome, messageId: receipt.messageId, at: undefined });
-    this.#event("channel.assistance", outcome === "sent" ? "Channel confirmed assistance delivery" : "Assistance send failed",
-      "router", pending.taskId);
+    this.#observedReceipt(receipt.id, "assistance", outcome, pending.taskId);
   }
 
   async #materialize(entry: InboxEntry, taskId: string): Promise<string[]> {
@@ -585,10 +600,12 @@ export class CCApplication {
     }));
   }
 
-  #askRouter(turn: Turn, handoff?: PeerHandoff): Promise<Decision> {
+  #askRouter(turn: Turn, handoff?: PeerHandoff, scope?: TraceScope, handedOffAt?: number): Promise<Decision> {
     const next = this.#routerTurn.then(async () => {
+      if (handedOffAt !== undefined) this.#event("router.queue", "Router dequeued message", "router", scope?.taskId,
+        Date.now() - handedOffAt, { traceId: scope?.traceId });
       const result = await this.#role("router", turn, {
-        resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide, handoff
+        traceId: scope?.traceId, resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide, handoff
       });
       this.#routerId = result.sessionId;
       writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
@@ -622,7 +639,7 @@ export class CCApplication {
     }
   }
 
-  #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[]): void {
+  #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[], traceId?: string): void {
     this.#trackWork(task.id, async () => {
       const current = this.ledger.task(task.id) ?? task;
       if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
@@ -637,7 +654,7 @@ export class CCApplication {
             ...(current.interruption?.reason === "unknown-effect"
               ? ["The prior turn's effect is unknown. Check what already happened before continuing; do not repeat it blindly."] : [])
           ]
-        }, { resume: current.sessions.work, taskId: task.id, handoff });
+        }, { resume: current.sessions.work, taskId: task.id, traceId, handoff });
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
         if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "work", sessionId });
@@ -646,12 +663,15 @@ export class CCApplication {
       }
       this.ledger.record(task.id, {kind:"link-session",role:"work",sessionId:workResult.sessionId});
       const completed = this.ledger.record(task.id, {kind:"work-complete",sessionId:workResult.sessionId,result:workResult.text,instruction});
-      await this.#finishWork(completed);
+      this.#event("work.recorded", "Work result persisted", "work", task.id, undefined,
+        { id: "work:" + completed.work!.eventId, traceId });
+      await this.#finishWork(completed, traceId);
     });
   }
 
-  async #finishWork(task: Task) {
+  async #finishWork(task: Task, traceId?: string) {
     const work = task.work!;
+    traceId ??= this.#recordedEvent("work:" + work.eventId)?.traceId;
     let judged = task;
     if (!task.review) {
       const current = this.ledger.task(task.id) ?? task;
@@ -673,7 +693,7 @@ export class CCApplication {
             ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
             "Work result to verify: " + work.result
           ]
-        }, { taskId: task.id, schema: reviewSchema, guidance: reviewGuide,
+        }, { taskId: task.id, traceId, schema: reviewSchema, guidance: reviewGuide,
           handoff: { taskId: task.id, sessionId: work.sessionId, from: "work" } });
         const verdict = review.output as {accepted:boolean;reason:string};
         this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
@@ -685,7 +705,7 @@ export class CCApplication {
           const code = error instanceof RoleRunError ? error.code : "review-error";
           const detail = "Temporary review ended without a verdict: " + code;
           this.ledger.record(task.id, { kind: "interrupted", reason: code === "refusal" ? "refused" : "disconnected", detail });
-          this.#event("review.error", detail, "review", task.id);
+          this.#event("review.error", detail, "review", task.id, undefined, { traceId });
         }
         return;
       }
@@ -693,13 +713,13 @@ export class CCApplication {
     const verdict = judged.review!;
     const handoff = { taskId: task.id, sessionId: verdict.sessionId };
     if (!verdict.accepted) {
-      this.#startWork(judged, "Address this review in the original Work: " + verdict.reason, handoff);
+      this.#startWork(judged, "Address this review in the original Work: " + verdict.reason, handoff, undefined, traceId);
       return;
     }
     const delivery = await this.#askRouter({
       objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task.",
       message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
-    }, handoff).catch((error: unknown) => {
+    }, handoff, { taskId: task.id, traceId }).catch((error: unknown) => {
       if (error instanceof RoleRunError) {
         if (error.code === "router-paused") {
           this.#deferredReviews.set(task.id, work.eventId);
@@ -715,14 +735,14 @@ export class CCApplication {
     if (!delivery) return;
     if (delivery.action === "reply" && task.source && delivery.text) {
       const file = delivery.artifact ? await this.#artifact(task.id, delivery.artifact) : undefined;
-      const receipt = await this.#reply(task.source, delivery.text, work.eventId + ":delivery", judged, true, file);
+      const receipt = await this.#reply(task.source, delivery.text, work.eventId + ":delivery", judged, true, file, traceId);
       if (receipt.state === "sent") this.ledger.record(task.id, {kind:"delivered",receiptId:receipt.id});
     } else if (delivery.action === "close") {
       this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
     } else if (delivery.action === "follow_up" && delivery.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:delivery.followUp});
     } else if (delivery.action === "assist" && task.source && delivery.assistance) {
-      await this.#assist(judged, task.source, delivery.assistance, work.eventId + ":assistance");
+      await this.#assist(judged, task.source, delivery.assistance, work.eventId + ":assistance", traceId);
     }
   }
 
@@ -736,11 +756,14 @@ export class CCApplication {
     this.#inFlight.set(taskId, work);
   }
 
-  async #reply(source: SourceRef, text: string, operation: string, task?: Task, delivery = false, file?: {path:string;kind:"image"|"file"}) {
+  async #reply(source: SourceRef, text: string, operation: string, task?: Task, delivery = false,
+    file?: {path:string;kind:"image"|"file"}, traceId?: string) {
     if (task) this.ledger.recordReceipt({
       id: operation, taskId: task.id, source, outcome: "unknown",
       ...(delivery && { final: true, workEventId: task.work?.eventId })
     });
+    this.#event("channel.send", "Channel send started", "router", task?.id, undefined,
+      { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
       text, replyTo: source.messageId, ...(delivery ? {} : { replySourceId: source.messageId }), ...(file && { file })
@@ -754,8 +777,18 @@ export class CCApplication {
       outcome: state === "sent" ? "sent" : state === "failed" ? "failed" : "unknown",
       messageId: receipt.messageId, ...(delivery && { final: true, workEventId: task.work?.eventId })
     });
-    this.#event("channel.reply", state === "sent" ? "Channel confirmed delivery" : state, "router", task?.id);
+    const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
+    this.#observedReceipt(receipt.id, delivery ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id);
     return receipt;
+  }
+
+  #observedReceipt(id: string, kind: "reply" | "ack" | "delivery" | "assistance",
+    state: "prepared" | "sent" | "failed" | "unknown", taskId?: string) {
+    const start = this.#recordedEvent("send:" + id);
+    this.#event("channel." + kind, state === "sent" ? "Channel confirmed " + kind : "Channel " + kind + ": " + state,
+      "router", taskId ?? start?.taskId, start ? Date.now() - Date.parse(start.at) : undefined,
+      { id: "receipt:" + id + ":" + state, traceId: start?.traceId,
+        state: state === "sent" ? "completed" : state === "failed" ? "failed" : "unknown" });
   }
 
   #rememberReceipt(
@@ -777,7 +810,7 @@ export class CCApplication {
     return {path, kind: artifact.kind};
   }
 
-  async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; publisher?: AbortController } = {}) {
+  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; publisher?: AbortController } = {}) {
     const resources = this.#options.resources?.(role);
     turn = { ...turn, role };
     const { dataDir, model, env, run = runRole } = this.#options;
@@ -786,7 +819,9 @@ export class CCApplication {
     await mkdir(workspace, { recursive: true });
     if (role === "router" && !this.#available()) throw new RoleRunError("router-paused");
     this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 0) + 1);
-    this.#event("role.start", "SDK session started", role, input.taskId);
+    const scope = { traceId: input.traceId };
+    this.#event(input.relay ? "peer.relay" : "role.start", input.relay ? "Native handoff sender started" : "SDK role turn started",
+      role, input.taskId, undefined, scope);
     try {
       const sessionName = "cc-" + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12);
       let relayIssued = false;
@@ -800,7 +835,7 @@ export class CCApplication {
           return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: input.relay } };
         }] }] } : resources?.hooks
       };
-      const project = observeSdkEvents({ role, taskId: input.taskId });
+      const project = observeSdkEvents({ role, taskId: input.taskId, ...scope });
       const observe: NonNullable<Parameters<typeof runRole>[2]> = event => {
         this.#recordEvents(project(event));
         if (input.taskId && event.type === "system" && event.subtype === "init") {
@@ -830,7 +865,7 @@ export class CCApplication {
               objective: "Relay the already recorded " + resultKind + " to the original session using native SendMessage.",
               message: "Send to " + relay.to + ". Use the handoff reference and stop after sending.",
               evidence: [reference]
-            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher });
+            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, ...scope });
           }, observe);
         } finally {
           if (!resident) await receiver.close();
@@ -838,9 +873,12 @@ export class CCApplication {
       } else {
         output = resident ? await resident.run(turn, observe) : await run(options, turn, observe);
       }
-      this.#event("role.complete", "SDK session produced a result", role, input.taskId, output.durationMs);
+      this.#event(input.relay ? "peer.complete" : "role.complete", input.relay ? "Native handoff sender finished" : "SDK role turn finished",
+        role, input.taskId, Math.round(output.durationMs), { ...scope, state: "completed" });
       return output;
     } catch (error) {
+      this.#event(input.relay ? "peer.complete" : "role.complete", "SDK turn did not complete", role, input.taskId,
+        undefined, { ...scope, state: "failed" });
       if (role === "router") {
         await this.#router?.close();
         this.#router = undefined;
@@ -853,14 +891,21 @@ export class CCApplication {
     }
   }
 
-  #event(kind: string, label: string, role?: Role, taskId?: string, timingMs?: number) {
-    const at = new Date().toISOString();
-    this.#recordEvents([{ id: randomUUID(), kind, label, at, role, taskId, timingMs, timingSource: timingMs === undefined ? undefined : "host" }]);
+  #event(kind: string, label: string, role?: Role, taskId?: string, ms?: number, trace?: Partial<TraceEvent>) {
+    const at = new Date(trace?.at ?? Date.now()).toISOString();
+    const { id = randomUUID(), traceId, state } = trace ?? {};
+    const timingMs = ms !== undefined && ms >= 0 ? ms : undefined;
+    this.#recordEvents([{ id, kind, label, at, role, taskId, traceId, state, timingMs,
+      timingSource: timingMs === undefined ? undefined : "host" }]);
+  }
+
+  #recordedEvent(id: string) {
+    return this.#options.eventHistory?.event(id) ?? this.#lastEvents.find(event => event.id === id);
   }
 
   #recordEvents(events: readonly ConsoleEvent[]) {
     if (this.#options.eventHistory) return this.#options.eventHistory.append(events);
-    this.#lastEvents.push(...events);
+    this.#lastEvents.push(...events.filter(event => !this.#lastEvents.some(saved => saved.id === event.id)));
     if (this.#lastEvents.length > 100) this.#lastEvents.splice(0, this.#lastEvents.length - 100);
   }
 }
