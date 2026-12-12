@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import { ChannelStore } from "../src/channels/index.ts";
@@ -109,6 +109,62 @@ test("a service restart closes already-confirmed delivery and persists explicit 
     assert.equal(service.app.snapshot().receipts?.find(r => r.id === "op-rejected")?.state, "failed");
   } finally {
     await service.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("operator resume retrieves missed callbacks only for configured Feishu rooms and keeps their cursors", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "cc-channel-recover-"));
+  const store = new ChannelStore(join(dataDir, "channels.sqlite"));
+  const fixture = join(dataDir, "feishu-fixture.mjs");
+  const calls = join(dataDir, "feishu-calls.jsonl");
+  try {
+    await writeFile(fixture, [
+      'import { appendFileSync } from "node:fs";',
+      'globalThis.fetch = async (url, init) => {',
+      '  const request = new URL(url);',
+      '  if (request.pathname.endsWith("/tenant_access_token/internal")) {',
+      '    return Response.json({ code: 0, tenant_access_token: "fixture-token", expire: 3600 });',
+      '  }',
+      '  if (!request.pathname.endsWith("/im/v1/messages") || init?.method === "POST") throw Error("unexpected provider call");',
+      '  const room = request.searchParams.get("container_id");',
+      '  appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(room) + "\\n");',
+      '  if (room === "room-b" && process.env.FIXTURE_FAILURE === "1") return Response.json({ code: 502 }, { status: 502 });',
+      '  return Response.json({ code: 0, data: { items: [',
+      '    { chat_id: room, message_id: "delivered-in-" + room, create_time: process.env.FIXTURE_TIME,',
+      '      sender: { id: "human", sender_type: "user" }, body: { content: JSON.stringify({text:"reply"}) } }',
+      '  ] } });',
+      '};'
+    ].join("\n"), "utf8");
+    const run = async (action: string, { failure = false, enabled = true } = {}) => JSON.parse((await exec(process.execPath,
+      ["--disable-warning=ExperimentalWarning", "--import", pathToFileURL(fixture).href, cli, action, "feishu"], {
+        env: { ...process.env, CC_BOT_DATA_DIR: dataDir, CC_FEISHU_APP_ID: enabled ? "test-app" : "",
+          CC_FEISHU_APP_SECRET: "test-secret", CC_FEISHU_VERIFICATION_TOKEN: "test-token",
+          CC_FEISHU_RECOVERY_ROOMS: "room-a, room-b,room-a",
+          FIXTURE_TIME: String(Date.now() - 1), FIXTURE_CALLS: calls, FIXTURE_FAILURE: failure ? "1" : "" }
+      })).stdout);
+
+    store.receive({ ...incoming("unrelated-live", "feishu"), conversationId: "unconfigured" });
+    const pause = await run("pause");
+    const live = { ...incoming("delivered-in-room-a", "feishu"), conversationId: "room-a", occurredAt: pause.pausedAt + 1 };
+    store.receive(live);
+    await assert.rejects(run("resume", { failure: true }), /Intake resumed; history recovery failed/);
+    assert.equal(store.intake("feishu").paused, false);
+    assert.ok((store.recoveredThrough("feishu", "room-a") ?? 0) >= pause.pausedAt);
+    assert.equal(store.recoveredThrough("feishu", "room-b"), pause.pausedAt);
+
+    assert.equal((await run("resume")).paused, false);
+    assert.equal(store.message("feishu", "room-a", "delivered-in-room-a")?.message.occurredAt, live.occurredAt);
+    assert.equal(store.message("feishu", "room-b", "delivered-in-room-b")?.message.origin, "history");
+    assert.equal(store.pendingCount(), 3);
+    const calledRooms = () => readFile(calls, "utf8").then(raw => raw.trim().split("\n").map(line => JSON.parse(line) as string).sort());
+    assert.deepEqual(await calledRooms(), ["room-a", "room-a", "room-b", "room-b"]);
+
+    await run("pause", { enabled: false });
+    await run("resume", { enabled: false });
+    assert.deepEqual(await calledRooms(), ["room-a", "room-a", "room-b", "room-b"]);
+  } finally {
+    store.close();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

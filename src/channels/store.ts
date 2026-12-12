@@ -96,9 +96,16 @@ export class ChannelStore {
     return this.intake(channel);
   }
 
-  resumeIntake(channel: string): ReturnType<ChannelStore["intake"]> {
-    this.#db.prepare("DELETE FROM channel_intake_pause WHERE channel = ?").run(channel);
-    return this.intake(channel);
+  resumeIntake(channel: string, rooms: readonly string[] = []): ReturnType<ChannelStore["intake"]> {
+    return this.#transaction(() => {
+      const { pausedAt } = this.intake(channel);
+      if (pausedAt !== undefined && rooms.length) {
+        const start = this.#db.prepare('INSERT INTO channel_cursor (channel, conversation_id, recovered_through) VALUES (?, ?, ?) ON CONFLICT DO NOTHING');
+        for (const room of rooms) start.run(channel, room, pausedAt);
+      }
+      this.#db.prepare("DELETE FROM channel_intake_pause WHERE channel = ?").run(channel);
+      return this.intake(channel);
+    });
   }
 
   pendingCount(): number {
