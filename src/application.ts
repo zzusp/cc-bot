@@ -896,7 +896,8 @@ export class CCApplication {
 
   async #materialize(entry: InboxEntry, taskId: string): Promise<string[]> {
     const directory = join(this.#taskWorkspace(taskId), "inputs");
-    return Promise.all(this.channels.resourcesFor(sourceOf(entry)).map(async ref => {
+    const resources = await this.channels.prepareResources(sourceOf(entry));
+    return Promise.all(resources.map(async ref => {
       const receipt = await this.channels.materializeResource(ref.source, directory);
       if (receipt?.state === "downloaded") return "Use native Read on " + receipt.path;
       const status = receipt?.state === "store-failed" ? "Storage failed" : "Download unavailable";

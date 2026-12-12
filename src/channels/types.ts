@@ -113,5 +113,6 @@ export interface ChannelAdapter {
   status?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
   recall?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
   history?(conversationId: string, from: number, to: number): Promise<InboundMessage[]>;
+  discoverResources?(source: Omit<ReceiveResource, "attachment">): Promise<Attachment[]>;
   receiveResource?(resource: ReceiveResource): Promise<Uint8Array>;
 }

@@ -232,6 +232,17 @@ export class ChannelStore {
     return observed?.message.kind === "message" ? observed : undefined;
   }
 
+  saveMessageAttachments(sequence: number, attachments: NonNullable<InboundMessage["attachments"]>): void {
+    this.#db.prepare(`UPDATE channel_inbox AS current SET body = json_set(body, '$.attachments', json(?))
+      WHERE current.sequence = ? AND current.kind = 'message' AND current.acknowledged NOT IN (?, ?)
+        AND coalesce(json_array_length(json_extract(current.body, '$.attachments')), 0) = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM channel_inbox AS later
+          WHERE later.channel = current.channel AND later.conversation_id = current.conversation_id
+            AND later.message_id = current.message_id AND later.sequence > current.sequence AND later.kind IN ('message', 'recall')
+        )`).run(JSON.stringify(attachments), sequence, refused, failed);
+  }
+
   receipt(id: string): DeliveryReceipt | undefined {
     const row = this.#db.prepare("SELECT body FROM channel_receipt WHERE id = ?").get(id) as { body: string } | undefined;
     return row && (JSON.parse(row.body) as DeliveryReceipt);
