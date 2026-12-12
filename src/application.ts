@@ -144,6 +144,7 @@ const operationOf = ({ message }: InboxEntry) =>
   id([message.channel, message.conversationId, message.messageId, message.revision]);
 const traceOf = (entry: InboxEntry) => id(["inbox", entry.sequence, operationOf(entry)]);
 const wasRefused = (error: unknown) => error instanceof RoleRunError && error.code === "refusal";
+const controlRelayReceived = Symbol("control relay received");
 const inConversation = (a: Pick<SourceRef, "channel" | "conversationId">, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId;
 const taskSummary = (task: Task) => ({
@@ -1217,7 +1218,7 @@ export class CCApplication {
               message: "Send to " + relay.to + ". Use the handoff reference and stop after sending.",
               evidence: [reference]
             }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, ...scope });
-          }, observe);
+          }, observe, undefined, from === "control" ? controlRelayReceived : undefined);
         } finally {
           if (!resident) await receiver.close();
         }
@@ -1231,8 +1232,9 @@ export class CCApplication {
         role, input.taskId, Math.round(output.durationMs), { ...scope, state: "completed" });
       return output;
     } catch (error) {
-      this.#event(input.relay ? "peer.complete" : "role.complete", "SDK turn did not complete", role, input.taskId,
-        undefined, { ...scope, state: "failed" });
+      const relayed = input.publisher?.signal.reason === controlRelayReceived;
+      this.#event(input.relay ? "peer.complete" : "role.complete", relayed ? "Native handoff acknowledged by recipient" : "SDK turn did not complete",
+        role, input.taskId, undefined, { ...scope, state: relayed ? "completed" : "failed" });
       if (role === "router") {
         await this.#router?.close();
         this.#router = undefined;
@@ -1241,7 +1243,7 @@ export class CCApplication {
           writeFileSync(join(this.#options.dataDir, "router-session"), "");
         }
       }
-      if (error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
+      if (!relayed && error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
     } finally {
       if (role === "work" && input.taskId && !input.relay) {
