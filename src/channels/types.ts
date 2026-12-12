@@ -1,3 +1,5 @@
+import type { FollowUp } from "../ledger/types.ts";
+
 export interface Destination {
   channel: string;
   conversationId: string;
@@ -33,16 +35,21 @@ export interface InboxEntry {
   handedOffAt?: number;
 }
 
+export type ControlTaskOperation = { action: "close"; reason?: string } | { action: "follow_up"; plan: FollowUp };
+
 export interface ControlLookup {
   instruction: string;
   candidates: { id: string; exact: boolean; quote: boolean }[];
   taskId?: string;
+  operation?: ControlTaskOperation;
+  outboundQuery?: string;
 }
 
 export interface ControlLookupResult {
   text: string;
   at: string;
   sessionId?: string;
+  taskId?: string;
 }
 
 export interface SendIntent extends Destination {
@@ -59,6 +66,8 @@ export interface DeliveryReceipt extends Destination {
   state: "pending" | "sent" | "unknown" | "failed" | "recalled" | "recall-unknown";
   messageId?: string;
   replySourceId?: string;
+  sentText?: string;
+  originalReplyTo?: string;
   providerId?: string;
   reason?: string;
 }
