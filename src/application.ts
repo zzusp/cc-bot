@@ -1359,7 +1359,7 @@ export class CCApplication {
                 + ". The application has already bound the receiving Claude SDK peer. This turn only sends the recorded result.",
               message: "Send to " + relay.to + ". This is the internal " + receiverRole + " peer, not a Web or channel conversation. "
                 + "Your next action is one native SendMessage call with " + JSON.stringify({ to: relay.to, message: reference, summary })
-                + ". The application supplies the recorded payload. Use the peer directly without looking up the user or channel. Finish after the tool result; Router handles user replies."
+                + ". The application has already selected the internal recipient and supplies the recorded payload. Use the to value verbatim; no recipient discovery or verification is needed, and do not call ListAgents or Skill. Stop after the native result, including a rejection. Router handles any user reply."
             }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, publisherProgress, ...scope });
           }, observe, undefined, from === "control" ? controlRelayReceived : undefined);
         } finally {
