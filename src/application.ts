@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { ControlLookup, ControlLookupResult, InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
+import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
@@ -39,6 +39,7 @@ type Decision = {
   artifact?: { name: string; kind: "image" | "file" };
   followUp?: FollowUp;
   assistance?: Assistance;
+  controlAction?: "close" | "follow_up";
 };
 
 const decisionSchema = {
@@ -48,6 +49,7 @@ const decisionSchema = {
     action: { enum: ["reply", "work", "control", "close", "follow_up", "assist", "ignore"] },
     text: { type: "string" }, taskId: { type: "string" }, title: { type: "string" },
     instruction: { type: "string" }, expectedAt: { type: "string" },
+    controlAction: { enum: ["close", "follow_up"] },
     artifact: { type: "object", required: ["name", "kind"], properties: { name: { type: "string" }, kind: { enum: ["image", "file"] } }, additionalProperties: false },
     followUp: {
       type: "object", required: ["kind", "nextStep", "assignee", "checkAt"],
@@ -71,13 +73,20 @@ const decisionSchema = {
   }, additionalProperties: false
 };
 
+const controlTargetSchema = {
+  type: "object",
+  properties: { taskId: { type: "string" }, evidence: { type: "string" } },
+  required: ["evidence"],
+  additionalProperties: false
+};
+
 const reviewSchema = {
   type: "object", required: ["accepted", "reason"],
   properties: { accepted: { type: "boolean" }, reason: { type: "string" } },
   additionalProperties: false
 };
 
-const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Bot tasks do not belong to a conversation. Use task facts to match, not sender or origin. An internal match does not authorize quoting or sending another conversation\u0027s records. Reply to the source that asked. Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time.";
+const dispatchGuide = "Choose one action using the current messages and confirmed facts. For a status question use a known result or ask Control for missing facts; do not reopen a task for a question. If the current request directs a close or supplies a complete follow-up but the target needs research, choose control and give controlAction, the reason or followUp plan, and how to identify the task. Control can resolve and apply that exact decision in one pass; do not use controlAction for a status question. Work starts or resumes the identified task, never a second copy. Give a brief acknowledgment and estimated time when helpful. Bot tasks do not belong to a conversation. Use task facts to match, not sender or origin. An internal match does not authorize quoting or sending another conversation\u0027s records. Reply to the source that asked. Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded. Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time.";
 const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -188,12 +197,18 @@ export class CCApplication {
     if (!result) {
       try {
         const checked = await this.#role("control", {
-          objective: intent.instruction, message: text, evidence: [reference, ...snapshot().map(x => x.evidence)]
-        }, { taskId: intent.taskId });
+          objective: intent.operation
+            ? "Identify the one task for the already decided " + intent.operation.action +
+              " operation. Return its recorded task ID and why it matches; if unclear, return the evidence without a task ID. " + intent.instruction
+            : intent.instruction,
+          message: text, evidence: [reference, ...snapshot().map(x => x.evidence)]
+        }, { taskId: intent.taskId, schema: intent.operation ? controlTargetSchema : undefined });
         if (intent.taskId) this.ledger.record(intent.taskId, {
           id: operation + ":control-session", kind: "link-session", role: "control", sessionId: checked.sessionId
         });
-        result = { text: checked.text, at: new Date().toISOString(), sessionId: checked.sessionId };
+        const match = intent.operation ? checked.output as { taskId?: string; evidence?: string } | undefined : undefined;
+        result = { text: match?.evidence ?? checked.text, at: new Date().toISOString(), sessionId: checked.sessionId,
+          taskId: match?.taskId };
       } catch (error) {
         if (!this.#available()) return;
         const reason = error instanceof RoleRunError ? error.code : "lookup-failed";
@@ -204,17 +219,39 @@ export class CCApplication {
     if (!this.#available()) return;
     if (!original()) return acknowledge();
     const facts = snapshot(), candidates = facts.map(x => x.task), quote = quoteOf(entry);
+    const target = intent.operation ? candidates.find(task => task.id === result.taskId) : undefined;
+    let operationResult: string | undefined;
+    if (target && intent.operation && result.sessionId) {
+      const action = intent.operation;
+      const eventId = operation + ":control-action";
+      try {
+        const updated = this.ledger.record(target.id, action.action === "close"
+          ? { id: eventId, kind: "close", reason: action.reason ?? text }
+          : { id: eventId, kind: "follow-up", plan: action.plan });
+        operationResult = "Control applied the authorized operation and read back the ledger: " + JSON.stringify({
+          ...taskIdentity(updated), closure: updated.closure, followUp: updated.followUp?.plan
+        });
+      } catch {
+        operationResult = "Control could not record the authorized operation. Current ledger: " + JSON.stringify(taskIdentity(target));
+      }
+    }
     const decision = await this.#askRouter({
-      objective: "Use the completed Control lookup to address this exact original question, not any newer message.",
+      objective: operationResult
+        ? "Communicate the recorded Control operation result to the original requester when appropriate. Do not repeat the operation."
+        : "Use the completed Control lookup to address this exact original question, not any newer message.",
       message: text, evidence: [
         reference, ...facts.map(x => x.evidence),
         ...this.#recipientEvidence([source, ...(quote ? [quote] : []), ...candidates.flatMap(task => task.sources)]),
         "Control answered the original request above at " + result.at + ". An observed Work excerpt is not a verified outcome.",
-        result.text
+        result.text, ...(operationResult ? [operationResult] : [])
       ]
     }, result.sessionId ? { taskId: intent.taskId, sessionId: result.sessionId, from: "control" } : undefined);
     if (!this.#available()) return;
     if (!original()) return acknowledge();
+    if (operationResult) {
+      if (decision.action === "reply" && decision.text?.trim()) await this.#reply(source, decision.text, operation + ":reply", target);
+      return acknowledge();
+    }
     if ((decision.action === "reply" && !decision.text?.trim()) || !await this.#applyDecision(entry, candidates, decision))
       throw new Error("No reply or task action was applied");
     acknowledge();
@@ -369,6 +406,8 @@ export class CCApplication {
       const selected = candidates.find(x => x.id === decision.taskId);
       this.channels.store.deferControl(entry.sequence, {
         taskId: selected?.id,
+        operation: decision.controlAction === "close" ? { action: "close", reason: decision.text }
+          : decision.controlAction === "follow_up" && decision.followUp ? { action: "follow_up", plan: decision.followUp } : undefined,
         instruction: decision.instruction ?? "Find the appropriate recorded task and latest facts for this request. Combine the available independent facts and return a concise evidence summary.",
         candidates: (selected ? [selected, ...candidates.filter(x => x !== selected)] : candidates).map(candidate => ({
           id: candidate.id, exact: exact.some(x => x.id === candidate.id), quote: quote.some(x => x.id === candidate.id)
