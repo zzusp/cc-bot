@@ -129,6 +129,7 @@ const dispatchGuide = [
 ].join("\n");
 const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
+const reviewReturnDisconnected = "Router did not receive the saved review result.";
 const id = (parts: readonly unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const sourceOf = ({ message }: InboxEntry): SourceRef =>
   ({ channel: message.channel, conversationId: message.conversationId, messageId: message.messageId });
@@ -923,7 +924,11 @@ export class CCApplication {
       if (!task || this.#inFlight.has(task.id)) continue;
       const deferred = this.#deferredReviews.get(task.id);
       this.#deferredReviews.delete(task.id);
-      if (task.phase !== "completed" || !task.work || task.followUp || task.interruption) continue;
+      if (task.phase !== "completed" || !task.work || task.followUp) continue;
+      const interruption = task.interruption;
+      const missedReviewReturn = interruption?.reason === "disconnected" &&
+        interruption.detail === reviewReturnDisconnected && task.review?.accepted === true ? interruption : undefined;
+      if (interruption && !missedReviewReturn) continue;
       if (deferred && deferred !== task.work.eventId) continue;
       const receipts = this.ledger.finalReceiptsForWork(task.work.eventId);
       const assistance = this.ledger.receipt(task.work.eventId + ":assistance");
@@ -931,6 +936,10 @@ export class CCApplication {
       const attempted = receipts.some(receipt => receipt.outcome !== "unknown" || this.channels.store.receipt(receipt.id));
       if (attempted) continue;
       this.#trackWork(task.id, () => this.#finishWork(task));
+      if (missedReviewReturn) this.ledger.acknowledgeDue({
+        id: "interruption:" + missedReviewReturn.eventId, taskId: task.id, kind: "interruption",
+        dueAt: missedReviewReturn.at, reason: missedReviewReturn.reason
+      });
     }
   }
 
@@ -1034,7 +1043,7 @@ export class CCApplication {
         if (error.code === "peer-not-received" || wasRefused(error)) {
           this.ledger.record(task.id, { kind: "interrupted", reason: wasRefused(error) ? "refused" : "disconnected",
             detail: wasRefused(error) ? "Provider refused the delivery decision; the review result is retained."
-              : "Router did not receive the saved review result." });
+              : reviewReturnDisconnected });
         }
       }
       throw error;
