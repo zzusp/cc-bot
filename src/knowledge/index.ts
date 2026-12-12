@@ -24,7 +24,8 @@ export interface Knowledge {
   session(role: Role): SessionKnowledge;
 }
 
-const memoryGuidance = "Use the shared index when prior facts matter; read only relevant entries. Maintain lasting team conventions in the existing Markdown entry with native Read, Write or Edit. Start each indexed Markdown record with a # Title and a > one-line lookup description. Update its record rather than editing the generated index.";
+const memoryReadGuidance = "Use the shared index when prior facts matter; read only relevant entries.";
+const memoryWriteGuidance = "Maintain lasting team conventions in the existing Markdown entry with native Read, Write or Edit. Start each indexed Markdown record with a # Title and a > one-line lookup description. Update its record rather than editing the generated index.";
 const contactGuidance = "When a sender, form of address or responsible person matters, consult the private contact index and read the matching profile. Distinguish namesakes using verified actor IDs and evidence, not the same display name. Put only verified identity, responsibilities and lasting preferences in one Markdown file per person; link names or identities only when verified. Correct the same file with native Edit when the person corrects a fact. Temporary assignments belong in the task ledger; do not quote or attach the private profile in a channel.";
 
 const escapeLabel = (value: string) => value.replace(/[\\\[\]]/g, "\\$&");
@@ -138,7 +139,8 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
       return {
         additionalDirectories: router ? [memoryDir, contactsDir] : [memoryDir],
         indexPaths: router ? [memoryIndexPath, contactsIndexPath] : [memoryIndexPath],
-        guidance: router ? memoryGuidance + "\n" + contactGuidance : memoryGuidance,
+        guidance: [memoryReadGuidance, ...(router || role === "work" ? [memoryWriteGuidance] : []),
+          ...(router ? [contactGuidance] : [])].join("\n"),
         hooks: {
           ...(router && {
             SessionStart: [{ matcher: "compact", hooks: [async () => {
