@@ -120,6 +120,7 @@ export function openRoleRunner(options: RoleRunOptions) {
           rejectTurn(turn, new RoleRunError(turn.error ?? event.subtype, providerAvailability(turn.error), event.session_id));
           continue;
         }
+        if (options.resume && event.num_turns === 0 && !event.result && event.structured_output === undefined) continue;
         if (turn.background.size || turn.nativeWakePending) continue;
         take();
         turn.resolve({
