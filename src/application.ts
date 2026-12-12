@@ -134,9 +134,11 @@ const sourceOf = ({ message }: InboxEntry): SourceRef =>
   ({ channel: message.channel, conversationId: message.conversationId, messageId: message.messageId });
 const quoteOf = (entry: InboxEntry) => entry.message.replyTo
   ? { ...sourceOf(entry), messageId: entry.message.replyTo } : undefined;
-const requestReference = (entry: InboxEntry) => "Original channel request: " +
-  JSON.stringify({ source: sourceOf(entry), revision: entry.message.revision, kind: entry.message.kind,
-    occurredAt: entry.message.occurredAt, quote: quoteOf(entry) });
+const requestReference = (entry: InboxEntry) => {
+  const { kind, occurredAt, reaction, revision } = entry.message;
+  return "Original channel request: " + JSON.stringify({ source: sourceOf(entry), revision, kind, occurredAt,
+    quote: quoteOf(entry), reaction: reaction && { name: reaction.name, operation: reaction.operation } });
+};
 const operationOf = ({ message }: InboxEntry) =>
   id([message.channel, message.conversationId, message.messageId, message.revision]);
 const traceOf = (entry: InboxEntry) => id(["inbox", entry.sequence, operationOf(entry)]);
