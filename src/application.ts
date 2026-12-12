@@ -338,7 +338,9 @@ export class CCApplication {
     const prerequisite = notice.kind === "follow-up" && notice.plan.kind === "prerequisite"
       ? this.ledger.task(notice.plan.taskId) : undefined;
     const turn: Turn = {
-      objective: "Consider this due item. Decide which work remains or keep the existing plan if facts have not changed.",
+      objective: notice.kind === "interruption" && notice.reason === "refused"
+        ? "Keep this task and its verified results. Do not retry, resume, or delegate the refused step. Choose Work only for a specifically identified, independently authorized step unrelated to the refusal. Otherwise communicate what is blocked or record the next follow-up."
+        : "Consider this due item. Decide which work remains or keep the existing plan if facts have not changed.",
       message: JSON.stringify(notice),
       evidence: [...(task ? [describe(task), ...this.#recipientEvidence(task.sources)] : []),
         ...(prerequisite ? ["Prerequisite: " + describe(prerequisite)] : [])]
