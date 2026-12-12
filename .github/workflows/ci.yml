@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          docker run --rm -d --network none --env CC_BOT_CONSOLE_HOST=127.0.0.1 --name cc-bot-smoke cc-bot:fixture
+          docker run --rm -d --network none --name cc-bot-smoke cc-bot:fixture
           trap 'docker stop cc-bot-smoke >/dev/null 2>&1 || true' EXIT
           docker exec cc-bot-smoke node --input-type=module -e '
             const url="http://127.0.0.1:8040/api/snapshot";
