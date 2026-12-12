@@ -165,3 +165,47 @@ test("Control sees a bounded current Work observation, not a completion or a chi
     await f.app.waitForWork();
   }
 });
+
+
+test("review sees the original request and current requirement updates, not other task messages", async t => {
+  const firstWork = Promise.withResolvers<void>(), finishWork = Promise.withResolvers<void>();
+  const reviewInputs: { message: string; evidence?: readonly string[] }[] = [];
+  let first = true, taskId = "";
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "router") {
+      if (turn.objective.includes("passed temporary review")) return result("router", "", { action:"ignore" });
+      if (turn.message === "What is the status?") return result("router", "", { action:"reply", taskId, text:"Still running" });
+      return result("router", "", { action:"work", taskId: taskId || undefined,
+        title:"Fixture check", instruction:"Verify the candidate procedure" });
+    }
+    if (options.role === "work") {
+      if (first) { first = false; firstWork.resolve(); await finishWork.promise; }
+      return result("work", "Evidence is in result.csv");
+    }
+    reviewInputs.push(turn);
+    return result("review-" + reviewInputs.length, "", { accepted:true, reason:"Verified" });
+  });
+  try {
+    f.channels.receive(message("original","Accept only when the fixture has a result CSV."));
+    assert.equal(await f.app.poll(), 1);
+    await firstWork.promise;
+    taskId = f.ledger.tasks()[0]!.id;
+    f.channels.receive(message("amended","Check ten rows.","original"));
+    assert.equal(await f.app.poll(), 1);
+    f.channels.receive(message("withdrawn","Check this withdrawn requirement.","original"));
+    assert.equal(await f.app.poll(), 1);
+    f.channels.receive(message("status","What is the status?","original"));
+    assert.equal(await f.app.poll(), 1);
+    f.channels.receive({ ...message("amended","Check eleven rows.","original"), revision:"2" });
+    f.channels.receive({ ...message("withdrawn","","original"), revision:"2", kind:"recall" });
+  } finally {
+    finishWork.resolve();
+    await f.app.waitForWork();
+  }
+  const review = reviewInputs[0]!;
+  assert.equal(review.message, "Accept only when the fixture has a result CSV.");
+  assert.match(review.evidence?.join("\n") ?? "", /Check eleven rows\./);
+  assert.doesNotMatch(review.evidence?.join("\n") ?? "", /Check ten rows\.|withdrawn requirement|What is the status/);
+  assert.ok(review.evidence?.includes("Assigned Work instruction: Verify the candidate procedure"));
+  assert.ok(review.evidence?.includes("Work result to verify: Evidence is in result.csv"));
+});

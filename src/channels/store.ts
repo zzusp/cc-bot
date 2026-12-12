@@ -184,11 +184,13 @@ export class ChannelStore {
       )`).get(sequence);
   }
 
-  message(channel: string, conversationId: string, messageId: string): InboxEntry | undefined {
+  message(channel: string, conversationId: string, messageId: string, current = false): InboxEntry | undefined {
     const row = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at FROM channel_inbox
-      WHERE channel = ? AND conversation_id = ? AND message_id = ? AND kind = 'message' ORDER BY sequence DESC LIMIT 1`)
-      .get(channel, conversationId, messageId) as Row | undefined;
-    return row && entry(row);
+      WHERE channel = ? AND conversation_id = ? AND message_id = ?
+      AND (kind = 'message' OR (? AND kind = 'recall')) ORDER BY sequence DESC LIMIT 1`)
+      .get(channel, conversationId, messageId, Number(current)) as Row | undefined;
+    const observed = row && entry(row);
+    return observed?.message.kind === "message" ? observed : undefined;
   }
 
   receipt(id: string): DeliveryReceipt | undefined {
