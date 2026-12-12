@@ -180,7 +180,7 @@ export class CCApplication {
   readonly #workObservations = new Map<string, WorkObservation>();
   readonly #liveWork = new Map<string, { name: string; runner: ReturnType<typeof openRoleRunner> }>();
   #residentRelay?: ResidentRelay;
-  readonly #receipts: { id: string; kind: "reply" | "delivery"; state: "prepared" | "sent" | "failed" | "unknown"; at: string }[] = [];
+  readonly #receipts: NonNullable<ConsoleSnapshot["receipts"]>[number][] = [];
   #routerId?: string;
   #router?: ReturnType<typeof openRoleRunner>;
   #busy = false;
@@ -842,6 +842,7 @@ export class CCApplication {
       : receipt.state === "failed" ? "failed" : "unknown";
     if (outcome === "unknown") return;
     this.ledger.recordReceipt({ ...pending, outcome, messageId: receipt.messageId, at: undefined });
+    this.#rememberReceipt(receipt.id, "assistance", outcome);
     this.#observedReceipt(receipt.id, "assistance", outcome, pending.taskId);
   }
 
@@ -1143,7 +1144,7 @@ export class CCApplication {
   }
 
   #rememberReceipt(
-    id: string, kind: "reply" | "delivery", state: "prepared" | "sent" | "failed" | "unknown"
+    id: string, kind: NonNullable<ConsoleSnapshot["receipts"]>[number]["kind"], state: "prepared" | "sent" | "failed" | "unknown"
   ) {
     const previous = this.#receipts.findIndex(receipt => receipt.id === id);
     if (previous !== -1) this.#receipts.splice(previous, 1);
