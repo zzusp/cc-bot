@@ -187,8 +187,8 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
   ].filter(Boolean), hasHistory && traceButton(trace.traceId))), "暂无同链路观测");
 }
 let etag = null, current = [], selectedHistory, selectedTrace;
-function traceButton(id) {
-  const button = el("button", "查看链路");
+function traceButton(id, label = "查看链路") {
+  const button = el("button", label);
   button.addEventListener("click", () => {
     selectedTrace = { id, events: [] };
     $("trace-history").hidden = false;
@@ -243,6 +243,7 @@ function eventRow(e, trace) {
     const item = row(map(e.kind, traceStages) === e.kind ? e.label : map(e.kind, traceStages), details,
       e.state ? status(map(e.state, eventState), e.state) : null);
     if (!trace && e.traceId && historyAvailable) item.append(traceButton(e.traceId));
+    if (e.sharedRouterTraceId && historyAvailable) item.append(traceButton(e.sharedRouterTraceId, "查看同批首条链路"));
     return item;
 }
 let historyAvailable = false;
