@@ -166,7 +166,7 @@ const normalized = (text: string) => text.normalize("NFKC").toLowerCase();
 const intakeWindow = 15;
 const batchObjective =
   "Process this numbered batch of messages from one conversation together, in input order. " +
-  "Return action=batch and decisions containing the position and one decision for each original message. " +
+  "Return action=batch and one decision per position you can resolve now. Omit a position whose decision needs the actual outcome of an earlier position; it will be processed with the already recorded facts. " +
   "Use earlier messages to interpret follow-ups; combine the latest requirements for one task instead of creating duplicates. " +
   "Use an earlier message's taskIdIfNew only if its decision actually starts that new task. Reply to each specific source that needs a reply. Do not treat planned actions as results or receipts.";
 
@@ -251,13 +251,19 @@ export class CCApplication {
       if (context && !planned) return admitted.length - batch.length;
       const started = planned ? new Set<string>() : undefined;
       const workBatch = planned ? new Map<string, QueuedBatchWork>() : undefined;
+      const applied: { entry: InboxEntry; position: number }[] = [];
       let processed = admitted.length - batch.length;
       for (const [index, entry] of batch.entries()) {
         if (!this.#available()) break;
         const decision = planned?.get(index + 1);
+        const current = decision ? context?.[index] : applied.length ? this.#routeContext(entry) : undefined;
+        if (current && !decision) current.turn.evidence = [
+          ...(current.turn.evidence ?? []), ...this.#batchReceiptEvidence(applied)
+        ];
         try {
-          if (await this.#routeEntry(entry, decision, started, decision ? context?.[index] : undefined, workBatch))
+          if (await this.#routeEntry(entry, decision, started, current, workBatch))
             this.channels.acknowledge([entry.sequence]);
+          if (planned) applied.push({ entry, position: index + 1 });
         } catch (error) {
           if (!requestStopped(error)) throw error;
           this.#recordSourceFailure([entry], error);
@@ -776,6 +782,20 @@ export class CCApplication {
     if (original?.disposition === "refused") return ["The quoted request was refused and not processed. A follow-up is not authorization to repeat it."];
     if (original?.disposition === "failed") return ["The quoted request failed and was not processed."];
     return original ? ["Quoted message: " + original.message.text] : [];
+  }
+
+  #batchReceiptEvidence(applied: readonly { entry: InboxEntry; position: number }[]) {
+    return applied.flatMap(({ entry, position }) => {
+      const source = sourceOf(entry), operation = operationOf(entry);
+      const receipts = [":reply", ":ack", ":assistance"].flatMap(suffix => {
+        const receipt = this.channels.store.receipt(operation + suffix);
+        return receipt && inConversation(receipt, source) ? [{
+          receiptId: receipt.id, state: receipt.state === "sent" && !receipt.messageId ? "unknown" : receipt.state,
+          messageId: receipt.state === "sent" ? receipt.messageId : undefined
+        }] : [];
+      });
+      return receipts.length ? ["Observed send after batch position " + position + ": " + JSON.stringify({ source, receipts })] : [];
+    });
   }
 
   #outboundEvidence({ channel, conversationId }: SourceRef, messageId?: string, text?: string) {
