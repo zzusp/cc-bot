@@ -211,7 +211,7 @@ export class CCApplication {
         "Control answered the original request above at " + result.at + ". An observed Work excerpt is not a verified outcome.",
         result.text
       ]
-    }, true);
+    });
     if (!this.#available()) return;
     if (!original()) return acknowledge();
     if ((decision.action === "reply" && !decision.text?.trim()) || !await this.#applyDecision(entry, candidates, decision))
@@ -356,7 +356,7 @@ export class CCApplication {
     const recipients = this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []), ...candidates.flatMap(task => task.sources)]);
     const turn: Turn = { objective: "Understand and process this channel message.", message: text,
       evidence: [...candidates.map(describe), requestReference(entry), ...recipients] };
-    const decision = await this.#askRouter(turn, true);
+    const decision = await this.#askRouter(turn);
     if (decision.action === "control") {
       const selected = candidates.find(x => x.id === decision.taskId);
       this.channels.store.deferControl(entry.sequence, {
@@ -490,9 +490,8 @@ export class CCApplication {
       }
     }));
   }
-  #askRouter(turn: Turn, requireAvailable = false, handoff?: ReviewHandoff): Promise<Decision> {
+  #askRouter(turn: Turn, handoff?: ReviewHandoff): Promise<Decision> {
     const next = this.#routerTurn.then(async () => {
-      if (requireAvailable && !this.#available()) throw new RoleRunError("router-paused");
       const result = await this.#role("router", turn, {
         resume: this.#routerId, schema: decisionSchema, guidance: dispatchGuide, handoff
       });
@@ -505,12 +504,20 @@ export class CCApplication {
   }
 
   #workResultsRecovered = false;
+  #deferredReviews = new Map<string, string>();
 
   #recoverWorkResults() {
-    if (this.#workResultsRecovered) return;
+    if (this.#workResultsRecovered && !this.#deferredReviews.size) return;
+    const pending = this.#workResultsRecovered
+      ? [...this.#deferredReviews.keys()].map(taskId => this.ledger.task(taskId))
+      : this.ledger.tasks();
     this.#workResultsRecovered = true;
-    for (const task of this.ledger.tasks()) {
+    for (const task of pending) {
+      if (!task || this.#inFlight.has(task.id)) continue;
+      const deferred = this.#deferredReviews.get(task.id);
+      this.#deferredReviews.delete(task.id);
       if (task.phase !== "completed" || !task.work || task.followUp || task.interruption) continue;
+      if (deferred && deferred !== task.work.eventId) continue;
       const receipts = this.ledger.finalReceiptsForWork(task.work.eventId);
       const assistance = this.ledger.receipt(task.work.eventId + ":assistance");
       if (assistance) receipts.push(assistance);
@@ -584,13 +591,20 @@ export class CCApplication {
     const delivery = await this.#askRouter({
       objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task.",
       message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
-    }, false, handoff).catch((error: unknown) => {
-      if (error instanceof RoleRunError && error.code === "peer-not-received") {
-        this.ledger.record(task.id, { kind: "interrupted", reason: "disconnected",
-          detail: "Router did not receive the saved review result." });
+    }, handoff).catch((error: unknown) => {
+      if (error instanceof RoleRunError) {
+        if (error.code === "router-paused") {
+          this.#deferredReviews.set(task.id, work.eventId);
+          return;
+        }
+        if (error.code === "peer-not-received") {
+          this.ledger.record(task.id, { kind: "interrupted", reason: "disconnected",
+            detail: "Router did not receive the saved review result." });
+        }
       }
       throw error;
     });
+    if (!delivery) return;
     if (delivery.action === "reply" && task.source && delivery.text) {
       const file = delivery.artifact ? await this.#artifact(task.id, delivery.artifact) : undefined;
       const receipt = await this.#reply(task.source, delivery.text, work.eventId + ":delivery", judged, true, file);
@@ -661,6 +675,7 @@ export class CCApplication {
     const abortController = input.publisher ?? this.#options.abortController;
     const workspace = input.taskId && (role === "work" || role === "review") ? this.#taskWorkspace(input.taskId) : this.#options.workspace;
     await mkdir(workspace, { recursive: true });
+    if (role === "router" && !this.#available()) throw new RoleRunError("router-paused");
     this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 0) + 1);
     this.#event("role.start", "SDK session started", role, input.taskId);
     try {
