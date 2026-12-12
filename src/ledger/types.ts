@@ -94,7 +94,10 @@ export type Schedule = Omit<ScheduleSpec, "enabled" | "taskId">
   & { taskId?: string; enabled: boolean; revision: string; updatedAt: string; acknowledgedAt?: string };
 
 export type DueNotice = { id: string; dueAt: string } & (
-  | { kind: "follow-up"; taskId: string; plan: FollowUp; trigger: "time" | "prerequisite" }
+  | ({ kind: "follow-up"; taskId: string; plan: FollowUp } & (
+    | { trigger: "time" }
+    | { trigger: "prerequisite"; prerequisite: Pick<Task, "id" | "phase" | "closure" | "delivery"> }
+  ))
   | { kind: "interruption"; taskId: string; reason: InterruptionReason }
   | { kind: "schedule"; scheduleId: string; taskId?: string; instruction: string }
 );
