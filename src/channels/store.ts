@@ -5,6 +5,31 @@ type Row = { sequence: number; body: string; received_at: number; stored_at: num
 const refused = -1;
 const failed = -2;
 
+function epochRevision(row: string): string {
+  return `length(${row}.revision) BETWEEN 12 AND 15 AND ${row}.revision NOT GLOB '*[^0-9]*'`;
+}
+
+function sameMessage(a: string, b: string): string {
+  return `${a}.channel = ${b}.channel AND ${a}.conversation_id = ${b}.conversation_id
+    AND ${a}.message_id = ${b}.message_id`;
+}
+
+function superseded(row: string, includeRecall = true): string {
+  return `${row}.kind = 'message' AND EXISTS (
+    SELECT 1 FROM channel_inbox AS newer WHERE ${sameMessage("newer", row)}
+      AND (${includeRecall ? "newer.kind = 'recall' OR " : ""}
+        (newer.kind = 'message' AND ${epochRevision("newer")}
+          AND (${row}.revision = 'original' OR (${epochRevision(row)}
+            AND CAST(newer.revision AS INTEGER) > CAST(${row}.revision AS INTEGER)))))
+  )`;
+}
+
+function currentMessageSequence(row: string): string {
+  return `SELECT version.sequence FROM channel_inbox AS version
+    WHERE ${sameMessage("version", row)} AND version.kind = 'message' AND NOT (${superseded("version")})
+    ORDER BY version.sequence DESC LIMIT 1`;
+}
+
 function entry(row: Row): InboxEntry {
   return {
     sequence: row.sequence,
@@ -72,12 +97,17 @@ export class ChannelStore {
       ON CONFLICT (channel, conversation_id, message_id, kind, revision) DO UPDATE
         SET body = json_set(channel_inbox.body, '$.own', json('true')), acknowledged = 1
       WHERE excluded.acknowledged = 1 AND channel_inbox.acknowledged = 0 AND channel_inbox.handed_off_at IS NULL`)
-      .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own)).changes === 1;
+      .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own));
     if (kind === "recall") this.#db.prepare("UPDATE channel_receipt SET body = json_set(body, '$.state', 'recalled') " +
       "WHERE json_extract(body, '$.channel') = ? AND json_extract(body, '$.conversationId') = ? " +
       "AND json_extract(body, '$.messageId') = ? AND json_extract(body, '$.state') IN ('sent', 'recall-unknown')")
       .run(channel, conversationId, messageId);
-    return inserted && !own;
+    if (inserted.changes !== 1 || own) return false;
+    if (kind === "reaction") return true;
+    const archived = this.#db.prepare(`UPDATE channel_inbox AS inbox SET acknowledged = 1
+      WHERE channel = ? AND conversation_id = ? AND message_id = ? AND acknowledged = 0 AND handed_off_at IS NULL
+        AND (${superseded("inbox")}) RETURNING sequence`).all(channel, conversationId, messageId);
+    return !archived.some(row => row.sequence === Number(inserted.lastInsertRowid));
   }
 
   #ownMessage({ channel, conversationId, messageId }: Pick<InboundMessage, "channel" | "conversationId" | "messageId">): boolean {
@@ -125,8 +155,8 @@ export class ChannelStore {
   }
 
   pendingCount(): number {
-    return (this.#db.prepare("SELECT count(*) AS count FROM channel_inbox WHERE acknowledged = 0")
-      .get() as { count: number }).count;
+    return (this.#db.prepare(`SELECT count(*) AS count FROM channel_inbox AS inbox
+      WHERE acknowledged = 0 AND NOT (${superseded("inbox")})`).get() as { count: number }).count;
   }
 
   nextBatch(limit: number): InboxEntry[] {
@@ -134,11 +164,11 @@ export class ChannelStore {
     return this.#transaction(() => {
       const rows = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at
         FROM channel_inbox AS inbox
-        WHERE acknowledged = 0
+        WHERE acknowledged = 0 AND NOT (${superseded("inbox")})
         AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)
         AND NOT EXISTS (
           SELECT 1 FROM channel_control_lookup AS lookup JOIN channel_inbox AS older USING(sequence)
-          WHERE older.acknowledged = 0 AND older.sequence < inbox.sequence
+          WHERE older.acknowledged = 0 AND older.sequence < inbox.sequence AND NOT (${superseded("older")})
             AND older.channel = inbox.channel AND older.conversation_id = inbox.conversation_id
             AND (older.message_id <> inbox.message_id OR older.kind <> 'message' OR inbox.kind NOT IN ('message', 'recall'))
         )
@@ -220,31 +250,22 @@ export class ChannelStore {
 
   currentControlSource(sequence: number): boolean {
     return !!this.#db.prepare(`SELECT 1 FROM channel_inbox AS original WHERE sequence = ? AND acknowledged = 0
-      AND NOT EXISTS (
-        SELECT 1 FROM channel_inbox AS later WHERE later.channel = original.channel
-          AND later.conversation_id = original.conversation_id AND later.message_id = original.message_id
-          AND later.sequence > original.sequence AND original.kind = 'message' AND later.kind IN ('message', 'recall')
-      )`).get(sequence);
+      AND (original.kind <> 'message' OR original.sequence = (${currentMessageSequence("original")}))`).get(sequence);
   }
 
   message(channel: string, conversationId: string, messageId: string, current = false): InboxEntry | undefined {
-    const row = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at, acknowledged FROM channel_inbox
-      WHERE channel = ? AND conversation_id = ? AND message_id = ?
-      AND (kind = 'message' OR (? AND kind = 'recall')) ORDER BY sequence DESC LIMIT 1`)
-      .get(channel, conversationId, messageId, Number(current)) as Row | undefined;
-    const observed = row && entry(row);
-    return observed?.message.kind === "message" ? observed : undefined;
+    const row = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at, acknowledged
+      FROM channel_inbox AS version WHERE channel = ? AND conversation_id = ? AND message_id = ?
+      AND kind = 'message' AND NOT (${superseded("version", current)})
+      ORDER BY sequence DESC LIMIT 1`).get(channel, conversationId, messageId) as Row | undefined;
+    return row && entry(row);
   }
 
   saveMessageAttachments(sequence: number, attachments: NonNullable<InboundMessage["attachments"]>): void {
     this.#db.prepare(`UPDATE channel_inbox AS current SET body = json_set(body, '$.attachments', json(?))
       WHERE current.sequence = ? AND current.kind = 'message' AND current.acknowledged NOT IN (?, ?)
         AND coalesce(json_array_length(json_extract(current.body, '$.attachments')), 0) = 0
-        AND NOT EXISTS (
-          SELECT 1 FROM channel_inbox AS later
-          WHERE later.channel = current.channel AND later.conversation_id = current.conversation_id
-            AND later.message_id = current.message_id AND later.sequence > current.sequence AND later.kind IN ('message', 'recall')
-        )`).run(JSON.stringify(attachments), sequence, refused, failed);
+        AND current.sequence = (${currentMessageSequence("current")})`).run(JSON.stringify(attachments), sequence, refused, failed);
   }
 
   receipt(id: string): DeliveryReceipt | undefined {
