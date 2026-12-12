@@ -3,19 +3,69 @@ on:
   pull_request:
   push:
     branches: [main]
+permissions:
+  contents: read
 jobs:
-  check:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+  linux:
+    name: check (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps: &host_checks
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
+      - name: Type-check and build
+        run: npm run build
+      - name: Full tests
+        run: npm test
+  windows:
+    name: check (windows-latest)
+    runs-on: windows-latest
+    steps: *host_checks
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t cc-bot:fixture .
+      - name: Fresh service and native SDK in an isolated container
+        shell: bash
+        run: |
+          set -eu
+          docker run --rm -d --network none --env CC_BOT_CONSOLE_HOST=127.0.0.1 --name cc-bot-smoke cc-bot:fixture
+          trap 'docker stop cc-bot-smoke >/dev/null 2>&1 || true' EXIT
+          docker exec cc-bot-smoke node --input-type=module -e '
+            const url="http://127.0.0.1:8040/api/snapshot";
+            for(let i=0;i<30;i++) {
+              try {
+                const r=await fetch(url);
+                const view=await r.json();
+                if(r.ok && view.roles.length===4 && view.tasks.length===0) process.exit(0);
+              } catch {}
+              await new Promise(resolve=>setTimeout(resolve,250));
+            }
+            process.exit(1);
+          '
+          docker run --rm --network none --mount "type=bind,source=$(pwd)/test,target=/opt/cc-bot/test,readonly" --entrypoint node cc-bot:fixture --test --test-name-pattern 'durable ledger deliver|native peer messaging|native Workflow|resident SDK runner|cancelled native Work' test/sdk.test.ts test/sdk-recovery.test.ts
+  summary:
+    name: CI summary
+    if: ${{ always() }}
+    needs: [linux, windows, image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report results
+        shell: bash
+        env:
+          LINUX: ${{ needs.linux.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          CONTAINER: ${{ needs.image.result }}
+        run: |
+          {
+            printf '### CC Bot CI\n\n'
+            printf '| Lane | Result | Coverage |\n| --- | --- | --- |\n'
+            printf '| Linux | %s | Type-check, build, full suite: channels, inbox/recovery, ledger, native SDK |\n' "$LINUX"
+            printf '| Windows | %s | Type-check, build, full suite: channels, inbox/recovery, ledger, native SDK |\n' "$WINDOWS"
+            printf '| Container | %s | Image build, fresh service, isolated native SDK smoke |\n' "$CONTAINER"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$LINUX" == success && "$WINDOWS" == success && "$CONTAINER" == success ]]
