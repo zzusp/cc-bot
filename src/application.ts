@@ -175,7 +175,7 @@ type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "wor
 type PeerRelay = { to: string; message: string; summary: string };
 type TraceScope = Pick<ConsoleEvent, "traceId" | "taskId">;
 type ControlActionResult = { outcome: "applied" | "recorded" | "not-executed"; task: object; reason?: string };
-type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId" | "channelOrigin" | "sharedRouterTraceId"> & { at: string | number };
+type TraceEvent = Pick<ConsoleEvent, "id" | "state" | "traceId" | "channelOrigin" | "sharedRouterTraceId" | "code"> & { at: string | number };
 type ResidentRelay = { payload: PeerRelay; beginSend: () => boolean; toolUseId?: string; sent?: boolean };
 
 export class CCApplication {
@@ -1380,7 +1380,7 @@ export class CCApplication {
         ? "Native SendMessage reported a failed handoff" : "SDK turn did not complete";
       this.#event(input.relay ? "peer.complete" : "role.complete", label, role, input.taskId, undefined, {
         ...scope, state: relayed ? "completed" : "failed",
-        ...(code === "peer-not-sent" || code === "peer-send-failed" ? { code } : {})
+        ...(!relayed && (code === "peer-not-sent" || code === "peer-send-failed") ? { code } : {})
       });
       if (role === "router") await this.#closeRouter(requestStopped(error));
       if (!relayed && error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
@@ -1405,9 +1405,9 @@ export class CCApplication {
 
   #event(kind: string, label: string, role?: Role, taskId?: string, ms?: number, trace?: Partial<TraceEvent>) {
     const at = new Date(trace?.at ?? Date.now()).toISOString();
-    const { id = randomUUID(), traceId, state, channelOrigin, sharedRouterTraceId } = trace ?? {};
+    const { id = randomUUID(), traceId, state, code, channelOrigin, sharedRouterTraceId } = trace ?? {};
     const timingMs = ms !== undefined && ms >= 0 ? ms : undefined;
-    this.#recordEvents([{ id, kind, label, at, role, taskId, traceId, state, timingMs, channelOrigin, sharedRouterTraceId,
+    this.#recordEvents([{ id, kind, label, at, role, taskId, traceId, state, code, timingMs, channelOrigin, sharedRouterTraceId,
       timingSource: timingMs === undefined ? undefined : "host" }]);
   }
 
