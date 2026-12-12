@@ -54,6 +54,12 @@ export interface ControlLookupResult {
   taskId?: string;
 }
 
+export interface MessageCorrection {
+  receiptId: string;
+  replacement?: string;
+  taskId?: string;
+}
+
 export interface SendIntent extends Destination {
   id: string;
   text: string;

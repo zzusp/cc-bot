@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, ChannelGateway } from "./channels/index.ts";
+import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway } from "./channels/index.ts";
 import type { DueNotice, FollowUp, Receipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
 import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
@@ -204,15 +204,22 @@ export class CCApplication {
       this.#recoverWorkResults();
       this.#wakeControl();
       const admitted = this.channels.nextBatch(Math.min(limit, intakeWindow));
-      const batch = admitted.filter(entry => {
+      const batch: InboxEntry[] = [];
+      for (const entry of admitted) {
+        const correction = this.channels.store.correction(entry.sequence);
+        if (correction) {
+          await this.#correct(entry, correction);
+          this.channels.acknowledge([entry.sequence]);
+          continue;
+        }
         const operation = operationOf(entry);
         const confirmed = [":reply", ":assistance"].some(suffix => {
           const receipt = this.channels.store.receipt(operation + suffix);
           return receipt?.state === "sent" && !!receipt.messageId;
         });
         if (confirmed) this.channels.acknowledge([entry.sequence]);
-        return !confirmed;
-      });
+        else batch.push(entry);
+      }
       for (const entry of batch) {
         const traceId = traceOf(entry);
         const handedOffAt = entry.handedOffAt ?? entry.storedAt;
@@ -269,6 +276,11 @@ export class CCApplication {
     const original = () => store.currentControlSource(sequence);
     const acknowledge = () => this.channels.acknowledge([sequence]);
     const operation = operationOf(entry), traceId = traceOf(entry);
+    const correction = store.correction(sequence);
+    if (correction) {
+      await this.#correct(entry, correction);
+      return acknowledge();
+    }
     if (!original() || store.receipt(operation + ":reply") || store.receipt(operation + ":assistance")) return acknowledge();
     const source = sourceOf(entry), reference = requestReference(entry);
     const archive = () => this.#outboundEvidence(source, entry.message.replyTo, intent.outboundQuery);
@@ -592,7 +604,7 @@ export class CCApplication {
     if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry), traceId = traceOf(entry);
     if (decision.action === "correct" && decision.correction) {
-      await this.#correct(source, decision.correction, task, traceId);
+      await this.#correct(entry, { ...decision.correction, taskId: task?.id });
     } else if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
@@ -648,17 +660,22 @@ export class CCApplication {
     return task;
   }
 
-  async #correct(source: SourceRef, correction: NonNullable<Decision["correction"]>, task?: Task, traceId?: string) {
-    const target = this.channels.store.receipt(correction.receiptId);
-    const recalled = target && inConversation(target, source) ? await this.channels.recall(target.id) : undefined;
+  async #correct(entry: InboxEntry, correction: MessageCorrection) {
+    const { store } = this.channels, source = sourceOf(entry), traceId = traceOf(entry);
+    const target = store.receipt(correction.receiptId);
+    const local = target && inConversation(target, source) ? target : undefined;
+    if (local?.state === "sent" || local?.state === "recalled") store.saveCorrection(entry.sequence, correction);
+    const recalled = local?.state === "sent" ? await this.channels.recall(local.id) : local;
     const confirmed = recalled?.state === "recalled";
-    this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", task?.id,
-      undefined, { traceId });
+    this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", correction.taskId,
+      undefined, { id: traceId + ":recall", traceId });
     const replacement = correction.replacement?.trim();
-    if (confirmed && replacement) {
-      await this.#reply({ ...source, messageId: recalled.originalReplyTo ?? source.messageId },
-        replacement, id([recalled.id, "replacement"]), task, false, undefined, traceId);
-    }
+    if (!confirmed || !replacement) return;
+    const operation = id([recalled.id, "replacement"]), existing = store.receipt(operation);
+    if (existing) return this.#observeReply(this.ledger.receipt(operation), existing);
+    const task = correction.taskId ? this.ledger.task(correction.taskId) : undefined;
+    await this.#reply({ ...source, messageId: recalled.originalReplyTo ?? source.messageId },
+      replacement, operation, task, false, undefined, traceId);
   }
 
   #tasksForQuote(source: SourceRef): Task[] {
