@@ -92,10 +92,10 @@ export class ChannelGateway {
 
   resourcesFor({ channel, conversationId, messageId }: Destination & { messageId: string }): ReceivedAttachment[] {
     const entry = this.store.message(channel, conversationId, messageId, true);
-    if (!entry) return [];
+    if (!entry || entry.disposition) return [];
     const replyTo = entry.message.replyTo;
     const quoted = replyTo && replyTo !== messageId ? this.store.message(channel, conversationId, replyTo, true) : undefined;
-    return [entry, ...(quoted ? [quoted] : [])].flatMap(({ message, receivedAt }) =>
+    return [entry, ...(quoted && !quoted.disposition ? [quoted] : [])].flatMap(({ message, receivedAt }) =>
       (message.attachments ?? []).map(attachment => ({
         source: { channel, conversationId, messageId: message.messageId, attachmentId: attachment.id },
         attachment, receivedAt
