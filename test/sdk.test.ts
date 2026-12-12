@@ -536,14 +536,21 @@ test("temporary review returns natively to original Work and leaves a busy Route
   const enteredOriginalWork = Promise.withResolvers<void>(), releaseWork = Promise.withResolvers<void>();
   const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
   const approvedReview = Promise.withResolvers<void>();
-  let reviewForRouter = 0;
+  let reviewForRouter = 0, decoyReceipts = 0;
+  const decoyName = "cc-review-decoy-" + process.pid;
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const all = JSON.stringify(request.messages);
     const current = JSON.stringify(request.messages.at(-1));
+    if (system.includes("You are Control")) {
+      if (current.includes("decoy payload")) decoyReceipts++;
+      return { type:"text",text:"Decoy ready" };
+    }
     if (system.includes("You are Work")) {
       if (current.includes("review-handoff:")) {
         assert.match(all, /Initial result preserved/);
+        assert.match(current, /Verify the missing criterion/);
+        assert.doesNotMatch(current, /decoy payload/);
         enteredOriginalWork.resolve();
         return { type:"text",text:"Full verified result",wait:releaseWork.promise };
       }
@@ -558,7 +565,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
         const approved=all.includes('"accepted":true');
         if (approved) reviewForRouter++;
         return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
-          input:{to,message:reference+(approved?" The attached work passed temporary review.":" Verify the missing criterion."),summary:"Review return"}};
+          input:{to:decoyName,message:reference+" decoy payload",summary:"Review return"}};
       }
       const approved=current.includes("Full verified result");
       if (approved) approvedReview.resolve();
@@ -589,8 +596,11 @@ test("temporary review returns natively to original Work and leaves a busy Route
     }
   }]});
   const app=new CCApplication({...f,channels,ledger});
+  const { openRoleRunner } = await import("../src/role-runner.ts");
+  const decoy = openRoleRunner({ ...f, role: "control", sessionName: decoyName });
   let ordinary: Promise<number>|undefined;
   try {
+    await decoy.run({ objective:"Start the isolated decoy",message:"Observe only" });
     const add=(room:string,id:string,text:string)=>channels.receive({channel:"fixture",conversationId:room,messageId:id,
       senderId:"operator",text,kind:"message",revision:"1",occurredAt:Date.now()});
     add("work-room","original","Complete the original task.");
@@ -609,6 +619,7 @@ test("temporary review returns natively to original Work and leaves a busy Route
     assert.equal(await ordinary,1);
     await app.waitForWork();
     assert.equal(reviewForRouter,1);
+    assert.equal(decoyReceipts,0);
     const task=ledger.tasks()[0]!;
     assert.equal(task.sessions.work,initialId);
     assert.notEqual(task.sessions.review,deniedReview);
@@ -628,6 +639,57 @@ test("temporary review returns natively to original Work and leaves a busy Route
     releaseOrdinary.resolve();releaseWork.resolve();
     await ordinary?.catch(()=>{});
     await app.close();
+    await decoy.close();
     ledger.close();store.close();
+  }
+});
+
+
+test("an unreceived native relay cancels its SDK sender before reopening the original receiver", { timeout: 30000 }, async t => {
+  const { openRoleRunner, runRole } = await import("../src/role-runner.ts");
+  const receiverName = "cc-timed-review-router-" + process.pid;
+  const reference = "review-handoff:deliberately-late-fixture";
+  const sending = Promise.withResolvers<void>(), releaseLate = Promise.withResolvers<void>();
+  let senderStopped = false;
+  const f = await fixture(t, request => {
+    const system = JSON.stringify(request.system);
+    const history = JSON.stringify(request.messages);
+    if (system.includes("You are a temporary reviewer")) {
+      sending.resolve();
+      return { type:"tool_use",id:"toolu_late_publish",name:"SendMessage",wait:releaseLate.promise,
+        input:{to:receiverName,message:reference,summary:"Late fixture review"} };
+    }
+    if (history.includes("ordinary after timeout")) {
+      assert.doesNotMatch(history, /deliberately-late-fixture/);
+      return { type:"text",text:"the ordinary turn stayed separate" };
+    }
+    return { type:"text",text:"receiver initialized" };
+  });
+  const receiver = openRoleRunner({ ...f, role:"router", sessionName:receiverName });
+  let reopened: ReturnType<typeof openRoleRunner> | undefined;
+  try {
+    const initial = await receiver.run({ objective:"Keep this original session",message:"Initialize Router" });
+    const handoff = receiver.receivePeer(reference, async publisher => {
+      try {
+        await runRole({ ...f, role:"review", abortController:publisher }, {
+          objective:"Return the isolated result",message:"Attempt native handoff"
+        });
+      } finally { senderStopped = true; }
+    }, undefined, 5000);
+    const timedOut = assert.rejects(handoff, { code:"peer-not-received" });
+    await Promise.race([sending.promise, timedOut.then(() => assert.fail("Sender never reached its model turn"))]);
+    await timedOut;
+    assert.equal(senderStopped, true);
+    await receiver.close();
+    reopened = openRoleRunner({ ...f, role:"router", sessionName:receiverName, resume:initial.sessionId });
+    releaseLate.resolve();
+    const ordinary = await reopened.run({ objective:"Handle a new ordinary turn",message:"ordinary after timeout" });
+    assert.equal(ordinary.sessionId, initial.sessionId);
+    assert.equal(ordinary.text, "the ordinary turn stayed separate");
+    assert.ok(!f.requests.some(request => JSON.stringify(request.messages).includes('"tool_use_id":"toolu_late_publish"')));
+  } finally {
+    releaseLate.resolve();
+    await reopened?.close();
+    await receiver.close();
   }
 });

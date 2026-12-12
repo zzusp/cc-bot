@@ -655,9 +655,10 @@ export class CCApplication {
     return {path, kind: artifact.kind};
   }
 
-  async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: ReviewHandoff; relay?: ReviewRelay } = {}) {
+  async #role(role: Role, turn: Turn, input: { taskId?: string; resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: ReviewHandoff; relay?: ReviewRelay; publisher?: AbortController } = {}) {
     const resources = this.#options.resources?.(role);
-    const { dataDir, abortController, model, env, run = runRole } = this.#options;
+    const { dataDir, model, env, run = runRole } = this.#options;
+    const abortController = input.publisher ?? this.#options.abortController;
     const workspace = input.taskId && (role === "work" || role === "review") ? this.#taskWorkspace(input.taskId) : this.#options.workspace;
     await mkdir(workspace, { recursive: true });
     this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 0) + 1);
@@ -695,14 +696,14 @@ export class CCApplication {
         const receiver = resident ?? openRoleRunner(options);
         const reference = "review-handoff:" + randomUUID();
         try {
-          output = await receiver.receivePeer(reference, async () => {
+          output = await receiver.receivePeer(reference, async publisher => {
             const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference,
               summary: role === "router" ? "Review passed" : "Review returned to Work" };
             await this.#role("review", {
               objective: "Relay the already recorded review verdict to the original session using native SendMessage.",
               message: "Send to " + relay.to + ". Use the handoff reference and stop after sending.",
               evidence: [reference]
-            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay });
+            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher });
           }, observe);
         } finally {
           if (!resident) await receiver.close();

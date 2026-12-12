@@ -40,7 +40,7 @@ interface Pending {
   first?: number;
   error?: string;
   background: Set<string>;
-  peer?: { reference: string; received: boolean; timer?: ReturnType<typeof setTimeout> };
+  peer?: { reference: string; received: boolean; publisher: AbortController; sending?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
   observe?: Observer;
   resolve(result: RoleResult): void;
   reject(error: unknown): void;
@@ -59,9 +59,19 @@ export function openRoleRunner(options: RoleRunOptions) {
     return turn;
   }
 
+  function rejectTurn(turn: Pending, error: unknown) {
+    if (!turn.peer) {
+      turn.reject(error);
+      return;
+    }
+    turn.peer.publisher.abort();
+    void Promise.resolve(turn.peer.sending).catch(() => {}).then(() => turn.reject(error));
+  }
+
   function end(error: RoleRunError) {
     closed = error;
-    take()?.reject(error);
+    const turn = take();
+    if (turn) rejectTurn(turn, error);
   }
 
   const consume = async () => {
@@ -88,13 +98,13 @@ export function openRoleRunner(options: RoleRunOptions) {
         if (event.type === "system" && event.subtype === "task_notification" && turn.background.delete(event.task_id)) {
           if (event.status !== "completed") {
             take();
-            turn.reject(new RoleRunError("background-" + event.status, undefined, sessionId));
+            rejectTurn(turn, new RoleRunError("background-" + event.status, undefined, sessionId));
           }
         }
         if (event.type !== "result") continue;
         if (event.subtype !== "success" || event.is_error) {
           take();
-          turn.reject(new RoleRunError(turn.error ?? event.subtype, providerAvailability(turn.error), event.session_id));
+          rejectTurn(turn, new RoleRunError(turn.error ?? event.subtype, providerAvailability(turn.error), event.session_id));
           continue;
         }
         if (turn.background.size) continue;
@@ -124,22 +134,22 @@ export function openRoleRunner(options: RoleRunOptions) {
         handle.send(formatTurn(turn));
       });
     },
-    receivePeer(reference: string, send: () => Promise<void>, observe?: Observer): Promise<RoleResult> {
+    receivePeer(reference: string, send: (publisher: AbortController) => Promise<void>, observe?: Observer, waitMs = 30_000): Promise<RoleResult> {
       if (closed) return Promise.reject(closed);
       if (pending) return Promise.reject(new Error("A role turn is still running"));
       return new Promise<RoleResult>((resolve, reject) => {
-        const peer: NonNullable<Pending["peer"]> = { reference, received: false };
+        const peer: NonNullable<Pending["peer"]> = { reference, received: false, publisher: new AbortController() };
         const turn = pending = { start: performance.now(), peer, background: new Set(), observe, resolve, reject };
         const fail = (error: unknown) => {
-          if (pending === turn && !peer.received) take()?.reject(error);
+          if (pending !== turn || peer.received) return;
+          end(error instanceof RoleRunError ? error : new RoleRunError("peer-not-received", undefined, sessionId));
+          handle.close();
         };
-        void handle.session.initializationResult().then(() => {
-          if (pending === turn) return send();
-        }).then(() => {
-          if (pending === turn && !peer.received) {
-            peer.timer = setTimeout(() => fail(new RoleRunError("peer-not-received", undefined, sessionId)), 30_000);
-          }
-        }, fail);
+        peer.timer = setTimeout(() => fail(new RoleRunError("peer-not-received", undefined, sessionId)), waitMs);
+        peer.sending = handle.session.initializationResult().then(() => {
+          if (pending === turn) return send(peer.publisher);
+        });
+        void peer.sending.catch(fail);
       });
     },
     initialization: () => handle.session.initializationResult(),
