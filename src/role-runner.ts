@@ -40,6 +40,7 @@ interface Pending {
   first?: number;
   error?: string;
   background: Set<string>;
+  peer?: { reference: string; received: boolean; timer?: ReturnType<typeof setTimeout> };
   observe?: Observer;
   resolve(result: RoleResult): void;
   reject(error: unknown): void;
@@ -51,10 +52,16 @@ export function openRoleRunner(options: RoleRunOptions) {
   let closed: RoleRunError | undefined;
   let sessionId = options.resume;
 
+  function take() {
+    const turn = pending;
+    pending = undefined;
+    clearTimeout(turn?.peer?.timer);
+    return turn;
+  }
+
   function end(error: RoleRunError) {
     closed = error;
-    pending?.reject(error);
-    pending = undefined;
+    take()?.reject(error);
   }
 
   const consume = async () => {
@@ -63,6 +70,15 @@ export function openRoleRunner(options: RoleRunOptions) {
         if (event.type === "system" && event.subtype === "init") sessionId = event.session_id;
         const turn = pending;
         if (!turn) continue;
+        if (turn.peer && !turn.peer.received) {
+          if (event.type === "user" && event.origin?.kind === "peer" && event.origin.body?.includes(turn.peer.reference)) {
+            turn.peer.received = true;
+            clearTimeout(turn.peer.timer);
+          } else {
+            if (event.type === "system" && event.subtype === "init") turn.observe?.(event);
+            continue;
+          }
+        }
         if (event.type === "stream_event" && event.event.type === "content_block_delta" && turn.first === undefined) {
           turn.first = performance.now() - turn.start;
         }
@@ -71,18 +87,18 @@ export function openRoleRunner(options: RoleRunOptions) {
         if (event.type === "system" && event.subtype === "task_started") turn.background.add(event.task_id);
         if (event.type === "system" && event.subtype === "task_notification" && turn.background.delete(event.task_id)) {
           if (event.status !== "completed") {
-            pending = undefined;
+            take();
             turn.reject(new RoleRunError("background-" + event.status, undefined, sessionId));
           }
         }
         if (event.type !== "result") continue;
         if (event.subtype !== "success" || event.is_error) {
-          pending = undefined;
+          take();
           turn.reject(new RoleRunError(turn.error ?? event.subtype, providerAvailability(turn.error), event.session_id));
           continue;
         }
         if (turn.background.size) continue;
-        pending = undefined;
+        take();
         turn.resolve({
           sessionId: event.session_id, output: event.structured_output, text: event.result,
           durationMs: performance.now() - turn.start, firstOutputMs: turn.first,
@@ -106,6 +122,24 @@ export function openRoleRunner(options: RoleRunOptions) {
       return new Promise<RoleResult>((resolve, reject) => {
         pending = { start: performance.now(), background: new Set(), observe, resolve, reject };
         handle.send(formatTurn(turn));
+      });
+    },
+    receivePeer(reference: string, send: () => Promise<void>, observe?: Observer): Promise<RoleResult> {
+      if (closed) return Promise.reject(closed);
+      if (pending) return Promise.reject(new Error("A role turn is still running"));
+      return new Promise<RoleResult>((resolve, reject) => {
+        const peer: NonNullable<Pending["peer"]> = { reference, received: false };
+        const turn = pending = { start: performance.now(), peer, background: new Set(), observe, resolve, reject };
+        const fail = (error: unknown) => {
+          if (pending === turn && !peer.received) take()?.reject(error);
+        };
+        void handle.session.initializationResult().then(() => {
+          if (pending === turn) return send();
+        }).then(() => {
+          if (pending === turn && !peer.received) {
+            peer.timer = setTimeout(() => fail(new RoleRunError("peer-not-received", undefined, sessionId)), 30_000);
+          }
+        }, fail);
       });
     },
     initialization: () => handle.session.initializationResult(),

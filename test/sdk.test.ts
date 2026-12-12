@@ -281,10 +281,19 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       slow.resolve();
       return { type: "text", text: controlAnswer, wait: release.promise };
     }
-    if (system.includes("You are a temporary reviewer")) return {
-      type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
-      input: { accepted: true, reason: "The original fixture is verified." }
-    };
+    if (system.includes("You are a temporary reviewer")) {
+      const all = JSON.stringify(request.messages);
+      if (all.includes("Relay the already recorded review verdict")) {
+        if (all.includes('"tool_use_id":"toolu_native_review"')) return { type: "text", text: "Review forwarded" };
+        const to = all.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+        const reference = all.match(/review-handoff:[a-f0-9-]+/)?.[0];
+        assert.ok(to && reference);
+        return { type: "tool_use", id: "toolu_native_review", name: "SendMessage",
+          input: { to, message: reference + " The attached work passed temporary review.", summary: "Verified fixture" } };
+      }
+      return { type: "tool_use", id: "toolu_review_001", name: "StructuredOutput",
+        input: { accepted: true, reason: "The original fixture is verified." } };
+    }
     if (current.includes(otherQuestion)) return {
       type: "tool_use", id: "toolu_b_" + Number(current.includes(otherAnswer)), name: "StructuredOutput",
       input: current.includes(otherAnswer) ? { action: "reply", text: "B verified first." } : { action: "control" }
@@ -519,5 +528,106 @@ test("Router continues an open task through native foreground compaction and ser
     assert.ok(after.some(r => last(r).includes("fixture-new-contact")));
   } finally {
     await service.close();
+  }
+});
+
+
+test("temporary review returns natively to original Work and leaves a busy Router turn separate", { timeout: 60000 }, async t => {
+  const enteredOriginalWork = Promise.withResolvers<void>(), releaseWork = Promise.withResolvers<void>();
+  const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
+  const approvedReview = Promise.withResolvers<void>();
+  let reviewForRouter = 0;
+  const f = await fixture(t, request => {
+    const system = JSON.stringify(request.system);
+    const all = JSON.stringify(request.messages);
+    const current = JSON.stringify(request.messages.at(-1));
+    if (system.includes("You are Work")) {
+      if (current.includes("review-handoff:")) {
+        assert.match(all, /Initial result preserved/);
+        enteredOriginalWork.resolve();
+        return { type:"text",text:"Full verified result",wait:releaseWork.promise };
+      }
+      return { type:"text",text:"Initial result preserved" };
+    }
+    if (system.includes("You are a temporary reviewer")) {
+      if (all.includes("Relay the already recorded review verdict")) {
+        if (all.includes('"tool_use_id":"toolu_native_review_return"')) return {type:"text",text:"Review forwarded"};
+        const to=all.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
+        const reference=all.match(/review-handoff:[a-f0-9-]+/)?.[0];
+        assert.ok(to && reference);
+        const approved=all.includes('"accepted":true');
+        if (approved) reviewForRouter++;
+        return {type:"tool_use",id:"toolu_native_review_return",name:"SendMessage",
+          input:{to,message:reference+(approved?" The attached work passed temporary review.":" Verify the missing criterion."),summary:"Review return"}};
+      }
+      const approved=current.includes("Full verified result");
+      if (approved) approvedReview.resolve();
+      return {type:"tool_use",id:"toolu_recorded_review",name:"StructuredOutput",
+        input:{accepted:approved,reason:approved?"Verified":"Verify the missing criterion."}};
+    }
+    if (current.includes("Unrelated ordinary question")) {
+      assert.doesNotMatch(current,/review-handoff:/);
+      ordinaryInModel.resolve();
+      return {type:"tool_use",id:"toolu_unrelated_ordinary",name:"StructuredOutput",
+        input:{action:"reply",text:"Unrelated answer"},wait:releaseOrdinary.promise};
+    }
+    const approved=current.includes("passed temporary review");
+    if (approved) assert.match(current,/review-handoff:/);
+    return {type:"tool_use",id:approved?"toolu_deliver_after_peer":"toolu_assign_work",name:"StructuredOutput",
+      input:approved?{action:"reply",text:"Delivered after review"}:{action:"work",title:"Original task",instruction:"Verify independently"}};
+  });
+  const { CCApplication }=await import("../src/application.ts");
+  const { ChannelGateway,ChannelStore }=await import("../src/channels/index.ts");
+  const { TaskLedger }=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const sent:{room:string;original:string|undefined;text:string}[]=[];
+  const channels=new ChannelGateway({store,adapters:[{
+    id:"fixture",async send(intent) {
+      sent.push({room:intent.conversationId,original:intent.replyTo,text:intent.text});
+      return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"delivery-"+sent.length};
+    }
+  }]});
+  const app=new CCApplication({...f,channels,ledger});
+  let ordinary: Promise<number>|undefined;
+  try {
+    const add=(room:string,id:string,text:string)=>channels.receive({channel:"fixture",conversationId:room,messageId:id,
+      senderId:"operator",text,kind:"message",revision:"1",occurredAt:Date.now()});
+    add("work-room","original","Complete the original task.");
+    assert.equal(await app.poll(),1);
+    await enteredOriginalWork.promise;
+    const initialId=ledger.tasks()[0]?.sessions.work;
+    const deniedReview=ledger.tasks()[0]?.sessions.review;
+    assert.ok(initialId && deniedReview);
+    add("other-room","ordinary","Unrelated ordinary question");
+    ordinary=app.poll();
+    await ordinaryInModel.promise;
+    releaseWork.resolve();
+    await approvedReview.promise;
+    assert.equal(reviewForRouter,0);
+    releaseOrdinary.resolve();
+    assert.equal(await ordinary,1);
+    await app.waitForWork();
+    assert.equal(reviewForRouter,1);
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.sessions.work,initialId);
+    assert.notEqual(task.sessions.review,deniedReview);
+    assert.equal(task.phase,"delivered");
+    assert.deepEqual(sent,[{room:"other-room",original:"ordinary",text:"Unrelated answer"},
+      {room:"work-room",original:"original",text:"Delivered after review"}]);
+    await app.close();
+    const restarted = new CCApplication({ ...f, channels, ledger });
+    try {
+      assert.equal(await restarted.poll(), 0);
+      await restarted.waitForWork();
+      assert.equal(sent.length, 2);
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    releaseOrdinary.resolve();releaseWork.resolve();
+    await ordinary?.catch(()=>{});
+    await app.close();
+    ledger.close();store.close();
   }
 });
