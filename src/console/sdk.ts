@@ -86,9 +86,13 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
       const state = message.subtype === "task_started" ? "running" : message.status;
       const code = message.subtype === "task_notification" &&
         (message.reason === "worker_restart" || message.reason === "unfinished_at_resume") ? message.reason : undefined;
+      const kind = message.task_type === "local_agent" ? "SDK Agent"
+        : message.task_type === "local_workflow" ? "SDK Workflow" : "SDK 子任务";
+      const mode = message.subtype === "task_started" && message.is_backgrounded !== undefined
+        ? message.is_backgrounded ? "（后台）" : "（前台）" : "";
       return [{
-        ...context, id: message.uuid, kind: "sdk." + message.subtype, label: "SDK 后台工作",
-        callId: message.tool_use_id, state, code
+        ...context, id: message.uuid, kind: "sdk." + message.subtype, label: kind + mode,
+        sdkTaskId: message.task_id, sdkRunId: message.run_id, callId: message.tool_use_id, state, code
       }];
     }
     case "compact_boundary":

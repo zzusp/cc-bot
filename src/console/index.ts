@@ -33,6 +33,8 @@ export interface ConsoleEvent {
   sharedRouterTraceId?: string;
   channelOrigin?: "live" | "history";
   callId?: string;
+  sdkTaskId?: string;
+  sdkRunId?: string;
   state?: "running" | "completed" | "failed" | "stopped" | "unknown";
   code?: string;
   usage?: ConsoleUsage;
@@ -70,10 +72,10 @@ export interface ConsoleOptions {
 }
 
 export function projectEvent({
-  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, state, code, usage, compact, channelOrigin, sharedRouterTraceId
+  id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, sdkTaskId, sdkRunId, state, code, usage, compact, channelOrigin, sharedRouterTraceId
 }: ConsoleEvent): ConsoleEvent {
   return {
-    id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, state, code,
+    id, kind, label, at, timingMs, timingSource, role, taskId, requestId, traceId, callId, sdkTaskId, sdkRunId, state, code,
     channelOrigin: kind === "channel.received" && (channelOrigin === "live" || channelOrigin === "history") ? channelOrigin : undefined,
     sharedRouterTraceId: kind === "router.queue" && sharedRouterTraceId !== traceId ? sharedRouterTraceId : undefined,
     usage: usage && {

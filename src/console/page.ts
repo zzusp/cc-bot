@@ -236,6 +236,7 @@ $("trace-close").addEventListener("click", () => {
 function eventRow(e, trace) {
     const details = [trace ? e.at : time(e.at), e.channelOrigin && map(e.channelOrigin, channelOrigins), e.role && map(e.role, roles), e.taskId && "任务 " + e.taskId, e.requestId && (e.kind.startsWith("model.") ? "响应 " : "请求 ") + e.requestId,
       e.callId && "调用 " + e.callId,
+      e.sdkTaskId && "SDK 子任务 " + e.sdkTaskId + (e.sdkRunId ? " / 运行 " + e.sdkRunId : ""),
       typeof e.timingMs === "number" && (e.timingSource ? map(e.timingSource, sources) + " " : "") + count(e.timingMs) + " ms",
       e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)
         + (typeof e.compact.afterTokens === "number" ? " → " + count(e.compact.afterTokens) : "") + " tokens",
