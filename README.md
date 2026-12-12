@@ -29,7 +29,7 @@ npm run probe -- "Reply with CC Bot ready."
 - **Feishu:** set `CC_FEISHU_APP_ID`, `CC_FEISHU_APP_SECRET`, `CC_FEISHU_VERIFICATION_TOKEN`, and optionally `CC_FEISHU_ENCRYPT_KEY` and `CC_FEISHU_BOT_ID`. Set `CC_FEISHU_WEBHOOK_PORT`, expose `POST /feishu/events` through the intended HTTPS endpoint, and configure that callback in Feishu.
 - With neither configured, the service and console start on empty data. They do not contact channels.
 
-The Dockerfile packages the runtime and console. Supply secrets at runtime and mount a fresh data directory writable by the container's `node` user. If using DingTalk, supply the official DWS executable separately. No other Bot's databases, credentials or logs are needed for a fresh install.
+The Dockerfile packages the runtime and console. The console listens on container loopback unless explicitly configured. Supply secrets at runtime and mount a fresh data directory writable by the container's `node` user. If using DingTalk, supply the official DWS executable separately. No other Bot's databases, credentials or logs are needed for a fresh install.
 
 Use the [independent UAT runbook](docs/independent-uat.md) for setup, acceptance, and rollback.
 
