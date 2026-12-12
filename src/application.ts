@@ -1114,7 +1114,7 @@ export class CCApplication {
       message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
     }, handoff, { taskId: task.id, traceId }).catch((error: unknown) => {
       if (error instanceof RoleRunError) {
-        if (error.code === "router-paused") {
+        if (error.code === "router-paused" || error.availability) {
           this.#deferredReviews.set(task.id, work.eventId);
           return;
         }
