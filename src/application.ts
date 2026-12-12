@@ -1146,10 +1146,12 @@ export class CCApplication {
           this.#deferredReviews.set(task.id, work.eventId);
           return;
         }
-        if (error.code === "peer-not-received" || requestStopped(error)) {
+        const unsent = error.code === "peer-not-sent" || error.code === "peer-send-failed";
+        if (error.code === "peer-not-received" || unsent || requestStopped(error)) {
           this.ledger.record(task.id, { kind: "interrupted", reason: wasRefused(error) ? "refused" : "disconnected",
             detail: wasRefused(error) ? "Provider refused the delivery decision; the review result is retained."
               : requestRejected(error) ? requestRejectedCode
+              : unsent ? "The review result is retained. Native handoff: " + error.code
               : reviewReturnDisconnected });
         }
       }
@@ -1259,7 +1261,8 @@ export class CCApplication {
       role, input.taskId, undefined, scope);
     try {
       const sessionName = "cc-" + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12);
-      let relayIssued = false;
+      let relayToolUseId: string | undefined;
+      let relayRejected = false;
       const workTaskId = role === "work" && !input.relay ? input.taskId : undefined;
       const relayHooks: RoleRunOptions["hooks"] = input.relay || input.supplementRelay || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
           const residentRelay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
@@ -1270,8 +1273,8 @@ export class CCApplication {
               return { decision: "block", reason: "The live supplement is no longer pending." };
             if (event.hook_event_name === "PreToolUse") residentRelay.toolUseId = event.tool_use_id;
           } else {
-            if (relayIssued) return { decision: "block", reason: "This peer handoff has already been attempted." };
-            relayIssued = true;
+            if (relayToolUseId) return { decision: "block", reason: "This peer handoff has already been attempted." };
+            if (event.hook_event_name === "PreToolUse") relayToolUseId = event.tool_use_id;
           }
           return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: payload } };
         }] }] } : resources?.hooks;
@@ -1310,11 +1313,14 @@ export class CCApplication {
           }])).catch(() => {});
         }
         const relay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
-        if (relay?.toolUseId && event.type === "user" && Array.isArray(event.message.content) &&
-          event.message.content.some(block => block.type === "tool_result" && block.tool_use_id === relay.toolUseId)) {
+        const toolUseId = relay?.toolUseId ?? relayToolUseId;
+        if (toolUseId && event.type === "user" && Array.isArray(event.message.content) &&
+          event.message.content.some(block => block.type === "tool_result" && block.tool_use_id === toolUseId)) {
           const receipt = event.tool_use_result;
-          if (typeof receipt === "object" && receipt !== null && "success" in receipt && typeof receipt.success === "boolean")
-            relay.sent = receipt.success;
+          if (typeof receipt === "object" && receipt !== null && "success" in receipt && typeof receipt.success === "boolean") {
+            if (relay) relay.sent = receipt.success;
+            else relayRejected = !receipt.success;
+          }
         }
         if (input.taskId && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
@@ -1346,9 +1352,9 @@ export class CCApplication {
           output = await receiver.receivePeer(reference, async publisher => {
             const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference, summary };
             await this.#role(from, {
-              objective: "Relay the already recorded " + resultKind + " to the original session using native SendMessage.",
-              message: "Send to " + relay.to + ". Use the handoff reference and stop after sending.",
-              evidence: [reference]
+              objective: "Relay the already recorded " + resultKind + " to the original session. This turn only sends it; the decision is already complete.",
+              message: "Send to " + relay.to + ". Call native SendMessage once with message " + reference
+                + " and summary " + summary + ". The application supplies the recorded payload. Finish after the call; a written confirmation alone does not send it."
             }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, ...scope });
           }, observe, undefined, from === "control" ? controlRelayReceived : undefined);
         } finally {
@@ -1360,13 +1366,22 @@ export class CCApplication {
       } else {
         output = resident ? await resident.run(turn, observe) : await run(options, turn, observe);
       }
+      if (input.relay && (!relayToolUseId || relayRejected)) {
+        throw new RoleRunError(relayRejected ? "peer-send-failed" : "peer-not-sent");
+      }
       this.#event(input.relay ? "peer.complete" : "role.complete", input.relay ? "Native handoff sender finished" : "SDK role turn finished",
         role, input.taskId, Math.round(output.durationMs), { ...scope, state: "completed" });
       return output;
     } catch (error) {
       const relayed = input.publisher?.signal.reason === controlRelayReceived;
-      this.#event(input.relay ? "peer.complete" : "role.complete", relayed ? "Native handoff acknowledged by recipient" : "SDK turn did not complete",
-        role, input.taskId, undefined, { ...scope, state: relayed ? "completed" : "failed" });
+      const code = error instanceof RoleRunError ? error.code : undefined;
+      const label = relayed ? "Native handoff acknowledged by recipient" : code === "peer-not-sent"
+        ? "Native handoff sender stopped without calling SendMessage" : code === "peer-send-failed"
+        ? "Native SendMessage reported a failed handoff" : "SDK turn did not complete";
+      this.#event(input.relay ? "peer.complete" : "role.complete", label, role, input.taskId, undefined, {
+        ...scope, state: relayed ? "completed" : "failed",
+        ...(code === "peer-not-sent" || code === "peer-send-failed" ? { code } : {})
+      });
       if (role === "router") await this.#closeRouter(requestStopped(error));
       if (!relayed && error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
