@@ -22,8 +22,9 @@ export class ChannelGateway {
 
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const adapter = this.#adapter(intent.channel);
-    const { id, channel, conversationId } = intent;
-    const uncertain = { id, channel, conversationId, state: "unknown" } as const;
+    const { id, channel, conversationId, replySourceId } = intent;
+    const source = replySourceId ? { replySourceId } : {};
+    const uncertain = { id, channel, conversationId, state: "unknown", ...source } as const;
     if (!this.store.reserve(uncertain)) {
       const prior = this.store.receipt(id)!;
       if (prior.channel !== channel || prior.conversationId !== conversationId) {
@@ -33,7 +34,7 @@ export class ChannelGateway {
     }
     const target = intent.replyTo && !this.store.message(channel, conversationId, intent.replyTo)
       ? { ...intent, replyTo: undefined } : intent;
-    const receipt = await adapter.send(target).catch(() => uncertain);
+    const receipt = { ...await adapter.send(target).catch(() => uncertain), ...source };
     this.store.record(receipt);
     return receipt;
   }
@@ -42,9 +43,10 @@ export class ChannelGateway {
     const prior = this.store.receipt(id);
     if (!prior) return undefined;
     if (prior.state !== "pending" && prior.state !== "unknown") return prior;
-    const adapter = this.#adapter(prior.channel);
-    if (!adapter.status || !prior.providerId) return prior;
-    const receipt = await adapter.status(prior).catch(() => prior);
+    const adapter = this.#adapters.get(prior.channel);
+    if (!adapter?.status || !prior.providerId) return prior;
+    const observed = await adapter.status(prior).catch(() => prior);
+    const receipt = { ...prior, ...observed };
     this.store.record(receipt);
     return receipt;
   }
