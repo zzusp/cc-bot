@@ -209,3 +209,75 @@ test("review sees the original request and current requirement updates, not othe
   assert.ok(review.evidence?.includes("Assigned Work instruction: Verify the candidate procedure"));
   assert.ok(review.evidence?.includes("Work result to verify: Evidence is in result.csv"));
 });
+
+test("quota stops queued review and patrol, then resumes results and stored messages once", async t => {
+  const releaseWork = Promise.withResolvers<void>();
+  const failingRouter = Promise.withResolvers<void>();
+  const fail = Promise.withResolvers<void>();
+  const finishedReview = Promise.withResolvers<void>();
+  const received: string[] = [];
+  let workCalls = 0, reviewCalls = 0, deliveries = 0, patrols = 0;
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "work") {
+      workCalls++;
+      await releaseWork.promise;
+      return result("provider-work", "Work evidence");
+    }
+    if (options.role === "review") {
+      reviewCalls++;
+      finishedReview.resolve();
+      return result("provider-review", "", { accepted: true, reason: "Evidence verified" });
+    }
+    if (turn.objective.includes("passed temporary review")) {
+      deliveries++;
+      return result("router", "", { action: "reply", text: "Delivered after recovery" });
+    }
+    if (turn.objective.includes("this due item")) {
+      patrols++;
+      return result("router", "", { action: "ignore" });
+    }
+    if (turn.message === "Initial assignment")
+      return result("router", "", { action: "work", title: "Original task" });
+    if (turn.message === "Before outage" && !received.includes(turn.message)) {
+      received.push(turn.message);
+      failingRouter.resolve();
+      await fail.promise;
+      throw new RoleRunError("rate_limit", "quota");
+    }
+    received.push(turn.message);
+    return result("router", "", { action: "ignore" });
+  });
+  f.channels.receive(message("assignment", "Initial assignment"));
+  assert.equal(await f.app.poll(), 1);
+  f.channels.receive(message("before", "Before outage"));
+  const failedTurn = assert.rejects(f.app.poll(), /rate_limit/);
+  await failingRouter.promise;
+  releaseWork.resolve();
+  await finishedReview.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const plan = f.ledger.saveSchedule({ id: "due-plan", instruction: "Check the plan", checkAt: "2026-01-01T00:00:00Z" });
+  const queuedPatrol = f.app.patrol().catch(error => error);
+  fail.resolve();
+  await Promise.all([failedTurn, queuedPatrol, f.app.waitForWork()]);
+  assert.equal(f.ledger.modelAvailability(), "quota");
+  f.channels.receive(message("during", "During outage"));
+  assert.equal(f.channels.store.pendingCount(), 2);
+  assert.equal(await f.app.poll(), 0);
+  assert.equal(await f.app.patrol(), undefined);
+  assert.deepEqual([deliveries, patrols, f.sent.length], [0, 0, 0]);
+  const [task] = f.ledger.tasks();
+  assert.equal(task?.review?.sessionId, "provider-review");
+  assert.equal(task?.delivery, undefined);
+  assert.equal(f.ledger.schedules()[0]?.acknowledgedAt, undefined);
+
+  f.ledger.setModelAvailability("available");
+  assert.equal(await f.app.poll(), 2);
+  await f.app.waitForWork();
+  assert.equal((await f.app.patrol())?.id, "schedule:" + plan.revision);
+  assert.deepEqual(received, ["Before outage", "Before outage", "During outage"]);
+  assert.deepEqual([workCalls, reviewCalls, deliveries, patrols], [1, 1, 1, 1]);
+  assert.equal(f.sent[0]?.replyTo, "assignment");
+  assert.equal(f.ledger.task(task!.id)?.phase, "delivered");
+  assert.equal(await f.app.poll(), 0);
+  assert.equal(await f.app.patrol(), undefined);
+});
