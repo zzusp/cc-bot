@@ -35,7 +35,8 @@ export interface InboxEntry {
   handedOffAt?: number;
 }
 
-export type ControlTaskOperation = { action: "close"; reason?: string } | { action: "follow_up"; plan: FollowUp };
+export type ControlTaskOperation = { action: "close"; reason?: string } | { action: "follow_up"; plan: FollowUp }
+  | { action: "work"; instruction: string } | { action: "delivered" };
 
 export interface ControlLookup {
   instruction: string;
