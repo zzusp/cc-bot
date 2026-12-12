@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage, MessageCorrection } from "./types.ts";
 
-type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null };
+type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null; acknowledged?: number };
+const refused = -1;
 
 function entry(row: Row): InboxEntry {
   return {
@@ -9,6 +10,7 @@ function entry(row: Row): InboxEntry {
     message: JSON.parse(row.body) as InboundMessage,
     receivedAt: row.received_at,
     storedAt: row.stored_at,
+    ...(row.acknowledged === refused ? { disposition: "refused" as const } : {}),
     ...(row.handed_off_at === null ? {} : { handedOffAt: row.handed_off_at })
   };
 }
@@ -156,7 +158,7 @@ export class ChannelStore {
 
   acknowledge(sequences: readonly number[]): void {
     this.#transaction(() => {
-      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE sequence = ? AND handed_off_at IS NOT NULL`);
+      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0`);
       const remove = this.#db.prepare("DELETE FROM channel_control_lookup WHERE sequence = ?");
       const removeCorrection = this.#db.prepare("DELETE FROM channel_correction WHERE sequence = ?");
       for (const sequence of sequences) {
@@ -176,6 +178,13 @@ export class ChannelStore {
   saveCorrection(sequence: number, correction: MessageCorrection): void {
     this.#db.prepare("INSERT INTO channel_correction (sequence, body) VALUES (?, ?) ON CONFLICT DO NOTHING")
       .run(sequence, JSON.stringify(correction));
+  }
+
+  refuse(sequences: readonly number[]): void {
+    this.#transaction(() => {
+      const mark = this.#db.prepare("UPDATE channel_inbox SET acknowledged = ? WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0");
+      for (const sequence of sequences) mark.run(refused, sequence);
+    });
   }
 
   deferControl(sequence: number, intent: ControlLookup): void {
@@ -213,7 +222,7 @@ export class ChannelStore {
   }
 
   message(channel: string, conversationId: string, messageId: string, current = false): InboxEntry | undefined {
-    const row = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at FROM channel_inbox
+    const row = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at, acknowledged FROM channel_inbox
       WHERE channel = ? AND conversation_id = ? AND message_id = ?
       AND (kind = 'message' OR (? AND kind = 'recall')) ORDER BY sequence DESC LIMIT 1`)
       .get(channel, conversationId, messageId, Number(current)) as Row | undefined;
