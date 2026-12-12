@@ -1008,16 +1008,21 @@ export class CCApplication {
       const original = current.source && readSource(current.source);
       const updates = (current.requirementSources ?? []).map(readSource)
         .filter((entry): entry is InboxEntry => !!entry && entry.sequence !== original?.sequence);
+      const receivedSessionEventId = work.eventId + ":review-received";
+      const receivedSession = this.ledger.event(receivedSessionEventId);
+      const resume = receivedSession?.kind === "link-session" ? receivedSession.sessionId : undefined;
       try {
         const directory = join(this.#taskWorkspace(task.id), "inputs");
-        const attachments = await Promise.all([...(original ? [original] : []), ...updates].flatMap(entry =>
+        const attachments = resume ? undefined : await Promise.all([...(original ? [original] : []), ...updates].flatMap(entry =>
           (entry.message.attachments ?? []).map(async attachment => {
             const receipt = await this.channels.resourceReceipt({ ...sourceOf(entry), attachmentId: attachment.id }, directory);
             const file = receipt?.state === "downloaded" && await this.#artifact(task.id, { name: receipt.path, kind: "file" });
             const label = attachment.name ?? attachment.kind;
             return file ? label + ": Use native Read on " + file.path : "Attachment unavailable: " + label;
           })));
-        const review = await this.#role("review", {
+        const review = await this.#role("review", resume ? {
+          objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: task.title
+        } : {
           objective: "Review the Work result against the task.",
           message: original ? original.message.text || (original.message.attachments?.length
             ? "The original request is in the attached material." : "The original request has no text.")
@@ -1031,16 +1036,16 @@ export class CCApplication {
             ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
             "Work result to verify: " + work.result
           ]
-        }, { taskId: task.id, traceId, schema: reviewSchema, guidance: reviewGuide,
-          handoff: { taskId: task.id, sessionId: work.sessionId, from: "work" } });
+        }, { taskId: task.id, traceId, schema: reviewSchema, guidance: reviewGuide, resume, receivedSessionEventId,
+          handoff: resume ? undefined : { taskId: task.id, sessionId: work.sessionId, from: "work" } });
         const verdict = review.output as {accepted:boolean;reason:string};
         this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
         judged = this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:work.eventId});
       } catch (error) {
         const latest = this.ledger.task(task.id);
-        if (!this.#closed && !this.#options.abortController?.signal.aborted &&
+        const code = error instanceof RoleRunError ? error.code : "review-error";
+        if ((code === "refusal" || !this.#closed && !this.#options.abortController?.signal.aborted) &&
           latest?.phase === "completed" && latest.work?.eventId === work.eventId && !latest.review) {
-          const code = error instanceof RoleRunError ? error.code : "review-error";
           const detail = "Temporary review ended without a verdict: " + code;
           this.ledger.record(task.id, { kind: "interrupted", reason: code === "refusal" ? "refused" : "disconnected", detail });
           this.#event("review.error", detail, "review", task.id, undefined, { traceId });
@@ -1160,7 +1165,7 @@ export class CCApplication {
     } catch { return; }
   }
 
-  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
+  async #role(role: Role, turn: Turn, input: TraceScope & { resume?: string; receivedSessionEventId?: string; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController } = {}) {
     const preparingAt = role === "router" && input.traceId && this.#options.resources ? performance.now() : undefined;
     const resources = await this.#options.resources?.(role);
     if (preparingAt !== undefined) {
@@ -1211,6 +1216,9 @@ export class CCApplication {
         }
         if (input.taskId && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
+        }
+        if (input.taskId && input.receivedSessionEventId && input.handoff && event.type === "user" && event.origin?.kind === "peer" && event.session_id) {
+          this.ledger.record(input.taskId, { id: input.receivedSessionEventId, kind: "link-session", role, sessionId: event.session_id });
         }
         if (role === "work" && input.taskId && !input.relay && event.type === "assistant" && !event.parent_tool_use_id && !event.error) {
           const excerpt = event.message.content.flatMap(block => block.type === "text" ? [block.text] : [])
