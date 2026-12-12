@@ -46,6 +46,7 @@ export interface ControlLookup {
 }
 
 export interface ControlLookupResult {
+  outcome?: "checked" | "matched" | "not-found" | "not-executed";
   text: string;
   at: string;
   sessionId?: string;

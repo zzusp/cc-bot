@@ -268,23 +268,25 @@ export class CCApplication {
     let result = prior;
     if (!result) {
       try {
+        const candidates = snapshot();
         const checked = await this.#role("control", {
           objective: intent.operation
             ? "Identify the one task for the already decided " + intent.operation.action +
               " operation. Return its recorded task ID and why it matches; if unclear, return the evidence without a task ID. " + intent.instruction
             : intent.instruction,
-          message: text, history, evidence: [reference, ...snapshot().map(x => x.evidence), ...archive()]
+          message: text, history, evidence: [reference, ...candidates.map(x => x.evidence), ...archive()]
         }, { taskId: intent.taskId, traceId, schema: intent.operation ? controlTargetSchema : undefined });
         if (intent.taskId) this.ledger.record(intent.taskId, {
           id: operation + ":control-session", kind: "link-session", role: "control", sessionId: checked.sessionId
         });
         const match = intent.operation ? checked.output as { taskId?: string; evidence?: string } | undefined : undefined;
+        const taskId = candidates.find(({ task }) => task.id === match?.taskId)?.task.id;
         result = { text: match?.evidence ?? checked.text, at: new Date().toISOString(), sessionId: checked.sessionId,
-          taskId: match?.taskId };
+          outcome: intent.operation ? taskId ? "matched" : "not-found" : "checked", taskId };
       } catch (error) {
         if (!this.#available()) return;
         const reason = error instanceof RoleRunError ? error.code : "lookup-failed";
-        result = { text: "The read-only query did not return verified facts: " + reason, at: new Date().toISOString() };
+        result = { outcome: "not-executed", text: "The read-only query did not return verified facts: " + reason, at: new Date().toISOString() };
       }
       store.saveControlResult(sequence, result);
     }
@@ -292,7 +294,8 @@ export class CCApplication {
     if (!original()) return acknowledge();
     const facts = snapshot(), candidates = facts.map(x => x.task), quote = quoteOf(entry);
     const target = intent.operation ? candidates.find(task => task.id === result.taskId) : undefined;
-    let operationResult: string | undefined;
+    const lookupOutcome = result.outcome ?? (!result.sessionId ? "not-executed" : !intent.operation ? "checked" : target ? "matched" : "not-found");
+    let operationResult: { outcome: "applied" | "not-executed"; task: object; reason?: string } | undefined;
     if (target && intent.operation && result.sessionId) {
       const action = intent.operation;
       const eventId = operation + ":control-action";
@@ -300,11 +303,9 @@ export class CCApplication {
         const updated = this.ledger.record(target.id, action.action === "close"
           ? { id: eventId, kind: "close", reason: action.reason ?? text }
           : { id: eventId, kind: "follow-up", plan: action.plan });
-        operationResult = "Control applied the authorized operation and read back the ledger: " + JSON.stringify({
-          ...taskIdentity(updated), closure: updated.closure, followUp: updated.followUp?.plan
-        });
+        operationResult = { outcome: "applied", task: { ...taskIdentity(updated), closure: updated.closure, followUp: updated.followUp?.plan } };
       } catch {
-        operationResult = "Control could not record the authorized operation. Current ledger: " + JSON.stringify(taskIdentity(target));
+        operationResult = { outcome: "not-executed", reason: "ledger-transaction-not-applied", task: taskIdentity(target) };
       }
     }
     const decision = await this.#askRouter({
@@ -314,8 +315,12 @@ export class CCApplication {
       message: text, history, evidence: [
         reference, ...facts.map(x => x.evidence), ...archive(),
         ...this.#recipientEvidence([source, ...(quote ? [quote] : []), ...candidates.flatMap(task => task.sources)]),
-        "Control answered the original request above at " + result.at + ". An observed Work excerpt is not a verified outcome.",
-        result.text, ...(operationResult ? [operationResult] : [])
+        "Control lookup: " + JSON.stringify({ outcome: lookupOutcome, taskId: target?.id, at: result.at }),
+        "An observed Work excerpt is not a verified outcome. An unconfirmed channel receipt is not delivery or recall.",
+        result.text, ...(intent.operation ? ["Control operation: " + JSON.stringify({
+          action: intent.operation.action,
+          ...(operationResult ?? { outcome: "not-executed", reason: lookupOutcome === "not-executed" ? "lookup-did-not-complete" : "no-task-match" })
+        })] : [])
       ]
     }, result.sessionId ? { taskId: intent.taskId, sessionId: result.sessionId, from: "control" } : undefined, { taskId: intent.taskId, traceId });
     if (!this.#available()) return;
@@ -627,11 +632,13 @@ export class CCApplication {
     const sources = task.sources.filter(ref => inConversation(ref, source));
     const nativeWorkObservation = sources.length && task.phase === "running" && !task.interruption
       ? this.#workObservations.get(task.id) : undefined;
-    const recentReceipts = this.ledger.recentReceiptsInScope(task.id, source).map(receipt => ({
-      id: receipt.id, purpose: receipt.purpose, outcome: receipt.outcome, at: receipt.at,
-      final: receipt.final, messageId: receipt.messageId, workEventId: receipt.workEventId,
-      channelState: this.channels.store.receipt(receipt.id)?.state
-    }));
+    const recentReceipts = this.ledger.recentReceiptsInScope(task.id, source).map(receipt => {
+      const channelState = this.channels.store.receipt(receipt.id)?.state;
+      const outcome = channelState === "unknown" || channelState === "recall-unknown" ? "unknown"
+        : receipt.outcome === "unknown" ? channelState ?? "not-confirmed" : receipt.outcome;
+      return { id: receipt.id, purpose: receipt.purpose, outcome, at: receipt.at, final: receipt.final,
+        messageId: receipt.messageId, workEventId: receipt.workEventId, channelState };
+    });
     return JSON.stringify({
       ...(sources.length ? taskSummary(task) : taskIdentity(task)),
       matchedBy: exact ? "request" : quote ? "quoted-message-or-sent-receipt" : sources.length ? "current-conversation-candidate" : "bot-ledger-candidate",
