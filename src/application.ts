@@ -567,20 +567,32 @@ export class CCApplication {
         return entry && entry.sequence !== original?.sequence
           ? ["Requirement update: " + JSON.stringify({ source, revision: entry.message.revision, text: entry.message.text })] : [];
       });
-      const review = await this.#role("review", {
-        objective: "Review the Work result against the task.",
-        message: original?.message.text || (current.source ? "The original message text is unavailable." : current.title),
-        evidence: [
-          ...(original ? [requestReference(original)] : []),
-          ...updates,
-          ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
-          "Work result to verify: " + work.result
-        ]
-      }, { taskId: task.id, schema: reviewSchema, guidance: reviewGuide,
-        handoff: { taskId: task.id, sessionId: work.sessionId, from: "work" } });
-      const verdict = review.output as {accepted:boolean;reason:string};
-      this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
-      judged = this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:work.eventId});
+      try {
+        const review = await this.#role("review", {
+          objective: "Review the Work result against the task.",
+          message: original?.message.text || (current.source ? "The original message text is unavailable." : current.title),
+          evidence: [
+            ...(original ? [requestReference(original)] : []),
+            ...updates,
+            ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
+            "Work result to verify: " + work.result
+          ]
+        }, { taskId: task.id, schema: reviewSchema, guidance: reviewGuide,
+          handoff: { taskId: task.id, sessionId: work.sessionId, from: "work" } });
+        const verdict = review.output as {accepted:boolean;reason:string};
+        this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
+        judged = this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:work.eventId});
+      } catch (error) {
+        const latest = this.ledger.task(task.id);
+        if (!this.#closed && !this.#options.abortController?.signal.aborted &&
+          latest?.phase === "completed" && latest.work?.eventId === work.eventId && !latest.review) {
+          const code = error instanceof RoleRunError ? error.code : "review-error";
+          const detail = "Temporary review ended without a verdict: " + code;
+          this.ledger.record(task.id, { kind: "interrupted", reason: code === "refusal" ? "refused" : "disconnected", detail });
+          this.#event("review.error", detail, "review", task.id);
+        }
+        return;
+      }
     }
     const verdict = judged.review!;
     const handoff = { taskId: task.id, sessionId: verdict.sessionId };
