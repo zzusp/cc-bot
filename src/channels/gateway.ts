@@ -29,7 +29,7 @@ export class ChannelGateway {
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const adapter = this.#adapter(intent.channel);
     const { id, channel, conversationId, replySourceId } = intent;
-    const source = { replySourceId, sentText: intent.text, originalReplyTo: intent.replyTo };
+    const source = { replySourceId, originalReplyTo: intent.replyTo };
     const uncertain = { id, channel, conversationId, state: "unknown", ...source } as const;
     if (!this.store.reserve(uncertain)) {
       const prior = this.store.receipt(id)!;

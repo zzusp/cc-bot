@@ -195,6 +195,7 @@ export class FeishuChannel implements ChannelAdapter {
   async send({ id, channel, conversationId, text: body, replyTo, file, mentions }: SendIntent): Promise<DeliveryReceipt> {
     const receipt = { id, channel, conversationId };
     let value: { msg_type: string; content: string };
+    let sentText: string | undefined;
     if (file) {
       try {
         const form = new FormData();
@@ -206,11 +207,17 @@ export class FeishuChannel implements ChannelAdapter {
         form.set(isImage ? "image" : "file", blob, basename(file.path));
         const upload = await this.#json(`/im/v1/${isImage ? "images" : "files"}`, { method: "POST", body: form });
         if (!text(upload[key])) return { ...receipt, state: "failed", reason: "Upload did not return a resource key" };
-        value = { msg_type: file.kind, content: JSON.stringify({ [key]: upload[key] }) };
+        if (isImage && body) {
+          value = { msg_type: "post", content: JSON.stringify({ zh_cn: { content: [
+            [{ tag: "text", text: body }], [{ tag: "img", image_key: upload[key] }]
+          ] } }) };
+          sentText = body;
+        } else value = { msg_type: file.kind, content: JSON.stringify({ [key]: upload[key] }) };
       } catch { return { ...receipt, state: "failed", reason: "Attachment upload did not complete" }; }
     } else {
       const tags = mentions?.map(id => '<at user_id="' + escapeMarkup(id) + '">' + escapeMarkup(id) + '</at>') ?? [];
       value = { msg_type: "text", content: JSON.stringify({ text: [...tags, body].join(" ") }) };
+      sentText = body;
     }
 
     const json = (url: string, data: object) => this.#json(url, {
@@ -228,7 +235,7 @@ export class FeishuChannel implements ChannelAdapter {
         result = await json("/im/v1/messages?receive_id_type=chat_id", { ...value, uuid: providerId(id), receive_id: conversationId });
       }
       const messageId = text(result.message_id);
-      return messageId ? { ...receipt, state: "sent", messageId } : { ...receipt, state: "unknown" };
+      return messageId ? { ...receipt, state: "sent", messageId, sentText } : { ...receipt, state: "unknown" };
     } catch (error) {
       if (error instanceof FeishuError && (error.status < 500 && error.status !== 408 && error.status !== 429)) {
         return { ...receipt, state: "failed", reason: error.message };
