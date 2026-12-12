@@ -6,10 +6,14 @@ type EventContext = Pick<ConsoleEvent, "at" | "role" | "taskId" | "requestId" | 
 
 export function summarizeSdkEvent(message: SDKMessage, context: EventContext): ConsoleEvent[] {
   if (message.type === "assistant") {
-    return message.message.content.flatMap(block => block.type === "tool_use" ? [{
+    const code = message.message.stop_reason === "refusal" ? "refusal" : message.error;
+    const tools = message.message.content.flatMap(block => block.type === "tool_use" ? [{
       ...context, id: message.uuid + ":" + block.id, kind: "tool.call", label: block.name,
       callId: block.id, state: "running" as const
     }] : []);
+    if (code) return [{ ...context, id: message.uuid + ":error", kind: "model.error",
+      label: code === "refusal" ? "模型拒绝本次请求" : "模型请求出错", state: "failed", code }, ...tools];
+    return tools;
   }
   if (message.type === "user" && message.origin?.kind === "peer") return [{
     ...context, id: message.uuid ?? randomUUID(), kind: "peer.received", label: "SDK confirmed native handoff receipt", state: "completed"
@@ -31,31 +35,48 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
         cacheWriteTokens: event.message.usage.cache_creation_input_tokens ?? undefined
       }
     }];
-    if (event.type === "message_delta" && [event.usage.output_tokens, event.usage.input_tokens,
-      event.usage.cache_read_input_tokens, event.usage.cache_creation_input_tokens].some(value => typeof value === "number")) return [{
-      ...context, id: message.uuid, kind: "model.output", label: "本响应累计用量",
-      usage: {
-        source: "provider", outputTokens: event.usage.output_tokens,
-        inputTokens: event.usage.input_tokens ?? undefined,
-        cacheReadTokens: event.usage.cache_read_input_tokens ?? undefined,
-        cacheWriteTokens: event.usage.cache_creation_input_tokens ?? undefined
-      }
-    }];
+    if (event.type === "message_delta") {
+      const rows: ConsoleEvent[] = [];
+      if ([event.usage.output_tokens, event.usage.input_tokens,
+        event.usage.cache_read_input_tokens, event.usage.cache_creation_input_tokens].some(value => typeof value === "number"))
+        rows.push({
+          ...context, id: message.uuid, kind: "model.output", label: "本响应累计用量",
+          usage: {
+            source: "provider", outputTokens: event.usage.output_tokens,
+            inputTokens: event.usage.input_tokens ?? undefined,
+            cacheReadTokens: event.usage.cache_read_input_tokens ?? undefined,
+            cacheWriteTokens: event.usage.cache_creation_input_tokens ?? undefined
+          }
+        });
+      if (event.delta?.stop_reason === "refusal")
+        rows.push({ ...context, id: message.uuid + ":refusal", kind: "model.error", label: "模型拒绝本次请求",
+          state: "failed", code: "refusal" });
+      return rows;
+    }
     if (event.type === "message_stop") return [{
       ...context, id: message.uuid, kind: "model.end", label: "模型响应结束"
     }];
     return [];
   }
-  if (message.type === "result") return [
-    ...(message.subtype === "success" && message.request_sent_wall_ms && !message.is_error
-      ? [{ ...context, id: message.uuid + ":request-sent", at: new Date(message.request_sent_wall_ms).toISOString(),
-        kind: "model.request", label: "SDK recorded first model request sent", timingMs: message.time_to_request_ms,
-        timingSource: "sdk" as const }] : []), {
-    ...context, id: message.uuid, kind: "session.result", label: "SDK 回合结束",
-    state: message.subtype === "success" && !message.is_error ? "completed" : "failed",
-    code: message.subtype === "success" ? undefined : message.subtype,
-    timingMs: message.duration_ms, timingSource: "sdk"
-  }];
+  if (message.type === "result") {
+    const stopped = message.terminal_reason === "aborted_streaming" || message.terminal_reason === "aborted_tools";
+    const refused = message.stop_reason === "refusal";
+    const completed = !stopped && !refused && message.subtype === "success" && !message.is_error;
+    const status = message.subtype === "success" && message.is_error ? message.api_error_status : undefined;
+    const reason = message.subtype === "success" ? message.terminal_reason
+      : message.startup_failure_reason ?? message.terminal_reason ?? message.subtype;
+    return [
+      ...(message.subtype === "success" && message.request_sent_wall_ms && completed
+        ? [{ ...context, id: message.uuid + ":request-sent", at: new Date(message.request_sent_wall_ms).toISOString(),
+          kind: "model.request", label: "SDK recorded first model request sent", timingMs: message.time_to_request_ms,
+          timingSource: "sdk" as const }] : []), {
+      ...context, id: message.uuid, kind: "session.result",
+      label: stopped ? "SDK 回合中断" : status == null ? "SDK 回合结束" : "SDK 回合结束（HTTP " + status + "）",
+      state: stopped ? "stopped" : completed ? "completed" : "failed",
+      code: refused ? "refusal" : completed ? undefined : reason,
+      timingMs: message.duration_ms, timingSource: "sdk"
+    }];
+  }
   if (message.type !== "system") return [];
   switch (message.subtype) {
     case "init":
