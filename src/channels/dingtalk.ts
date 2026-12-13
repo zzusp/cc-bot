@@ -370,7 +370,10 @@ export class DingTalkChannel implements ChannelAdapter {
       throw new Error("DingTalk history was not returned completely");
     }
     return list.flatMap(source => {
-      const message = this.message(source, conversationId);
+      const row = fields(source);
+      const createTime = typeof row.createTime === "string" ? row.createTime.trim() : "";
+      const shanghaiTime = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(createTime);
+      const message = this.message(shanghaiTime ? { ...row, createTime: createTime.replace(" ", "T") + "+08:00" } : source, conversationId);
       if (!message || message.occurredAt < from || message.occurredAt >= to) return [];
       return [{ ...message, origin: "history" }];
     });
