@@ -10,11 +10,15 @@ import type {
 export class ChannelGateway {
   readonly store: ChannelStore;
   readonly #adapters: Map<string, ChannelAdapter>;
+  readonly #onInboxAdded?: () => void;
   readonly #downloads = new Map<string, Promise<AttachmentReceipt | undefined>>();
 
-  constructor({ store, adapters }: { store: ChannelStore; adapters: readonly ChannelAdapter[] }) {
+  constructor({ store, adapters, onInboxAdded }: {
+    store: ChannelStore; adapters: readonly ChannelAdapter[]; onInboxAdded?: () => void;
+  }) {
     this.store = store;
     this.#adapters = new Map(adapters.map(a => [a.id, a]));
+    this.#onInboxAdded = onInboxAdded;
   }
 
   #adapter(id: string): ChannelAdapter {
@@ -23,7 +27,11 @@ export class ChannelGateway {
     return adapter;
   }
 
-  receive(message: InboundMessage, receivedAt?: number): boolean { return this.store.receive(message, receivedAt); }
+  receive(message: InboundMessage, receivedAt?: number): boolean {
+    const added = this.store.receive(message, receivedAt);
+    if (added) this.#onInboxAdded?.();
+    return added;
+  }
   nextBatch(limit: number): InboxEntry[] { return this.store.nextBatch(limit); }
   acknowledge(sequences: readonly number[]): void { this.store.acknowledge(sequences); }
 
@@ -79,7 +87,9 @@ export class ChannelGateway {
     const from = this.store.recoveredThrough(channel, conversationId) ?? initialFrom;
     if (through <= from) return 0;
     const messages = await adapter.history(conversationId, from, through);
-    return this.store.recovered(channel, conversationId, through, messages);
+    const added = this.store.recovered(channel, conversationId, through, messages);
+    if (added) this.#onInboxAdded?.();
+    return added;
   }
 
   async resumeIntake(channel: string, rooms: readonly string[], through = Date.now()) {

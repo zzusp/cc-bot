@@ -27,7 +27,7 @@ export async function startService(options: ServiceOptions) {
   await mkdir(dataDir, { recursive: true });
   const knowledge = await openKnowledge(dataDir);
   const inbox = new ChannelStore(join(dataDir, "channels.sqlite"));
-  const channels = new ChannelGateway({ store: inbox, adapters: options.adapters });
+  const channels = new ChannelGateway({ store: inbox, adapters: options.adapters, onInboxAdded: wakeRouter });
   const ledger = new TaskLedger(join(dataDir, "tasks.sqlite"));
   for (const task of ledger.tasks()) if (task.phase === "running" && !task.interruption) {
     const sessionId = task.sessions.work;
@@ -55,30 +55,41 @@ export async function startService(options: ServiceOptions) {
   let activeDeliveries: Promise<void> | undefined;
   let activeAssistance: Promise<void> | undefined;
   let activeCorrections: Promise<void> | undefined;
+  let routerWake: NodeJS.Immediate | undefined;
   let nextPatrol = 0;
   let nextProbe = 0;
   let lastProblem: string | undefined;
   const wakePatrol = () => { nextPatrol = 0; };
 
-  const tick = () => {
+  function wakeRouter() {
+    if (stop.signal.aborted || active || routerWake || ledger.modelAvailability() !== "available") return;
+    routerWake = setImmediate(() => {
+      routerWake = undefined;
+      if (!active) tick(true);
+    });
+  }
+
+  const tick = (inboxOnly = false) => {
     if (stop.signal.aborted) return;
-    activeReplies ??= app.reconcileReplies().catch(() => {
-      if (!stop.signal.aborted) console.error("Ordinary reply receipt check failed");
-    }).finally(() => { activeReplies = undefined; });
-    activeDeliveries ??= app.reconcileDeliveries(wakePatrol).catch(() => {
-      if (!stop.signal.aborted) console.error("Final delivery receipt check failed");
-    }).finally(() => { activeDeliveries = undefined; });
-    activeAssistance ??= app.reconcileAssistance(wakePatrol).catch(() => {
-      if (!stop.signal.aborted) console.error("Assistance receipt check failed");
-    }).finally(() => { activeAssistance = undefined; });
-    activeCorrections ??= app.reconcileCorrections().catch(() => {
-      if (!stop.signal.aborted) console.error("Message correction check failed");
-    }).finally(() => { activeCorrections = undefined; });
+    if (!inboxOnly) {
+      activeReplies ??= app.reconcileReplies().catch(() => {
+        if (!stop.signal.aborted) console.error("Ordinary reply receipt check failed");
+      }).finally(() => { activeReplies = undefined; });
+      activeDeliveries ??= app.reconcileDeliveries(wakePatrol).catch(() => {
+        if (!stop.signal.aborted) console.error("Final delivery receipt check failed");
+      }).finally(() => { activeDeliveries = undefined; });
+      activeAssistance ??= app.reconcileAssistance(wakePatrol).catch(() => {
+        if (!stop.signal.aborted) console.error("Assistance receipt check failed");
+      }).finally(() => { activeAssistance = undefined; });
+      activeCorrections ??= app.reconcileCorrections().catch(() => {
+        if (!stop.signal.aborted) console.error("Message correction check failed");
+      }).finally(() => { activeCorrections = undefined; });
+    }
     if (active) return;
     active = (async () => {
       const now = Date.now();
       if (ledger.modelAvailability() !== "available") {
-        if (stop.signal.aborted || now < nextProbe) return;
+        if (inboxOnly || stop.signal.aborted || now < nextProbe) return;
         nextProbe = now + 60000;
         const probe = new AbortController();
         const probeOptions = { role: "control" as const, dataDir, workspace, model: options.model, env: options.env,
@@ -106,7 +117,7 @@ export async function startService(options: ServiceOptions) {
       }
       await app.poll();
       const patrolAt = Date.now();
-      if (patrolAt >= nextPatrol) {
+      if (!inboxOnly && patrolAt >= nextPatrol) {
         nextPatrol = patrolAt + 60000;
         await app.patrol();
         await knowledge.refreshIndexes();
@@ -130,6 +141,7 @@ export async function startService(options: ServiceOptions) {
     async close() {
       stop.abort();
       clearInterval(timer);
+      if (routerWake) clearImmediate(routerWake);
       await Promise.all([active, activeReplies, activeDeliveries, activeAssistance, activeCorrections]);
       await app.waitForWork();
       await app.close();
