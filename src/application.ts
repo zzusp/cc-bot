@@ -1268,9 +1268,14 @@ export class CCApplication {
       return;
     }
     const source = judged.source;
+    const deliveryId = work.eventId + ":delivery";
+    const channelReceipt = this.channels.store.receipt(deliveryId);
+    const finalReceipts = this.ledger.finalReceiptsForWork(work.eventId);
+    const hasFinalRecord = !!this.ledger.receipt(deliveryId) || finalReceipts.length > 0;
     const deliveryTurn: Turn = {
       objective: "The attached work passed temporary review. Decide how to deliver the reviewed result to the original requester or close the internal task."
-        + " A receipt for a prior acknowledgment is not a receipt for this Work result. Ask Control only for a specific fact missing from the evidence."
+        + " Use the recorded state of this exact delivery: not-started means no final send was initiated; unknown or pending channel state is not a reason to resend."
+        + " A prior acknowledgment is not a final receipt. Ask Control only for a specific fact missing from the evidence."
         + (verdict.artifact ? " If delivering the checked artifact, use the recorded review artifact." : ""),
       message: original?.message.text || task.title,
       evidence: [
@@ -1280,8 +1285,11 @@ export class CCApplication {
           source: sourceOf(entry), revision: entry.message.revision, text: entry.message.text
         })),
         ...(source ? [this.#controlEvidence(judged, source, true, false)] : []),
-        "Final receipts for this Work result: " + JSON.stringify(this.ledger.finalReceiptsForWork(work.eventId)
-          .map(receipt => this.#receiptEvidence(receipt))),
+        "Recorded final delivery operation: " + JSON.stringify({
+          id: deliveryId, state: channelReceipt?.state ?? (hasFinalRecord ? "ledger-recorded" : "not-started"),
+          channelReservation: !!channelReceipt, finalLedgerRecord: hasFinalRecord,
+          finalReceipts: finalReceipts.map(receipt => this.#receiptEvidence(receipt))
+        }),
         ...this.#recipientEvidence(judged.sources)
       ]
     };
@@ -1297,7 +1305,7 @@ export class CCApplication {
       }, scope);
       return this.#askRouter({
         ...deliveryTurn,
-        objective: "The attached work passed temporary review. With Control's facts, decide the final disposition of this Work result.",
+        objective: deliveryTurn.objective + " With Control's lookup complete, decide the final disposition using the recorded delivery state.",
         evidence: [...deliveryTurn.evidence ?? [], "Control lookup: " + checked.text]
       }, undefined, scope);
     }).catch((error: unknown) => {
@@ -1333,7 +1341,7 @@ export class CCApplication {
         this.#event("channel.send", detail, "router", task.id, undefined, { id, state: "failed", traceId, code: "delivery-channel-unavailable" });
         return;
       }
-      const receipt = await this.#reply(task.source, delivery.text ?? "", work.eventId + ":delivery", judged, true, file, traceId);
+      const receipt = await this.#reply(task.source, delivery.text ?? "", deliveryId, judged, true, file, traceId);
       if (receipt.state === "sent") this.ledger.record(task.id, {kind:"delivered",receiptId:receipt.id});
     } else if (delivery.action === "close") {
       this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
