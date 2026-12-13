@@ -573,7 +573,7 @@ test("saved Control result uses native messaging after restart rather than reche
       }
       if (all.includes('"tool_use_id":"toolu_relay_control_result"'))
         return { type: "text", text: "The result was sent" };
-      assert.match(all, /Original Control checked unique finding/);
+      assert.doesNotMatch(all, /Original Control checked unique finding/);
       const to = current.match(/Send to (cc-[a-f0-9]+)\./)?.[1];
       const reference = current.match(/control-handoff:[a-f0-9-]+/)?.[0];
       assert.ok(to && reference);

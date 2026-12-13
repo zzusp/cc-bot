@@ -64,13 +64,16 @@ export function startSession({
     throw new TypeError("workspace and dataDir must be absolute paths");
   }
   const profile = roles[role];
+  const instructions = relayOnly
+    ? "You are Control's internal publisher. The application selected the internal recipient. Call SendMessage with the supplied recipient and handoff reference, then stop after the native tool result."
+    : [profile.instructions, guidance].filter(Boolean).join("\n");
   const options: Options = {
     cwd: workspace,
     env: { ...env, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
     settingSources: [],
     settings: { idleCompaction: false, switchModelsOnFlag: false },
     ...(resources && { additionalDirectories: resources.additionalDirectories, plugins: resources.plugins, skills: resources.skills }),
-    systemPrompt: { type: "preset", preset: "claude_code", append: [profile.instructions, guidance].filter(Boolean).join("\n") },
+    systemPrompt: { type: "preset", preset: "claude_code", append: instructions },
     tools: relayOnly ? ["SendMessage"] : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
     allowedTools: relayOnly ? ["SendMessage"] : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel)],
     permissionMode: role === "work" || (role === "router" && resources) ? "acceptEdits" : "default",

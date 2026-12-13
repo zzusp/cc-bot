@@ -1331,7 +1331,7 @@ export class CCApplication {
     this.#event(input.relay ? "peer.relay" : "role.start", input.relay ? "Native handoff sender started" : "SDK role turn started",
       role, input.taskId, undefined, scope);
     try {
-      const sessionName = "cc-" + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12);
+      const sessionName = (input.relay ? "cc-publisher-" : "cc-") + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12);
       let relayToolUseId: string | undefined;
       let relayRejected = false;
       const workTaskId = role === "work" && !input.relay ? input.taskId : undefined;
@@ -1397,7 +1397,7 @@ export class CCApplication {
             else relayRejected = !receipt.success;
           }
         }
-        if (input.taskId && event.type === "system" && event.subtype === "init") {
+        if (input.taskId && !input.relay && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
         }
         const reviewReceived = reviewInputId && event.type === "user" && event.uuid === reviewInputId &&
@@ -1433,10 +1433,8 @@ export class CCApplication {
             const relay = { to: sessionName, message: formatTurn(turn) + "\n" + reference, summary };
             await this.#role("control", {
               objective: "Relay the already recorded Control lookup result to Router. This turn only sends the recorded result.",
-              message: "Send to " + relay.to + ". This is the internal Router peer, not a Web or channel conversation. "
-                + "Your next action is one native SendMessage call with " + JSON.stringify({ to: relay.to, message: reference, summary })
-                + ". The application has already selected the internal recipient and supplies the recorded payload. Use the to value verbatim; no recipient discovery or verification is needed, and do not call ListAgents or Skill. Stop after the native result, including a rejection. Router handles any user reply."
-            }, { taskId: handoff.taskId, resume: handoff.sessionId, relay, publisher, publisherProgress, ...scope });
+              message: "Send to " + relay.to + ". Call SendMessage with " + JSON.stringify({ to: relay.to, message: reference, summary }) + "."
+            }, { taskId: handoff.taskId, relay, publisher, publisherProgress, ...scope });
           }, observe, undefined, controlRelayReceived);
         } finally {
           if (!resident) await receiver.close();
