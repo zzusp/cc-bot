@@ -218,12 +218,12 @@ export class ChannelStore {
 
   confirmedCorrections(limit: number) {
     const rows = this.#db.prepare(`SELECT inbox.sequence, inbox.body, received_at, stored_at, handed_off_at,
-        correction.body AS intent
+        correction.body AS intent, (${superseded("inbox")}) AS source_replaced
       FROM channel_correction AS correction JOIN channel_inbox AS inbox USING (sequence)
       JOIN channel_receipt AS receipt ON receipt.id = json_extract(correction.body, '$.receiptId')
-      WHERE inbox.acknowledged = 1 AND json_extract(receipt.body, '$.state') = 'recalled'
-      ORDER BY inbox.sequence LIMIT ?`).all(limit) as (Row & { intent: string })[];
-    return rows.map(row => ({ entry: entry(row), correction: JSON.parse(row.intent) as MessageCorrection }));
+      WHERE inbox.acknowledged = 1 AND json_extract(receipt.body, '$.state') IN ('sent', 'recalled', 'failed')
+      ORDER BY inbox.sequence LIMIT ?`).all(limit) as (Row & { intent: string; source_replaced: number })[];
+    return rows.map(row => ({ entry: entry(row), correction: JSON.parse(row.intent) as MessageCorrection, sourceReplaced: row.source_replaced === 1 }));
   }
 
   finishCorrection(sequence: number): void {

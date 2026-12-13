@@ -582,10 +582,9 @@ export class CCApplication {
 
   async reconcileCorrections() {
     const store = this.channels.store;
-    for (const { entry, correction } of store.confirmedCorrections(15)) {
+    for (const { entry, correction, sourceReplaced } of store.confirmedCorrections(15)) {
       if (this.#options.abortController?.signal.aborted) break;
-      await this.#correct(entry, correction);
-      store.finishCorrection(entry.sequence);
+      if (sourceReplaced || await this.#correct(entry, correction)) store.finishCorrection(entry.sequence);
     }
   }
 
@@ -804,19 +803,30 @@ export class CCApplication {
     const target = store.receipt(correction.receiptId);
     const local = target && inConversation(target, source) ? target : undefined;
     const taskId = (local && this.ledger.receipt(local.id)?.taskId) ?? correction.taskId;
-    if (local?.state === "sent" || local?.state === "recalled") store.saveCorrection(entry.sequence, correction);
+    const awaitingSend = local?.providerId && (local.state === "pending" || local.state === "unknown");
+    if (awaitingSend || local?.state === "sent" || local?.state === "recalled") store.saveCorrection(entry.sequence, correction);
+    if (awaitingSend) {
+      store.acknowledge([entry.sequence], true);
+      return false;
+    }
     const recalled = local?.state === "sent" ? await this.channels.recall(local.id) : local;
     const confirmed = recalled?.state === "recalled";
     this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", taskId,
       undefined, { id: traceId + (confirmed ? ":recall:confirmed" : ":recall"), traceId });
     const replacement = correction.replacement?.trim();
-    if (recalled?.state === "recall-unknown" && replacement) return store.acknowledge([entry.sequence], true);
-    if (!confirmed || !replacement) return;
+    if (recalled?.state === "recall-unknown") {
+      if (replacement) store.acknowledge([entry.sequence], true);
+      return false;
+    }
+    if (!confirmed || !replacement) return true;
     const operation = id([recalled.id, "replacement"]), existing = store.receipt(operation);
-    if (existing) return this.#observeReply(this.ledger.receipt(operation), existing);
-    const task = taskId ? this.ledger.task(taskId) : undefined;
-    await this.#reply({ ...source, messageId: recalled.originalReplyTo ?? source.messageId },
-      replacement, operation, task, false, undefined, traceId);
+    if (existing) this.#observeReply(this.ledger.receipt(operation), existing);
+    else {
+      const task = taskId ? this.ledger.task(taskId) : undefined;
+      await this.#reply({ ...source, messageId: recalled.originalReplyTo ?? source.messageId },
+        replacement, operation, task, false, undefined, traceId);
+    }
+    return true;
   }
 
   #tasksForQuote(source: SourceRef): Task[] {
