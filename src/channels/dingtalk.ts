@@ -311,7 +311,10 @@ export class DingTalkChannel implements ChannelAdapter {
     const base: DeliveryReceipt = { id: intent.id, channel: this.id, conversationId: intent.conversationId, state: "unknown" };
     const target = this.#recipient(intent.conversationId);
     const key = dedupeKey(intent.id);
-    const mentions = intent.mentions?.length && target[0] === "--group" ? ["--at-open-dingtalk-ids", intent.mentions.join(",")] : [];
+    const groupMentions = target[0] === "--group" ? [...new Set(intent.mentions ?? [])] : [];
+    const mentions = groupMentions.length ? ["--at-open-dingtalk-ids", groupMentions.join(",")] : [];
+    const mentionTokens = groupMentions.map(actor => "<@" + actor + ">").filter(token => !intent.text.includes(token));
+    const messageText = mentionTokens.length ? [...mentionTokens, intent.text].filter(Boolean).join(" ") : intent.text;
     const plain = (withContent: string[], cwd?: string) => this.#transport.run(
       ["chat", "+messages-send", "--as", "user", ...target, ...withContent, ...mentions, "--idempotency-key", key, "--yes"], cwd);
     let output: unknown;
@@ -322,7 +325,7 @@ export class DingTalkChannel implements ChannelAdapter {
           if (file.kind === "image") {
             const name = "image" + extname(file.path).replace(/[^.a-zA-Z0-9]/g, "");
             await copyFile(file.path, join(cwd, name));
-            return plain(["--markdown", [intent.text, "![](" + name + ")"].filter(Boolean).join("\n\n")], cwd);
+            return plain(["--markdown", [messageText, "![](" + name + ")"].filter(Boolean).join("\n\n")], cwd);
           }
           const name = basename(file.path);
           await copyFile(file.path, join(cwd, name));
@@ -331,13 +334,13 @@ export class DingTalkChannel implements ChannelAdapter {
       } catch { return base; }
     } else if (intent.replyTo) {
       output = await this.#transport.run(["chat", "+messages-reply", ...target, "--message-id", intent.replyTo,
-        "--content", intent.text, ...mentions, "--idempotency-key", key, "--yes"]);
+        "--content", messageText, ...mentions, "--idempotency-key", key, "--yes"]);
       const result = outcome(output);
       if (!result.success && (missingQuotedSource(output) ||
           ["RESOURCE_NOT_FOUND", "message_not_found"].includes(String(result.error?.code ?? "")))) {
-        output = await plain(["--text", intent.text]);
+        output = await plain(["--text", messageText]);
       }
-    } else output = await plain(["--text", intent.text]);
+    } else output = await plain(["--text", messageText]);
     const result = outcome(output);
     const submitted = intent.text && intent.file?.kind !== "file" ? { ...base, sentText: intent.text } : base;
     return result.success || result.pending ? delivery(result.data, submitted) : base;
