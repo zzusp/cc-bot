@@ -1,4 +1,4 @@
-import type { FollowUp } from "../ledger/types.ts";
+import type { FollowUp, ResultDelivery } from "../ledger/types.ts";
 
 export interface Destination {
   channel: string;
@@ -40,7 +40,7 @@ export interface InboxEntry {
 }
 
 export type ControlTaskOperation = { action: "close"; reason?: string } | { action: "follow_up"; plan: FollowUp }
-  | { action: "work"; instruction: string } | { action: "delivered" };
+  | { action: "work"; instruction: string; resultDelivery?: ResultDelivery["kind"] } | { action: "delivered" };
 
 export interface ControlLookup {
   instruction: string;
