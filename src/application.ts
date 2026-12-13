@@ -4,7 +4,7 @@ import { mkdir, lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway } from "./channels/index.ts";
 import { localReplyTo } from "./channels/values.ts";
-import type { DueNotice, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger } from "./ledger/index.ts";
+import type { DueNotice, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact } from "./ledger/index.ts";
 import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
@@ -41,10 +41,17 @@ type Decision = {
   expectedAt?: string;
   outboundQuery?: string;
   correction?: { receiptId: string; replacement?: string };
-  artifact?: { name: string; kind: "image" | "file" };
+  artifact?: WorkArtifact;
   followUp?: FollowUp;
   assistance?: Assistance;
   controlAction?: ControlTaskOperation["action"];
+};
+
+const artifactSchema = {
+  type: "object", required: ["name", "kind"], properties: {
+    name: { type: "string", description: "The actual artifact path relative to the task workspace, including parent directories." },
+    kind: { enum: ["image", "file"] }
+  }, additionalProperties: false
 };
 
 const decisionSchema = {
@@ -59,10 +66,7 @@ const decisionSchema = {
       type: "object", required: ["receiptId"],
       properties: { receiptId: { type: "string" }, replacement: { type: "string" } }, additionalProperties: false
     },
-    artifact: { type: "object", required: ["name", "kind"], properties: {
-      name: { type: "string", description: "The approved file path relative to the Work workspace, including any parent directories." },
-      kind: { enum: ["image", "file"] }
-    }, additionalProperties: false },
+    artifact: artifactSchema,
     followUp: {
       type: "object", required: ["kind", "nextStep", "assignee", "checkAt"],
       properties: {
@@ -125,7 +129,7 @@ const routerSchema = {
 
 const reviewSchema = {
   type: "object", required: ["accepted", "reason"],
-  properties: { accepted: { type: "boolean" }, reason: { type: "string" } },
+  properties: { accepted: { type: "boolean" }, reason: { type: "string" }, artifact: artifactSchema },
   additionalProperties: false
 };
 
@@ -142,7 +146,20 @@ const dispatchGuide = [
   "Use assist to ask a person for help, even before Work starts. Copy that person's exact recipientRef from observed channel evidence in a conversation already linked to the task (the current conversation for a new task). Choose replyTo separately when a quote is useful. The channel confirms delivery before the person wait is recorded.",
   "Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time."
 ].join("\n");
-const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
+const workArtifactGuide = 'If completing a file for delivery, append one plain final line <work-artifact>{"name":"relative/path","kind":"file"}</work-artifact> to your result, using the exact path relative to this task workspace and kind "image" for an image. Omit the line for a text-only result or scratch files.';
+const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If you approve a work artifact for delivery, return artifact with the exact task-relative path and kind of the file you checked. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
+
+function workCompletion(text: string): { result: string; artifact?: WorkArtifact } {
+  const marker = /(?:^|\r?\n)<work-artifact>([^\r\n]*)<\/work-artifact>\s*$/u.exec(text);
+  if (!marker) return { result: text };
+  const result = text.slice(0, marker.index).trimEnd();
+  try {
+    const value = JSON.parse(marker[1]!) as Partial<WorkArtifact> | null;
+    if (typeof value?.name === "string" && value.name && (value.kind === "image" || value.kind === "file"))
+      return { result, artifact: { name: value.name, kind: value.kind } };
+  } catch {}
+  return { result };
+}
 
 const workControlAgent = "control-facts";
 const reviewReturnDisconnected = "Router did not receive the saved review result.";
@@ -1088,18 +1105,20 @@ export class CCApplication {
             ...(current.interruption?.reason === "unknown-effect"
               ? ["The prior turn's effect is unknown. Check what already happened before continuing; do not repeat it blindly."] : [])
           ]
-        }, { resume: current.sessions.work, taskId: task.id, traceId, handoff, workSource: inputs[0] && sourceOf(inputs[0]) });
+        }, { resume: current.sessions.work, taskId: task.id, traceId, handoff, guidance: workArtifactGuide,
+          workSource: inputs[0] && sourceOf(inputs[0]) });
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
         if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "work", sessionId });
         if (error instanceof RoleRunError && error.previousResult)
           this.ledger.record(task.id, { kind: "work-complete", sessionId: error.previousResult.sessionId,
-            result: error.previousResult.text, instruction });
+            ...workCompletion(error.previousResult.text), instruction });
         this.ledger.record(task.id, { kind: "interrupted", sessionId, ...roleInterruption(error) });
         throw error;
       }
       this.ledger.record(task.id, {kind:"link-session",role:"work",sessionId:workResult.sessionId});
-      const completed = this.ledger.record(task.id, {kind:"work-complete",sessionId:workResult.sessionId,result:workResult.text,instruction});
+      const completed = this.ledger.record(task.id, { kind: "work-complete", sessionId: workResult.sessionId,
+        ...workCompletion(workResult.text), instruction });
       this.#event("work.recorded", "Work result persisted", "work", task.id, undefined,
         { id: "work:" + completed.work!.eventId, traceId });
       if (workResult.supplementInterruption) {
@@ -1138,8 +1157,13 @@ export class CCApplication {
             const label = attachment.name ?? attachment.kind;
             return file ? label + ": Use native Read on " + file.path : "Attachment unavailable: " + label;
           })))];
+        const declared = work.artifact;
+        const artifact = declared && await this.#artifact(task.id, declared);
+        const deliverable = declared ? ["Work deliverable: " + JSON.stringify(declared),
+          ...(artifact ? ["Use native Read on " + artifact.path] : [])] : [];
         const review = await this.#role("review", resume ? {
-          objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: task.title
+          objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: task.title,
+          evidence: deliverable
         } : {
           objective: "Review the Work result against the task.",
           message: original ? original.message.text || (original.message.attachments?.length
@@ -1152,13 +1176,14 @@ export class CCApplication {
               source: sourceOf(entry), revision: entry.message.revision, text: entry.message.text
             })),
             ...(work.instruction ? ["Assigned Work instruction: " + work.instruction] : []),
-            "Work result to verify: " + work.result
+            ...deliverable, "Work result to verify: " + work.result
           ]
         }, { taskId: task.id, traceId, schema: reviewSchema, guidance: reviewGuide, resume, receivedSessionEventId,
           handoff: resume ? undefined : { taskId: task.id, sessionId: work.sessionId, from: "work" } });
-        const verdict = review.output as {accepted:boolean;reason:string};
+        const verdict = review.output as { accepted: boolean; reason: string; artifact?: WorkArtifact };
         this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
-        judged = this.ledger.record(task.id, {kind:"review",sessionId:review.sessionId,accepted:verdict.accepted,reason:verdict.reason,workEventId:work.eventId});
+        judged = this.ledger.record(task.id, { kind: "review", sessionId: review.sessionId, accepted: verdict.accepted,
+          reason: verdict.reason, artifact: verdict.accepted ? verdict.artifact : undefined, workEventId: work.eventId });
       } catch (error) {
         const latest = this.ledger.task(task.id);
         const code = error instanceof RoleRunError ? error.code : "review-error";
@@ -1179,7 +1204,8 @@ export class CCApplication {
       return;
     }
     const delivery = await this.#askRouter({
-      objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task.",
+      objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task."
+        + (verdict.artifact ? " If delivering the checked artifact, use the recorded review artifact." : ""),
       message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
     }, { ...handoff, from: "review" }, { taskId: task.id, traceId }).catch((error: unknown) => {
       if (error instanceof RoleRunError) {
@@ -1200,7 +1226,7 @@ export class CCApplication {
     });
     if (!delivery) return;
     if (delivery.action === "reply" && task.source && (delivery.text || delivery.artifact)) {
-      const file = delivery.artifact && await this.#artifact(task.id, delivery.artifact);
+      const file = delivery.artifact && await this.#artifact(task.id, verdict.artifact ?? delivery.artifact);
       if (delivery.artifact && !file) {
         const detail = "The approved Work artifact is unavailable in the task workspace.";
         this.ledger.record(task.id, { kind: "interrupted", reason: "delivery-failed", detail });
@@ -1273,7 +1299,7 @@ export class CCApplication {
     return join(this.#options.workspace, "tasks", id([taskId]).slice(0, 24));
   }
 
-  async #artifact(taskId: string, artifact: {name:string;kind:"image"|"file"}) {
+  async #artifact(taskId: string, artifact: WorkArtifact) {
     try {
       const workspace = await realpath(this.#taskWorkspace(taskId));
       const path = await realpath(resolve(workspace, artifact.name));

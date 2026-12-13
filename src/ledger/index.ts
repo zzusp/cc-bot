@@ -407,7 +407,8 @@ export class TaskLedger {
         if (isTerminal(task)) throw new Error("Resume the closed task before recording work");
         this.#sameSession(task, "work", event.sessionId);
         task.phase = "completed";
-        task.work = { eventId: event.id, sessionId: event.sessionId, result: event.result, instruction: event.instruction, at };
+        task.work = { eventId: event.id, sessionId: event.sessionId, result: event.result, instruction: event.instruction,
+          ...(event.artifact && { artifact: event.artifact }), at };
         task.review = undefined;
         task.interruption = undefined;
         return;
@@ -417,7 +418,8 @@ export class TaskLedger {
           throw new Error("Review has no matching work result");
         }
         this.#sameSession(task, "review", event.sessionId);
-        task.review = { sessionId: event.sessionId, accepted: event.accepted, reason: event.reason, at };
+        task.review = { sessionId: event.sessionId, accepted: event.accepted, reason: event.reason,
+          ...(event.accepted && event.artifact && { artifact: event.artifact }), at };
         return;
       case "interrupted":
         if (isTerminal(task)) throw new Error("Cannot interrupt a closed task");

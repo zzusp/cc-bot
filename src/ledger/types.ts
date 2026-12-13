@@ -16,6 +16,8 @@ export type FollowUp = FollowUpDetails & (
 );
 export type InterruptionReason = "disconnected" | "model-unavailable" | "model-quota" | "refused" | "unknown-effect" | "assistance-failed" | "delivery-failed";
 
+export type WorkArtifact = { name: string; kind: "image" | "file" };
+
 export interface Task {
   id: string;
   title: string;
@@ -27,8 +29,8 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
   expectedAt?: string;
-  work?: { eventId: string; sessionId: string; result: string; instruction?: string; at: string };
-  review?: { sessionId: string; accepted: boolean; reason?: string; at: string };
+  work?: { eventId: string; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; at: string };
+  review?: { sessionId: string; accepted: boolean; reason?: string; artifact?: WorkArtifact; at: string };
   delivery?: { eventId: string; receiptId: string; at: string };
   closure?: { eventId: string; reason: string; cancelled: boolean; at: string };
   followUp?: { eventId: string; plan: FollowUp };
@@ -46,8 +48,8 @@ export type TaskEvent = (
   | { kind: "link-session"; role: SessionRole; sessionId: string }
   | { kind: "start" }
   | { kind: "estimate"; expectedAt: string }
-  | { kind: "work-complete"; sessionId: string; result: string; instruction?: string }
-  | { kind: "review"; sessionId: string; accepted: boolean; reason?: string; workEventId?: string }
+  | { kind: "work-complete"; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact }
+  | { kind: "review"; sessionId: string; accepted: boolean; reason?: string; artifact?: WorkArtifact; workEventId?: string }
   | { kind: "interrupted"; sessionId?: string; reason: InterruptionReason; detail?: string }
   | { kind: "resume" }
   | { kind: "delivered"; receiptId: string }
