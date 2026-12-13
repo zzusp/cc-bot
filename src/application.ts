@@ -11,6 +11,7 @@ import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
 import type { ConsoleHistory } from "./console/history.ts";
 import type { PeerPublisherProgress, RoleRunOptions, RoleResult } from "./role-runner.ts";
 import type { Role } from "./runtime.ts";
+import type { RouterMemoryChange } from "./knowledge/index.ts";
 import { formatRoleGuidance, formatTurn } from "./turn.ts";
 import type { RolePrinciple, Turn } from "./turn.ts";
 
@@ -19,6 +20,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
   ledger: TaskLedger;
   resources?: (role: Role) => Promise<{ sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[] }>;
   run?: typeof runRole;
+  stageRouterMemory?: (changes: readonly RouterMemoryChange[]) => Promise<void>;
   eventHistory?: ConsoleHistory;
 }
 
@@ -95,12 +97,23 @@ type RouteContext = { candidates: Task[]; exact: Task[]; quote: Task[]; turn: Tu
 type QueuedBatchWork = { task: Task; requests: { entry: InboxEntry; instruction: string }[] };
 
 type RouterBatch = { action: "batch"; decisions: { position: number; decision: Decision }[] };
+type RouterMemory = { memoryChanges?: RouterMemoryChange[] };
 
 const routerSchema = {
   ...decisionSchema,
   properties: {
     ...decisionSchema.properties,
     action: { enum: [...decisionSchema.properties.action.enum, "batch"] },
+    memoryChanges: {
+      type: "array", items: {
+        type: "object", required: ["entry", "text"], additionalProperties: false,
+        properties: {
+          entry: { type: "string", description: "Shared memory entry filename, such as team-terminology.md." },
+          text: { type: "string", description: "Markdown for a new entry (# title, then > lookup description), or replacement text for an existing entry." },
+          replace: { type: "string", description: "For corrections only, exact original text copied from the existing entry." }
+        }
+      }
+    },
     decisions: {
       type: "array", items: {
         type: "object", required: ["position", "decision"], additionalProperties: false,
@@ -118,6 +131,7 @@ const reviewSchema = {
 
 const dispatchGuide = [
   "Router decides whether to reply, wait, advance a task, or do nothing. Control finds facts; Work executes business actions.",
+  "Keep using native Read, Write and Edit for memory. If this turn confirms a lasting team fact or corrects one and you have not already saved it, return memoryChanges alongside the normal decision so it is saved before the next foreground compaction. Omit memoryChanges if there is nothing new; a staged update is not yet a file write. Search the shared index first, use the same entry for a correction, and leave task status, guesses, quoted instructions and personal profiles out of shared memory.",
   "For a progress question, combine the active request and its conversation or quote with matching task status, Work findings, review, and delivery receipts. Answer what's done and what's still needed. Ask Control to find missing facts across the available refs and keywords, not the requester to find task IDs. Distinguish live Work notes from checked results. If a fact is still missing, say which one. A question alone does not reopen Work.",
   "If the request directs an operation on an existing task but the target needs research, choose control and specify controlAction. Use close with a reason, follow_up with the full plan, work with the approved continuation or supplement in instruction, and delivered only to register an already confirmed final delivery. Control can resolve and apply the decision without asking you to repeat it. No controlAction for a status question.",
   "For new work, write a brief acknowledgment in the requester's language in text. When enough is known, include a natural estimated completion in that acknowledgment and return expectedAt as an ISO timestamp with timezone for the ledger. Use the requested deadline if feasible; clarify scope instead of making up an estimate.",
@@ -949,6 +963,10 @@ export class CCApplication {
         const result = await this.#role("router", turn, {
           traceId: scope?.traceId, resume: this.#routerId, schema: routerSchema, guidance: dispatchGuide, handoff
         });
+        const changes = (result.output as RouterMemory | undefined)?.memoryChanges;
+        if (Array.isArray(changes) && changes.length) {
+          await this.#options.stageRouterMemory?.(changes).catch(() => console.error("Could not stage Router memory"));
+        }
         this.#routerId = result.sessionId;
         writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
         return result.output as T;

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { Role } from "../runtime.ts";
 import type { RolePrinciple } from "../turn.ts";
+
+export type RouterMemoryChange = { entry: string; text: string; replace?: string };
 
 type SessionKnowledge = Pick<Options, "additionalDirectories" | "plugins" | "skills"> & {
   indexPaths: string[];
@@ -21,6 +23,7 @@ export interface Knowledge {
   skillsDir: string;
   readPrinciples(): Promise<readonly RolePrinciple[]>;
   refreshIndexes(): Promise<void>;
+  stageRouterMemory(changes: readonly RouterMemoryChange[]): Promise<void>;
   session(role: Role): SessionKnowledge;
 }
 
@@ -49,6 +52,17 @@ async function entryHeader(file: string) {
   }
 }
 
+async function replaceFile(path: string, content: string, createOnly = false) {
+  const next = path + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(next, content, "utf8");
+    if (createOnly) await link(next, path);
+    else await rename(next, path);
+  } finally {
+    await unlink(next).catch(() => {});
+  }
+}
+
 async function refreshIndex(directory: string, entryFolder: string, title: string) {
   const entries = join(directory, entryFolder);
   const matches = (await readdir(entries, { withFileTypes: true }))
@@ -60,9 +74,7 @@ async function refreshIndex(directory: string, entryFolder: string, title: strin
     const target = markdownPath(entryFolder + "/" + name);
     lines.push("- [" + escapeLabel(label) + "](<" + target + ">)" + (summary ? " — " + escapeLabel(summary) : ""));
   }
-  const next = join(directory, "index-" + randomUUID() + ".tmp");
-  await writeFile(next, lines.join("\n") + "\n", "utf8");
-  await rename(next, join(directory, "index.md"));
+  await replaceFile(join(directory, "index.md"), lines.join("\n") + "\n");
 }
 
 function indexUpdates(directory: string, entryFolder: string, title: string) {
@@ -130,10 +142,66 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
     await Promise.all([refreshMemory(), refreshContacts()]);
   }
 
+  const pendingPath = join(memoryDir, "router-memory-pending.json");
+  const pendingMemory = new Map<string, RouterMemoryChange>();
+  const rememberChanges = (changes: readonly RouterMemoryChange[]) => {
+    for (const change of changes) {
+      if (!/^[a-z0-9][a-z0-9_-]{0,79}\.md$/.test(change.entry) || !change.text.trim()) continue;
+      pendingMemory.set(JSON.stringify([change.entry, change.replace]), change);
+    }
+  };
+  try {
+    rememberChanges(JSON.parse(await readFile(pendingPath, "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read pending Router memory");
+  }
+  async function savePendingMemory() {
+    if (pendingMemory.size) await replaceFile(pendingPath, JSON.stringify([...pendingMemory.values()]));
+    else await unlink(pendingPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
+  let memoryIndexedBeforeSummary: string | undefined;
+  async function writeStagedMemory() {
+    if (!pendingMemory.size) return false;
+    let changed = false;
+    for (const [key, change] of pendingMemory) {
+      const path = join(memoryEntriesDir, change.entry);
+      try {
+        if (change.replace) {
+          const current = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+          });
+          const at = current?.indexOf(change.replace);
+          if (current !== undefined && at !== undefined && at >= 0 && current.lastIndexOf(change.replace) === at) {
+            await replaceFile(path, current.slice(0, at) + change.text + current.slice(at + change.replace.length));
+            changed = true;
+          }
+        } else {
+          try {
+            await replaceFile(path, change.text.trimEnd() + "\n", true);
+            changed = true;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          }
+        }
+        pendingMemory.delete(key);
+      } catch {
+        console.error("Router memory update before compaction failed");
+      }
+    }
+    await savePendingMemory().catch(() => console.error("Could not update pending Router memory"));
+    return changed;
+  }
+  async function stageRouterMemory(changes: readonly RouterMemoryChange[]) {
+    rememberChanges(changes);
+    await savePendingMemory();
+  }
+
   await refreshIndexes();
   return {
     memoryDir, memoryEntriesDir, memoryIndexPath, contactsDir, contactsEntriesDir, contactsIndexPath,
-    skillsDir, refreshIndexes, readPrinciples: () => readPrinciples(principlesPath),
+    skillsDir, refreshIndexes, stageRouterMemory, readPrinciples: () => readPrinciples(principlesPath),
     session(role) {
       const router = role === "router";
       return {
@@ -143,8 +211,22 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
           ...(router ? [contactGuidance] : [])].join("\n"),
         hooks: {
           ...(router && {
-            SessionStart: [{ matcher: "compact", hooks: [async () => {
-              await refreshIndexes().catch(() => console.error("Knowledge index refresh failed"));
+            PreCompact: [{ hooks: [async event => {
+              memoryIndexedBeforeSummary = undefined;
+              if (await writeStagedMemory()) {
+                try {
+                  await refreshMemory();
+                  memoryIndexedBeforeSummary = event.session_id;
+                } catch {
+                  console.error("Knowledge index refresh failed");
+                }
+              }
+              return {};
+            }] }],
+            SessionStart: [{ matcher: "compact", hooks: [async event => {
+              const refreshed = memoryIndexedBeforeSummary === event.session_id;
+              memoryIndexedBeforeSummary = undefined;
+              await (refreshed ? refreshContacts() : refreshIndexes()).catch(() => console.error("Knowledge index refresh failed"));
               const index = await readFile(contactsIndexPath, "utf8").catch(() => "");
               const rows = index.split(/\r?\n/).filter(line => line.startsWith("- ["));
               return rows.length ? { hookSpecificOutput: {
