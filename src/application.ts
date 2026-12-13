@@ -230,7 +230,7 @@ export class CCApplication {
         const attempted = assistance && this.channels.store.receipt(assistance.id);
         const priorAssistance = assistance && attempted && this.#observeAssistance(assistance, attempted);
         const reply = this.channels.store.receipt(operation + ":reply");
-        if (priorAssistance || (reply?.state === "sent" && reply.messageId)) this.channels.acknowledge([entry.sequence]);
+        if (priorAssistance || reply) this.channels.acknowledge([entry.sequence]);
         else batch.push(entry);
       }
       for (const entry of batch) {
