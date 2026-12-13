@@ -538,8 +538,15 @@ export class CCApplication {
       task ??= this.ledger.createTask({ id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" });
       this.#startWork(task, decision.instruction ?? task.title);
     }
-    else if (task && decision.action === "close") this.ledger.record(task.id, { kind: "close", reason: decision.instruction ?? decision.text ?? "No work remains" });
-    else if (task && decision.action === "follow_up" && decision.followUp) this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
+    else if (task && decision.action === "close") {
+      const event = { kind: "close", reason: decision.instruction ?? decision.text ?? "No work remains" } as const;
+      if (notice.kind === "schedule") { this.ledger.applyScheduledTaskDecision(notice, event); return notice; }
+      this.ledger.record(task.id, event);
+    } else if (task && decision.action === "follow_up" && decision.followUp) {
+      const event = { kind: "follow-up", plan: decision.followUp } as const;
+      if (notice.kind === "schedule") { this.ledger.applyScheduledTaskDecision(notice, event); return notice; }
+      this.ledger.record(task.id, event);
+    }
     else if (task?.source && decision.action === "assist" && decision.assistance) {
       await this.#assist(task, task.source, decision.assistance, notice.id + ":assistance");
     }

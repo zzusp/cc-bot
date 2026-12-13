@@ -185,10 +185,7 @@ export class TaskLedger {
   startScheduledWork(notice: Extract<DueNotice, { kind: "schedule" }>,
     input: Pick<Task, "id" | "title" | "closure">): Task | undefined {
     return this.#transaction(() => {
-      const schedule = this.#schedule(notice.scheduleId);
-      if (!schedule?.enabled || notice.id !== "schedule:" + schedule.revision
-        || schedule.taskId !== notice.taskId || schedule.taskId && schedule.taskId !== input.id
-        || this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=?").get(notice.id)) return;
+      if (!this.#pendingScheduleNotice(notice) || notice.taskId && notice.taskId !== input.id) return;
       const current = this.task(input.id) ?? this.#createTask(input);
       if (current.phase === "closed" && current.closure?.eventId !== input.closure?.eventId) return;
       const beforeStart = structuredClone(current);
@@ -197,6 +194,21 @@ export class TaskLedger {
       this.#acknowledgeDue(notice.id, timestamp());
       return beforeStart;
     });
+  }
+
+  applyScheduledTaskDecision(notice: Extract<DueNotice, { kind: "schedule" }>,
+    event: Extract<TaskEvent, { kind: "close" | "follow-up" }>): void {
+    this.#transaction(() => {
+      if (!notice.taskId || !this.#pendingScheduleNotice(notice)) return;
+      this.#record(this.#requireTask(notice.taskId), event);
+      this.#acknowledgeDue(notice.id, timestamp());
+    });
+  }
+
+  #pendingScheduleNotice(notice: Extract<DueNotice, { kind: "schedule" }>): boolean {
+    const schedule = this.#schedule(notice.scheduleId);
+    return !!schedule?.enabled && notice.id === "schedule:" + schedule.revision && schedule.taskId === notice.taskId
+      && !this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=?").get(notice.id);
   }
 
   record(taskId: string, event: TaskEvent): Task {
