@@ -148,7 +148,10 @@ const dispatchGuide = [
   "Use follow_up for a time, prerequisite, or already-confirmed assistance receipt, with the actual next step, assignee, and check time. When a timed prerequisite check finds no change, keep the dependency and set the next check time."
 ].join("\n");
 const workArtifactGuide = 'If completing a file for delivery, append one plain final line <work-artifact>{"name":"relative/path","kind":"file"}</work-artifact> to your result, using the exact path relative to this task workspace and kind "image" for an image. Omit the line for a text-only result or scratch files.';
-const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. Open the reported artifacts or evidence needed to check the result. If you approve a work artifact for delivery, return artifact with the exact task-relative path and kind of the file you checked. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
+const scopedSamples = "When the request explicitly supplies sample data for a bounded test, use those inputs as the test evidence. For real work, verify against the sources the task requires.";
+const workGuide = "Prepare the requested result for Router. Router handles the final reply to the requester and verifies its receipt after review. "
+  + scopedSamples + " " + workArtifactGuide;
+const reviewGuide = "Judge the Work result against the original request and linked requirement updates. The assigned Work instruction describes this run; it does not replace the task's acceptance criteria. This review happens before any final Router delivery. Assess the proposed response or artifact now; Router sends it and verifies the receipt after approval. If Work itself was assigned an external action, check its evidence and flag it if incomplete. " + scopedSamples + " Open the reported artifacts or evidence needed to check the result. If you approve a work artifact for delivery, return artifact with the exact task-relative path and kind of the file you checked. If unacceptable, return the exact missing condition and what to verify after rework. Do not contact the channel.";
 
 function workCompletion(text: string): { result: string; artifact?: WorkArtifact } {
   const marker = /(?:^|\r?\n)<work-artifact>([^\r\n]*)<\/work-artifact>\s*$/u.exec(text);
@@ -516,7 +519,19 @@ export class CCApplication {
     try {
       decision = await this.#askRouter(turn);
       if (task && decision.action === "control") {
-        const facts = await this.#role("control", { ...turn, objective: decision.instruction ?? "Verify the current facts for this due task." }, { taskId: task.id });
+        const current = this.ledger.task(task.id) ?? task;
+        const source = current.source;
+        const original = source && this.channels.store.message(source.channel, source.conversationId, source.messageId, true);
+        const facts = await this.#role("control", {
+          task: current.id,
+          objective: "Answer Router's fact question for this already identified task using the recorded evidence. Inspect linked evidence only for a specific missing fact, and report what is still unknown.",
+          message: decision.instruction ?? "Summarize the recorded facts needed for this due item.",
+          currentFacts: [JSON.stringify(notice), source ? this.#controlEvidence(current, source, true, false) : describe(current),
+            JSON.stringify({ originalWorkSession: current.sessions.work, workInstruction: current.work?.instruction }),
+            ...(prerequisite ? ["Prerequisite: " + describe(prerequisite)] : []),
+            ...(original && !original.disposition ? ["Original request text: " + original.message.text] : [])],
+          citations: original && !original.disposition ? [requestReference(original)] : source ? [JSON.stringify(source)] : []
+        }, { taskId: task.id });
         decision = await this.#askRouter({ ...turn, evidence: [...(turn.evidence ?? []), facts.text] });
       }
     } catch (error) {
@@ -1150,7 +1165,7 @@ export class CCApplication {
             ...(current.interruption?.reason === "unknown-effect"
               ? ["The prior turn's effect is unknown. Check what already happened before continuing; do not repeat it blindly."] : [])
           ]
-        }, { resume: current.sessions.work, taskId: task.id, traceId, handoff, guidance: workArtifactGuide,
+        }, { resume: current.sessions.work, taskId: task.id, traceId, handoff, guidance: workGuide,
           workSource: inputs[0] && sourceOf(inputs[0]) });
       } catch (error) {
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? current.sessions.work : current.sessions.work;
