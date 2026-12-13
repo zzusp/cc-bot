@@ -410,7 +410,6 @@ export class TaskLedger {
         task.work = { eventId: event.id, sessionId: event.sessionId, result: event.result, instruction: event.instruction, at };
         task.review = undefined;
         task.interruption = undefined;
-        task.followUp = undefined;
         return;
       case "review":
         if (task.phase !== "completed" || !task.work ||

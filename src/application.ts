@@ -1069,7 +1069,7 @@ export class CCApplication {
             : "Native supplement consumption was not confirmed; the original Work result is preserved." });
         return;
       }
-      if (!hasLaterWork()) await this.#finishWork(completed, traceId);
+      if (!hasLaterWork() && !completed.followUp) await this.#finishWork(completed, traceId);
     });
   }
 
