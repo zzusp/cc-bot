@@ -1185,6 +1185,10 @@ export class CCApplication {
         judged = this.ledger.record(task.id, { kind: "review", sessionId: review.sessionId, accepted: verdict.accepted,
           reason: verdict.reason, artifact: verdict.accepted ? verdict.artifact : undefined, workEventId: work.eventId });
       } catch (error) {
+        if (error instanceof RoleRunError && error.availability) {
+          this.#deferredReviews.set(task.id, work.eventId);
+          return;
+        }
         const latest = this.ledger.task(task.id);
         const code = error instanceof RoleRunError ? error.code : "review-error";
         if ((code === "refusal" || !this.#closed && !this.#options.abortController?.signal.aborted) &&
