@@ -9,6 +9,7 @@ import type {
 } from "./types.ts";
 
 export type * from "./types.ts";
+export const unavailableDeliveryChannelEventId = (workEventId: string) => workEventId + ":delivery-channel-unavailable";
 
 type BodyRow = { body: string };
 const bodyOf = <T>(row: BodyRow | undefined): T | undefined =>
@@ -294,6 +295,14 @@ export class TaskLedger {
         const workEventId = current?.workEventId ?? next.workEventId;
         next.final = current?.final ?? next.final;
         if (workEventId !== undefined) next.workEventId = workEventId;
+      }
+      if (next.purpose === "reply" && next.final && next.workEventId && next.id === next.workEventId + ":delivery" &&
+        task.phase === "completed" && task.work?.eventId === next.workEventId && task.review?.accepted === true &&
+        task.source && sameSource(task.source, next.source) &&
+        task.interruption?.eventId === unavailableDeliveryChannelEventId(next.workEventId)) {
+        task.interruption = undefined;
+        task.updatedAt = next.at;
+        this.#db.prepare("UPDATE tasks SET body=? WHERE id=?").run(JSON.stringify(task), task.id);
       }
       if (current && isDeepStrictEqual({ ...next, at: current.at }, current)) return current;
       this.#db.prepare(`INSERT INTO receipts (id,body) VALUES (?,?)

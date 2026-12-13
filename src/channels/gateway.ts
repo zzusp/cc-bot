@@ -21,6 +21,8 @@ export class ChannelGateway {
     this.#onInboxAdded = onInboxAdded;
   }
 
+  hasAdapter(id: string): boolean { return this.#adapters.has(id); }
+
   #adapter(id: string): ChannelAdapter {
     const adapter = this.#adapters.get(id);
     if (!adapter) throw new Error(`Channel not configured: ${id}`);

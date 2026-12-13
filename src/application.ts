@@ -4,6 +4,7 @@ import { mkdir, lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway } from "./channels/index.ts";
 import { localReplyTo } from "./channels/values.ts";
+import { unavailableDeliveryChannelEventId } from "./ledger/index.ts";
 import type { DueNotice, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact } from "./ledger/index.ts";
 import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
@@ -1093,7 +1094,10 @@ export class CCApplication {
       const interruption = task.interruption;
       const missedReviewReturn = interruption?.reason === "disconnected" &&
         interruption.detail === reviewReturnDisconnected && task.review?.accepted === true ? interruption : undefined;
-      if (interruption && !missedReviewReturn) continue;
+      const restoredDeliveryChannel = interruption?.eventId === unavailableDeliveryChannelEventId(task.work.eventId) &&
+        task.review?.accepted && task.source && this.channels.hasAdapter(task.source.channel) ? interruption : undefined;
+      const resumedInterruption = missedReviewReturn ?? restoredDeliveryChannel;
+      if (interruption && !resumedInterruption) continue;
       if (deferred && deferred !== task.work.eventId) continue;
       const receipts = this.ledger.finalReceiptsForWork(task.work.eventId);
       const assistance = this.ledger.receipt(task.work.eventId + ":assistance");
@@ -1101,9 +1105,9 @@ export class CCApplication {
       const attempted = receipts.some(receipt => receipt.outcome !== "unknown" || this.channels.store.receipt(receipt.id));
       if (attempted) continue;
       this.#trackWork(task.id, () => this.#finishWork(task));
-      if (missedReviewReturn) this.ledger.acknowledgeDue({
-        id: "interruption:" + missedReviewReturn.eventId, taskId: task.id, kind: "interruption",
-        dueAt: missedReviewReturn.at, reason: missedReviewReturn.reason
+      if (resumedInterruption) this.ledger.acknowledgeDue({
+        id: "interruption:" + resumedInterruption.eventId, taskId: task.id, kind: "interruption",
+        dueAt: resumedInterruption.at, reason: resumedInterruption.reason
       });
     }
   }
@@ -1269,6 +1273,13 @@ export class CCApplication {
         const detail = "The approved Work artifact is unavailable in the task workspace.";
         this.ledger.record(task.id, { kind: "interrupted", reason: "delivery-failed", detail });
         this.#event("work.artifact", detail, "work", task.id, undefined, { state: "failed", traceId });
+        return;
+      }
+      if (!this.channels.hasAdapter(task.source.channel)) {
+        const id = unavailableDeliveryChannelEventId(work.eventId);
+        const detail = "The original delivery channel is not configured. No send was attempted; the approved result is retained.";
+        this.ledger.record(task.id, { id, kind: "interrupted", reason: "delivery-failed", detail });
+        this.#event("channel.delivery", detail, "router", task.id, undefined, { id, state: "failed", traceId });
         return;
       }
       const receipt = await this.#reply(task.source, delivery.text ?? "", work.eventId + ":delivery", judged, true, file, traceId);
