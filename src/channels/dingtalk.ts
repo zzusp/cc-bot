@@ -396,7 +396,11 @@ export class DingTalkChannel implements ChannelAdapter {
       const result = outcome(await this.#transport.run(["chat", "+messages-resource-download",
         "--type", attachment.resourceType ?? "mediaId", "--resource-id", attachment.id,
         "--message-id", messageId, "--open-conversation-id", conversationId, "--output", output], cwd));
-      if (!result.success) throw new Error("DingTalk did not confirm the resource download");
+      const { data } = result;
+      const nativeReceipt = !result.error && !result.pending && data.messageVerified === true &&
+        data.messageId === messageId && data.resourceId === attachment.id &&
+        data.resourceType === (attachment.resourceType ?? "mediaId") && typeof data.localPath === "string";
+      if (!result.success && !nativeReceipt) throw new Error("DingTalk did not confirm the resource download");
       const children = await readdir(cwd, { withFileTypes: true });
       if (children.length !== 1) throw new Error("DingTalk resource download did not yield one file");
       const only = children[0]!;
