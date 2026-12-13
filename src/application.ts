@@ -504,13 +504,14 @@ export class CCApplication {
     while (this.#inFlight.size) await Promise.all(this.#inFlight.values());
   }
 
-  async reconcileDeliveries() {
+  async reconcileDeliveries(onFollowUp?: () => void) {
     for (const receipt of this.ledger.pendingDeliveries()) {
       if (receipt.outcome !== "sent") {
         const current = await this.channels.refresh(receipt.id);
         if (current?.state === "failed") {
           this.ledger.recordReceipt({ ...receipt, outcome: "failed", at: new Date().toISOString() });
           this.#observedReceipt(receipt.id, "delivery", "failed", receipt.taskId);
+          onFollowUp?.();
           continue;
         }
         if (current?.state !== "sent" || !current.messageId) continue;
@@ -564,10 +565,10 @@ export class CCApplication {
     await this.#router?.close();
   }
 
-  async reconcileAssistance() {
+  async reconcileAssistance(onFollowUp?: () => void) {
     for (const pending of this.ledger.pendingAssistance()) {
       const receipt = await this.channels.refresh(pending.id);
-      if (receipt) this.#observeAssistance(pending, receipt);
+      if (receipt) this.#observeAssistance(pending, receipt, onFollowUp);
     }
   }
 
@@ -908,7 +909,7 @@ export class CCApplication {
     this.#observeAssistance(pending, receipt);
   }
 
-  #observeAssistance(pending: Receipt, receipt: DeliveryReceipt) {
+  #observeAssistance(pending: Receipt, receipt: DeliveryReceipt, onFollowUp?: () => void) {
     if (receipt.id !== pending.id || receipt.channel !== pending.assistance?.channel ||
         receipt.conversationId !== pending.assistance.conversationId) return false;
     const outcome = receipt.state === "sent" && receipt.messageId ? "sent"
@@ -916,6 +917,7 @@ export class CCApplication {
     if (outcome === "unknown") return true;
     this.ledger.recordReceipt({ ...pending, outcome, messageId: receipt.messageId, at: undefined });
     this.#observedReceipt(receipt.id, "assistance", outcome, pending.taskId);
+    onFollowUp?.();
     return true;
   }
 
