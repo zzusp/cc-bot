@@ -666,16 +666,18 @@ export class CCApplication {
     const query = normalized(text);
     const keywords = /[a-z0-9_-]{2,}|[\p{Script=Han}]{2}/gu;
     const directTerms = [...new Set(query.match(keywords) ?? [])];
+    const requestIds = new Set(directTerms);
     const terms = [...new Set([...directTerms, ...(normalized(history.join(" ")).match(keywords) ?? [])])];
     const candidatesByTitle = this.ledger.tasks().map(task => {
       const taskId = normalized(task.id), title = normalized(task.title), keys = taskId + " " + title;
       const score = terms.reduce((n, term) => n + Number(keys.includes(term)), 0);
       const named = [taskId, title].some(value => value.length > 1 && query.includes(value));
       const directMatches = directTerms.filter(term => keys.includes(term)).length;
-      return { task, score, independent: named || directMatches > 1 };
+      return { task, score, exactId: requestIds.has(taskId), independent: named || directMatches > 1 };
     }).filter(({ task, score, independent }) =>
       local.has(task.id) || (score > 0 && (independent || (!exact.length && !quote.length))))
-      .sort((a, b) => b.score - a.score || Number(local.has(b.task.id)) - Number(local.has(a.task.id)) ||
+      .sort((a, b) => Number(b.exactId) - Number(a.exactId) ||
+        b.score - a.score || Number(local.has(b.task.id)) - Number(local.has(a.task.id)) ||
         b.task.updatedAt.localeCompare(a.task.updatedAt)).slice(0, 8).map(({ task }) => task);
     const candidates = [...new Map([...exact, ...quote, ...candidatesByTitle].map(task => [task.id, task])).values()];
     const recipients = this.#recipientEvidence([source, ...(quoteSource ? [quoteSource] : []),
