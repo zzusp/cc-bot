@@ -54,6 +54,7 @@ function processTransport(binary: string, profile?: string): DingTalkTransport {
       const diagnostics = createInterface({ input: child.stderr });
       const transportPrefix = "[event] transport ";
       let reconnectCount: number | undefined;
+      let awaitingConnection = false;
       diagnostics.on("line", row => {
         if (/^\[event\] ready (?:event_key|event_count)=/.test(row)) ready();
         if (!row.startsWith(transportPrefix)) return;
@@ -61,10 +62,14 @@ function processTransport(binary: string, profile?: string): DingTalkTransport {
         try { status = fields(JSON.parse(row.slice(transportPrefix.length))); } catch { return; }
         const count = status.reconnect_count;
         if (typeof count !== "number") return;
-        if (reconnectCount === undefined) reconnectCount = count;
-        else if (status.observed === true && status.state === "connected" && count > reconnectCount) {
+        reconnectCount ??= count;
+        if (status.observed !== true) return;
+        if (status.state === "connected") {
+          if (awaitingConnection || count > reconnectCount) ready();
           reconnectCount = count;
-          ready();
+          awaitingConnection = false;
+        } else if (["connecting", "reconnecting", "disconnected"].includes(String(status.state))) {
+          awaitingConnection = true;
         }
       });
       const lines = createInterface({ input: child.stdout });
