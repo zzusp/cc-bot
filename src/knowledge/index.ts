@@ -161,7 +161,6 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
       if (error.code !== "ENOENT") throw error;
     });
   }
-  let memoryIndexedBeforeSummary: string | undefined;
   async function writeStagedMemory() {
     if (!pendingMemory.size) return false;
     let changed = false;
@@ -211,22 +210,12 @@ export async function openKnowledge(dataDir: string): Promise<Knowledge> {
           ...(router ? [contactGuidance] : [])].join("\n"),
         hooks: {
           ...(router && {
-            PreCompact: [{ hooks: [async event => {
-              memoryIndexedBeforeSummary = undefined;
-              if (await writeStagedMemory()) {
-                try {
-                  await refreshMemory();
-                  memoryIndexedBeforeSummary = event.session_id;
-                } catch {
-                  console.error("Knowledge index refresh failed");
-                }
-              }
+            PreCompact: [{ hooks: [async () => {
+              if (await writeStagedMemory()) await refreshMemory().catch(() => console.error("Knowledge index refresh failed"));
               return {};
             }] }],
-            SessionStart: [{ matcher: "compact", hooks: [async event => {
-              const refreshed = memoryIndexedBeforeSummary === event.session_id;
-              memoryIndexedBeforeSummary = undefined;
-              await (refreshed ? refreshContacts() : refreshIndexes()).catch(() => console.error("Knowledge index refresh failed"));
+            SessionStart: [{ matcher: "compact", hooks: [async () => {
+              await refreshIndexes().catch(() => console.error("Knowledge index refresh failed"));
               const index = await readFile(contactsIndexPath, "utf8").catch(() => "");
               const rows = index.split(/\r?\n/).filter(line => line.startsWith("- ["));
               return rows.length ? { hookSpecificOutput: {
