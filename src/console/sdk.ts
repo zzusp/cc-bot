@@ -109,9 +109,15 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
   }
 }
 
+function responseIdentifier(value: unknown, invalid: RegExp): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= 160 &&
+    !invalid.test(value) && !/^sk[-_]/iu.test(value) ? value : undefined;
+}
+
 export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "traceId">) {
   const streams = new Map<string, {
     id: string; started: number; firstContent?: true; depth: number; ambiguous?: true; finalDelta?: true;
+    apiMessageId?: string; upstreamRequestId?: string; responseModel?: string;
     usage?: ConsoleEvent["usage"];
     tools?: Map<number, { callId: string; firstAt?: number }>;
   }>();
@@ -124,11 +130,21 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
       return summarizeSdkEvent(message, message.terminal_reason === "aborted_streaming" && requestId
         ? { ...context, requestId } : context);
     }
-    if (message.type !== "stream_event") return summarizeSdkEvent(message, context);
+    if (message.type !== "stream_event" && message.type !== "assistant") return summarizeSdkEvent(message, context);
 
-    const { event, session_id, parent_tool_use_id } = message;
+    const { session_id, parent_tool_use_id } = message;
     const main = parent_tool_use_id == null;
     const lane = JSON.stringify([session_id, parent_tool_use_id]);
+    if (message.type === "assistant") {
+      const stream = streams.get(lane);
+      if (stream?.apiMessageId && !stream.ambiguous && stream.apiMessageId === message.message.id) {
+        stream.upstreamRequestId ??= responseIdentifier(message.request_id, /[^a-z0-9_.:-]/iu);
+        stream.responseModel ??= responseIdentifier(message.message.model, /[^a-z0-9_.:/@-]/iu);
+      }
+      return summarizeSdkEvent(message, context);
+    }
+
+    const { event } = message;
     const now = performance.now();
     if (event.type === "message_start") {
       const rows = summarizeSdkEvent(message, { ...context, requestId: message.uuid });
@@ -140,7 +156,10 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
       } else {
         if (main) unfinishedMain.set(session_id, message.uuid);
         const usage = rows[0]?.usage;
-        streams.set(lane, { id: message.uuid, started: now, depth: 1, usage: usage && { ...usage } });
+        streams.set(lane, {
+          id: message.uuid, started: now, depth: 1, usage: usage && { ...usage },
+          apiMessageId: event.message.id, responseModel: responseIdentifier(event.message.model, /[^a-z0-9_.:/@-]/iu)
+        });
       }
       return rows;
     }
@@ -182,10 +201,14 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
     }
     if (event.type !== "message_stop") return rows;
     streams.delete(lane);
+    const metadata = {
+      ...(stream.upstreamRequestId && { upstreamRequestId: stream.upstreamRequestId }),
+      ...(stream.responseModel && { responseModel: stream.responseModel })
+    };
     if (stream.finalDelta) {
       if (main) unfinishedMain.delete(session_id);
-      return rows.map(row => ({ ...row, ...elapsed, usage: stream.usage, label: "流开始至结束" }));
+      return rows.map(row => ({ ...row, ...elapsed, ...metadata, usage: stream.usage, label: "流开始至结束" }));
     }
-    return rows.map(row => ({ ...row, usage: stream.usage, label: "流完成未确认", state: "unknown" }));
+    return rows.map(row => ({ ...row, ...metadata, usage: stream.usage, label: "流完成未确认", state: "unknown" }));
   };
 }
