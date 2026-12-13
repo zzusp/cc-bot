@@ -48,7 +48,8 @@ export async function startService(options: ServiceOptions) {
   });
   const web = options.console && eventHistory && await startConsole({
     ...options.console, snapshot: () => app.snapshot(),
-    history: (before, _, traceId) => eventHistory.page(before, traceId)
+    history: (before, _, traceId) => eventHistory.page(before, traceId),
+    reviews: (taskId, before, limit) => ledger.reviewHistory(taskId, before, limit)
   });
   let active: Promise<void> | undefined;
   let activeReplies: Promise<void> | undefined;

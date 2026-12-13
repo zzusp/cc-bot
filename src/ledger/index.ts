@@ -147,6 +147,23 @@ export class TaskLedger {
     return (rows as BodyRow[]).map(row => bodyOf<LedgerEvent>(row)!);
   }
 
+  reviewHistory(taskId: string, before: string | undefined, limit: number) {
+    const cursor = before === undefined ? undefined : this.#db.prepare(`
+      SELECT seq FROM task_events WHERE task_id=? AND id=? AND json_extract(body, '$.kind')='review'
+    `).get(taskId, before);
+    if (before !== undefined && !cursor) return { reviews: [], cursorUnavailable: true as const };
+    const rows = this.#db.prepare(`
+      SELECT id, json_extract(body, '$.accepted') AS accepted, json_extract(body, '$.at') AS at,
+        json_extract(body, '$.workEventId') AS workEventId
+      FROM task_events WHERE task_id=? AND seq < ? AND json_extract(body, '$.kind')='review'
+      ORDER BY seq DESC LIMIT ?
+    `).all(taskId, cursor?.seq ?? Number.MAX_SAFE_INTEGER, limit + 1) as
+      { id: string; accepted: number; at: string; workEventId: string | null }[];
+    const reviews = rows.slice(0, limit).map(({ id, accepted, at, workEventId }) =>
+      ({ id, accepted: accepted === 1, at, workEventId: workEventId ?? undefined }));
+    return { reviews, nextCursor: rows.length > limit ? reviews.at(-1)?.id : undefined };
+  }
+
   createTask(input: { id?: string; title: string; source?: SourceRef; at?: string }): Task {
     const id = input.id ?? randomUUID();
     const at = timestamp(input.at);

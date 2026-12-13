@@ -193,13 +193,16 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
   ].filter(Boolean), hasHistory && traceButton(trace.traceId))), "暂无同链路观测");
 }
 let etag = null, current = [], selectedHistory, selectedTrace;
-function traceButton(id, label = "查看链路") {
+function traceButton(id, label = "查看链路", reviewTitle) {
   const button = el("button", label);
   button.addEventListener("click", () => {
-    selectedTrace = { id, events: [] };
+    selectedTrace = { id, events: [], reviews: reviewTitle !== undefined };
     $("trace-history").hidden = false;
     $("trace-events").replaceChildren();
-    $("trace-history-heading").textContent = "单条消息链路 " + id;
+    $("trace-history-heading").textContent = selectedTrace.reviews ? "审核记录 · " + reviewTitle : "单条消息链路 " + id;
+    $("trace-close").textContent = selectedTrace.reviews ? "关闭审核记录" : "关闭链路";
+    $("trace-earlier").textContent = selectedTrace.reviews ? "读取更早审核" : "读取更早阶段";
+    $("trace-earlier").hidden = true;
     $("trace-history").scrollIntoView({ block: "nearest" });
     void loadTrace(selectedTrace);
   });
@@ -210,16 +213,23 @@ async function loadTrace(view) {
   $("trace-earlier").disabled = true;
   $("trace-status").textContent = "正在读取";
   try {
-    const response = await fetch("/api/events?trace=" + encodeURIComponent(view.id) +
+    const response = await fetch("/api/events?" + (view.reviews ? "reviewTask=" : "trace=") + encodeURIComponent(view.id) +
       (view.before ? "&before=" + encodeURIComponent(view.before) : ""));
     if (!response.ok) throw Error("Unavailable");
     const page = await response.json();
     if (selectedTrace !== view) return;
-    view.events.push(...page.events);
+    view.events.push(...(view.reviews ? page.reviews : page.events));
     view.before = page.nextCursor;
     $("trace-earlier").hidden = !view.before;
     if (page.cursorUnavailable) {
-      $("trace-status").textContent = "原分页位置已不在保留记录中，请重新打开链路。";
+      $("trace-status").textContent = "原分页位置已不在保留记录中，请重新打开详情。";
+      return;
+    }
+    if (view.reviews) {
+      $("trace-status").textContent = "此处只显示审核结果，不显示原因原文。";
+      const rows = view.events.map(review => row(review.accepted ? "通过" : "打回",
+        [time(review.at), "审核 " + review.id, review.workEventId && "Work 结果 " + review.workEventId].filter(Boolean)));
+      items("trace-events", rows, "暂无审核记录");
       return;
     }
     const stored = view.events.find(event => event.kind === "channel.inbox");
@@ -259,10 +269,12 @@ function render(value) {
   items("inbox", value.inbox ? [card("排队中", count(value.inbox.queued)), card("处理中", count(value.inbox.processing))] : [], "暂无队列信息", "div");
   items("tasks", value.tasks.map(t => {
     const state = t.waiting ? "waiting" : t.status;
-    return row(t.title, [
+    const item = row(t.title, [
       t.id, time(t.endedAt ?? t.updatedAt), t.waiting && map(t.waiting, waitKind),
       typeof t.elapsedMs === "number" && (t.status === "delivered" ? "建单至交付 " : "建单至关闭 ") + elapsed(t.elapsedMs)
     ].filter(Boolean), status(map(state, taskState), state));
+    if (value.hasReviews) item.append(traceButton(t.id, "查看审核记录", t.title));
+    return item;
   }), "暂无任务");
   items("receipts", value.receipts.map(r => row(map(r.kind, receiptKind), [time(r.at), r.id].filter(Boolean), status(map(r.state, receiptState), r.state))), "暂无渠道回执");
   historyAvailable = value.hasHistory;

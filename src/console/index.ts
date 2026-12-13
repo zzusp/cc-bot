@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { script, page, style } from "./page.ts";
 import { projectTiming } from "./telemetry.ts";
 import type { FollowUp } from "../ledger/types.ts";
+import type { TaskLedger } from "../ledger/index.ts";
 
 export { observeSdkEvents, summarizeSdkEvent } from "./sdk.ts";
 
@@ -64,9 +65,12 @@ export interface ConsoleHistoryPage {
   cursorUnavailable?: true;
 }
 
+type ConsoleReviewPage = ReturnType<TaskLedger["reviewHistory"]>;
+
 export interface ConsoleOptions {
   snapshot(): ConsoleSnapshot | Promise<ConsoleSnapshot>;
   history?(before: string | undefined, limit: number, traceId?: string): ConsoleHistoryPage | Promise<ConsoleHistoryPage>;
+  reviews?(taskId: string, before: string | undefined, limit: number): ConsoleReviewPage | Promise<ConsoleReviewPage>;
   host?: string;
   port?: number;
   token?: string;
@@ -99,7 +103,7 @@ export function projectEvent({
   };
 }
 
-function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean) {
+function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean, hasReviews: boolean) {
   const events = (snapshot.events ?? []).slice(0, eventPageSize).map(projectEvent);
   return {
     roles: (snapshot.roles ?? []).map(({ role, status, since }) => ({ role, status, since })),
@@ -116,7 +120,7 @@ function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean) {
       .map(({ id, kind, state, at }) => ({ id, kind, state, at })),
     events,
     ...projectTiming(events),
-    hasHistory
+    hasHistory, ...(hasReviews && { hasReviews: true })
   };
 }
 
@@ -135,7 +139,7 @@ function equalCredential(header: string, expected: Buffer) {
 }
 
 export async function startConsole({
-  host = "127.0.0.1", port = 0, token, snapshot, history
+  host = "127.0.0.1", port = 0, token, snapshot, history, reviews
 }: ConsoleOptions) {
   if (!loopback.has(host) && !token) {
     throw new Error("A console token is required when binding outside loopback.");
@@ -167,15 +171,18 @@ export async function startConsole({
       res.writeHead(200, { "Content-Type": asset[0] }).end(req.method === "HEAD" ? undefined : asset[1]);
       return;
     }
-    if (url.pathname !== "/api/snapshot" && !(url.pathname === "/api/events" && history)) {
+    const reviewTask = url.searchParams.get("reviewTask");
+    if (url.pathname !== "/api/snapshot" && !(url.pathname === "/api/events" && (reviewTask === null ? history : reviews))) {
       res.writeHead(404).end();
       return;
     }
     try {
+      const before = url.searchParams.get("before") ?? undefined;
       const value = url.pathname === "/api/snapshot"
-        ? projectSnapshot(await snapshot(), !!history)
-        : projectHistory(await history!(url.searchParams.get("before") ?? undefined, eventPageSize,
-          url.searchParams.get("trace") ?? undefined));
+        ? projectSnapshot(await snapshot(), !!history, !!reviews)
+        : reviewTask === null
+          ? projectHistory(await history!(before, eventPageSize, url.searchParams.get("trace") ?? undefined))
+          : projectReviews(await reviews!(reviewTask, before, eventPageSize));
       const body = JSON.stringify(value);
       const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
       res.setHeader("ETag", etag);
@@ -210,4 +217,11 @@ export async function startConsole({
 
 function projectHistory({ events, nextCursor, cursorUnavailable }: ConsoleHistoryPage) {
   return { events: events.slice(0, eventPageSize).map(projectEvent), nextCursor, cursorUnavailable };
+}
+
+function projectReviews({ reviews, nextCursor, cursorUnavailable }: ConsoleReviewPage) {
+  return {
+    reviews: reviews.slice(0, eventPageSize).map(({ id, accepted, at, workEventId }) => ({ id, accepted, at, workEventId })),
+    nextCursor, cursorUnavailable
+  };
 }
