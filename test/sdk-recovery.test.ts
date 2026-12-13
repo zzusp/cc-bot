@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
 import { fixture } from "./sdk-fixture.ts";
 
+describe("Native SDK recovery", { concurrency: 2 }, () => {
 test("a cancelled native Work process resumes its existing session and committed context", { timeout: 60000 }, async (t) => {
   const fact = "committed-work-result-6v3";
   const f = await fixture(t, (_, n) => ({ type: "text", text: n === 1 ? fact : "Recovered", hold: n === 2 }));
@@ -94,4 +95,5 @@ test("an unreceived native relay cancels its SDK sender before reopening the ori
     await reopened?.close();
     await receiver.close();
   }
+});
 });
