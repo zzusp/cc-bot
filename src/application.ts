@@ -1194,16 +1194,16 @@ export class CCApplication {
   async #finishWork(task: Task, traceId?: string) {
     const work = task.work!;
     traceId ??= this.#recordedEvent("work:" + work.eventId)?.traceId;
+    const current = this.ledger.task(task.id) ?? task;
+    const readSource = ({ channel, conversationId, messageId }: SourceRef) => {
+      const entry = this.channels.store.message(channel, conversationId, messageId, true);
+      return entry?.disposition ? undefined : entry;
+    };
+    const original = current.source && readSource(current.source);
+    const updates = (current.requirementSources ?? []).map(readSource)
+      .filter((entry): entry is InboxEntry => !!entry && entry.sequence !== original?.sequence);
     let judged = task;
     if (!task.review) {
-      const current = this.ledger.task(task.id) ?? task;
-      const readSource = ({ channel, conversationId, messageId }: SourceRef) => {
-        const entry = this.channels.store.message(channel, conversationId, messageId, true);
-        return entry?.disposition ? undefined : entry;
-      };
-      const original = current.source && readSource(current.source);
-      const updates = (current.requirementSources ?? []).map(readSource)
-        .filter((entry): entry is InboxEntry => !!entry && entry.sequence !== original?.sequence);
       const requirements = [...(original ? [original] : []), ...updates];
       const receivedSessionEventId = work.eventId + ":review-received";
       const receivedSession = this.ledger.event(receivedSessionEventId);
@@ -1267,11 +1267,40 @@ export class CCApplication {
       this.#startWork(judged, "Address this review in the original Work: " + verdict.reason, handoff, undefined, traceId);
       return;
     }
-    const delivery = await this.#askRouter({
-      objective: "The attached work passed temporary review. Decide how to deliver it or close the internal task."
+    const source = judged.source;
+    const deliveryTurn: Turn = {
+      objective: "The attached work passed temporary review. Decide how to deliver the reviewed result to the original requester or close the internal task."
+        + " A receipt for a prior acknowledgment is not a receipt for this Work result. Ask Control only for a specific fact missing from the evidence."
         + (verdict.artifact ? " If delivering the checked artifact, use the recorded review artifact." : ""),
-      message: task.title, evidence: [describe(judged), ...this.#recipientEvidence(judged.sources)]
-    }, { ...handoff, from: "review" }, { taskId: task.id, traceId }).catch((error: unknown) => {
+      message: original?.message.text || task.title,
+      evidence: [
+        source ? "Original delivery binding (reply to this message): " + JSON.stringify(source) : describe(judged),
+        ...(original ? [requestReference(original)] : []),
+        ...updates.slice(-3).map(entry => "Requirement update: " + JSON.stringify({
+          source: sourceOf(entry), revision: entry.message.revision, text: entry.message.text
+        })),
+        ...(source ? [this.#controlEvidence(judged, source, true, false)] : []),
+        "Final receipts for this Work result: " + JSON.stringify(this.ledger.finalReceiptsForWork(work.eventId)
+          .map(receipt => this.#receiptEvidence(receipt))),
+        ...this.#recipientEvidence(judged.sources)
+      ]
+    };
+    const scope = { taskId: task.id, traceId };
+    const delivery = await this.#askRouter(deliveryTurn, { ...handoff, from: "review" }, scope).then(async decision => {
+      if (decision?.action !== "control") return decision;
+      const checked = await this.#role("control", {
+        task: task.id,
+        objective: "Answer Router's specific fact question for this reviewed result. Report the recorded facts, not a delivery decision.",
+        message: decision.instruction ?? decision.outboundQuery ?? "Check the reviewed result and its delivery records.",
+        evidence: [deliveryTurn.message, ...deliveryTurn.evidence ?? [],
+          ...(source ? this.#outboundEvidence(source, undefined, decision.outboundQuery) : [])]
+      }, scope);
+      return this.#askRouter({
+        ...deliveryTurn,
+        objective: "The attached work passed temporary review. With Control's facts, decide the final disposition of this Work result.",
+        evidence: [...deliveryTurn.evidence ?? [], "Control lookup: " + checked.text]
+      }, undefined, scope);
+    }).catch((error: unknown) => {
       if (error instanceof RoleRunError) {
         if (error.code === "router-paused" || error.availability) {
           this.#deferredReviews.set(task.id, work.eventId);
