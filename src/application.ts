@@ -647,6 +647,7 @@ export class CCApplication {
       tasks: this.ledger.tasks().map(task => ({
         id: task.id, title: task.title, status: task.phase, createdAt: task.createdAt, updatedAt: task.updatedAt,
         endedAt: task.phase === "delivered" ? task.delivery?.at : task.phase === "closed" ? task.closure?.at : undefined,
+        interrupted: task.phase === "running" && !!task.interruption && !task.followUp && !this.#inFlight.has(task.id),
         waiting: task.phase !== "delivered" && task.phase !== "closed" ? task.followUp?.plan.kind : undefined
       })),
       receipts: this.#receipts.slice().reverse(),

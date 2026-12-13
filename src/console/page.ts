@@ -272,10 +272,11 @@ function render(value) {
   items("inbox", value.inbox ? [card("排队中", count(value.inbox.queued)), card("处理中", count(value.inbox.processing))] : [], "暂无队列信息", "div");
   items("tasks", value.tasks.map(t => {
     const state = t.waiting ? "waiting" : t.status;
+    const breakpoint = state === "running" && t.interrupted;
     const item = row(t.title, [
       t.id, time(t.endedAt ?? t.updatedAt), t.waiting && map(t.waiting, waitKind),
       typeof t.elapsedMs === "number" && (t.status === "delivered" ? "建单至交付 " : "建单至关闭 ") + elapsed(t.elapsedMs)
-    ].filter(Boolean), status(map(state, taskState), state));
+    ].filter(Boolean), status(breakpoint ? "账本断点" : map(state, taskState), breakpoint ? "unknown" : state));
     if (value.hasReviews) item.append(traceButton(t.id, "查看审核记录", t.title));
     return item;
   }), "暂无任务");

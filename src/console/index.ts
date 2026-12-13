@@ -51,6 +51,7 @@ export interface ConsoleSnapshot {
   tasks?: readonly {
     id: string; title: string; status: string; updatedAt?: string; createdAt?: string; endedAt?: string;
     waiting?: FollowUp["kind"];
+    interrupted?: boolean;
   }[];
   receipts?: readonly {
     id: string;
@@ -115,9 +116,10 @@ function projectSnapshot(snapshot: ConsoleSnapshot, hasHistory: boolean, hasRevi
       ? { queued: snapshot.inbox.queued, processing: snapshot.inbox.processing }
       : null,
     tasks: (snapshot.tasks ?? []).slice(0, eventPageSize)
-      .map(({ id, title, status, updatedAt, createdAt, endedAt, waiting }) => {
+      .map(({ id, title, status, updatedAt, createdAt, endedAt, waiting, interrupted }) => {
         const elapsedMs = createdAt && endedAt ? Date.parse(endedAt) - Date.parse(createdAt) : undefined;
         return { id, title, status, updatedAt, waiting,
+          ...(interrupted === true && { interrupted }),
           ...(elapsedMs !== undefined && elapsedMs >= 0 && { createdAt, endedAt, elapsedMs }) };
       }),
     receipts: (snapshot.receipts ?? []).slice(0, eventPageSize)
