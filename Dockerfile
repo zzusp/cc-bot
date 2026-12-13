@@ -1,4 +1,6 @@
 FROM node:24-bookworm-slim
+RUN mkdir -p /etc/ssl/certs \
+    && node -p 'require("node:tls").getCACertificates("bundled").join("\n")' > /etc/ssl/certs/ca-certificates.crt
 WORKDIR /opt/cc-bot
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --include=optional \
