@@ -14,6 +14,12 @@ For an [Anthropic Messages gateway](https://code.claude.com/docs/en/llm-gateway-
 
 Text alone does not verify tools. Place a file containing a fixed, non-secret marker in the isolated workspace, then use the same probe to ask for the marker via native `Read`. Verify the returned marker, first and final stream events, tool result, selected model and usage in the authorized runtime and gateway records. Do not copy credentials or payloads to the report.
 
+## DingTalk in a Linux container
+
+Provide a pinned [official DWS Linux release](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases) matching the container architecture. Verify the release checksum, mount the executable read-only in the CC Bot container, and set `CC_DINGTALK_BINARY` to its path. The base image does not install DWS. Check that the chosen version advertises `event consume --flatten --group`, `chat +chat-messages`, and `chat +messages-send`; these checks do not establish account access.
+
+Use a separate, writable persistent home for the CC Bot process when provisioning the approved test account. For example, use a dedicated home under the new persistent volume: `HOME=/opt/cc-bot/data/dws-home` and `DWS_CONFIG_DIR=/opt/cc-bot/data/dws-home/.dws`. Persisting only `DWS_CONFIG_DIR` is not enough: [DWS also stores the encrypted sign-in state and its key under the Linux home](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.63/internal/keychain/keychain_linux.go). Sign in using the official CLI as the same runtime user with that home; set `CC_DINGTALK_PROFILE` and `CC_DINGTALK_SELF_ID` for that account. Configure only the approved test conversation in `CC_DINGTALK_SUBSCRIPTIONS`. Reuse the same dedicated home after replacement, never the installed host profile or another Bot's home.
+
 ## Accept on the real route
 
 - Send one status request with a known result in the same test conversation and one new task that requires Work. Observe Router take the message, dispatch the work, review the outcome and send back to the intended conversation. Capture channel message IDs, SDK session ID, task events and confirmed delivery status without including credentials or private message bodies.
