@@ -374,7 +374,7 @@ export class CCApplication {
     if (target && intent.operation && result.sessionId) {
       operationResult = await this.#applyControlAction(entry, target, intent.operation, result.sessionId);
     }
-    const decision = await this.#askRouter({
+    const turn: Turn = {
       objective: operationResult
         ? "Communicate the recorded Control operation result to the original requester when appropriate. Do not repeat the operation."
         : "Use the completed Control lookup and the verified ledger facts to handle this original request, not any newer message. If the user also requested an action conditional on the lookup and the condition is verified, take that action; a question alone does not start Work.",
@@ -388,7 +388,18 @@ export class CCApplication {
           ...(operationResult ?? { outcome: "not-executed", reason: lookupOutcome === "not-executed" ? "lookup-did-not-complete" : "no-task-match" })
         })] : [])
       ]
-    }, result.sessionId ? { taskId: intent.taskId, sessionId: result.sessionId, from: "control" } : undefined, { taskId: intent.taskId, traceId });
+    };
+    const scope = { taskId: intent.taskId, traceId };
+    let decision: Decision;
+    try {
+      decision = await this.#askRouter(turn,
+        result.sessionId ? { taskId: intent.taskId, sessionId: result.sessionId, from: "control" } : undefined, scope);
+    } catch (error) {
+      if (intent.operation || !(error instanceof RoleRunError) || error.code !== "peer-not-sent") throw error;
+      if (!this.#available()) return;
+      if (!original()) return acknowledge();
+      decision = await this.#askRouter(turn, undefined, scope);
+    }
     if (!this.#available()) return;
     if (!original()) return acknowledge();
     if (operationResult) {
