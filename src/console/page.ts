@@ -106,7 +106,7 @@ const waitKind = {person:"等人协助",prerequisite:"等前置任务完成",tim
 const receiptKind = {reply:"回复",assistance:"协助",delivery:"交付"};
 const receiptState = {prepared:"仅已登记",sent:"渠道确认发送",failed:"发送失败",unknown:"效果未确认"};
 const eventState = {running:"运行中",completed:"已完成",failed:"失败",stopped:"已停止",unknown:"效果未确认"};
-const eventCode = {worker_restart:"工作进程重启（worker_restart）",unfinished_at_resume:"续办时未找到结束记录（unfinished_at_resume）"};
+const eventCode = {worker_restart:"工作进程重启（worker_restart）",unfinished_at_resume:"续办时未找到结束记录（unfinished_at_resume）", "delivery-channel-unavailable":"原交付渠道未配置，未发起发送"};
 const sources = {provider:"供应商",sdk:"SDK",host:"应用",estimated:"估算"};
 const time = value => value ? new Date(value).toLocaleString("zh-CN", {hour12:false}) : "";
 const count = n => n.toLocaleString("zh-CN");
