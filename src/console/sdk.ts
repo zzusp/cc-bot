@@ -112,6 +112,7 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
 export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "traceId">) {
   const streams = new Map<string, {
     id: string; started: number; firstContent?: true; depth: number; ambiguous?: true;
+    usage?: ConsoleEvent["usage"];
     tools?: Map<number, { callId: string; firstAt?: number }>;
   }>();
   return (message: SDKMessage): ConsoleEvent[] => {
@@ -122,14 +123,16 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
     const lane = JSON.stringify([session_id, parent_tool_use_id]);
     const now = performance.now();
     if (event.type === "message_start") {
+      const rows = summarizeSdkEvent(message, { ...context, requestId: message.uuid });
       const active = streams.get(lane);
       if (active) {
         active.depth++;
         active.ambiguous = true;
       } else {
-        streams.set(lane, { id: message.uuid, started: now, depth: 1 });
+        const usage = rows[0]?.usage;
+        streams.set(lane, { id: message.uuid, started: now, depth: 1, usage: usage && { ...usage } });
       }
-      return summarizeSdkEvent(message, { ...context, requestId: message.uuid });
+      return rows;
     }
     const stream = streams.get(lane);
     if (!stream) return summarizeSdkEvent(message, context);
@@ -159,8 +162,15 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
       }];
     }
     const rows = summarizeSdkEvent(message, scoped);
+    if (event.type === "message_delta" && stream.usage) {
+      const update = rows.find(row => row.kind === "model.output")?.usage;
+      for (const field of ["inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"] as const) {
+        const value = update?.[field];
+        if (value !== undefined && Number.isSafeInteger(value) && value >= 0) stream.usage[field] = value;
+      }
+    }
     if (event.type !== "message_stop") return rows;
     streams.delete(lane);
-    return rows.map(row => ({ ...row, ...elapsed, label: "流开始至结束" }));
+    return rows.map(row => ({ ...row, ...elapsed, usage: stream.usage, label: "流开始至结束" }));
   };
 }
