@@ -259,7 +259,7 @@ export class DingTalkChannel implements ChannelAdapter {
       ...(kind === "reaction" ? { reaction: {
         name: text(m.reaction_name, m.reaction_text) ?? "", operation: text(m.operation_type) ?? ""
       } } : {}),
-      ...(kind === "message" && ai && senderId === this.#self ? { own: true } : {})
+      ...(kind === "message" && senderId === this.#self ? ai ? { own: true } : { fromChannelAccount: true } : {})
     };
   }
 

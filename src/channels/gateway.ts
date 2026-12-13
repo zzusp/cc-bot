@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { attachmentKey, hasMaterial, writeMaterial } from "./material.ts";
-import type { ChannelStore } from "./store.ts";
+import { echoReceiptWindowMs, type ChannelStore } from "./store.ts";
 import { localReplyTo } from "./values.ts";
 import type {
   AttachmentReceipt, AttachmentSource, ChannelAdapter, DeliveryReceipt, Destination,
@@ -41,8 +41,9 @@ export class ChannelGateway {
     const adapter = this.#adapter(intent.channel);
     const { id, channel, conversationId, replySourceId } = intent;
     const source = { replySourceId, originalReplyTo: intent.replyTo };
-    const uncertain = { id, channel, conversationId, state: "unknown", ...source } as const;
-    if (!this.store.reserve(uncertain)) {
+    const echoCheckUntil = channel === "dingtalk" && intent.text.trim() && !intent.file ? Date.now() + echoReceiptWindowMs : undefined;
+    const uncertain: DeliveryReceipt = { id, channel, conversationId, state: "unknown", ...source };
+    if (!this.store.reserve({ ...uncertain, ...(echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) })) {
       const prior = this.store.receipt(id)!;
       if (prior.channel !== channel || prior.conversationId !== conversationId) {
         throw new Error("Delivery ID already belongs to another destination");
@@ -51,7 +52,9 @@ export class ChannelGateway {
     }
     const target = intent.replyTo && !this.store.message(channel, conversationId, intent.replyTo, true)
       ? { ...intent, replyTo: undefined } : intent;
-    const receipt = { ...await adapter.send(target).catch(() => uncertain), ...source };
+    const observed = await adapter.send(target).catch(() => uncertain);
+    const receipt = { ...observed, ...source,
+      ...(observed.providerId && !observed.messageId && echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) };
     this.store.record(receipt);
     return receipt;
   }

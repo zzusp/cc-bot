@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage, MessageCorrection } from "./types.ts";
 
 type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null; acknowledged?: number };
+export const echoReceiptWindowMs = 15_000;
 const refused = -1;
 const failed = -2;
 
@@ -162,7 +163,18 @@ export class ChannelStore {
   nextBatch(limit: number): InboxEntry[] {
     if (!Number.isSafeInteger(limit) || limit < 1) return [];
     return this.#transaction(() => {
-      const rows = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at
+      const rows = this.#db.prepare(`WITH echo_checks AS MATERIALIZED (
+        SELECT waiting.sequence, waiting.channel, waiting.conversation_id
+        FROM channel_inbox AS waiting JOIN channel_receipt AS receipt
+          ON json_extract(receipt.body, '$.channel') = waiting.channel
+            AND json_extract(receipt.body, '$.conversationId') = waiting.conversation_id
+        WHERE waiting.acknowledged = 0 AND waiting.kind = 'message' AND NOT (${superseded("waiting")})
+          AND json_extract(waiting.body, '$.fromChannelAccount') = 1
+          AND json_extract(receipt.body, '$.state') IN ('pending', 'unknown')
+          AND json_extract(receipt.body, '$.echoCheckUntil') > ?
+          AND waiting.received_at >= json_extract(receipt.body, '$.echoCheckUntil') - ${echoReceiptWindowMs}
+          AND trim(json_extract(receipt.body, '$.sentText')) = trim(json_extract(waiting.body, '$.text'))
+      ) SELECT sequence, body, received_at, stored_at, handed_off_at
         FROM channel_inbox AS inbox
         WHERE acknowledged = 0 AND NOT (${superseded("inbox")})
         AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)
@@ -176,7 +188,12 @@ export class ChannelStore {
           SELECT 1 FROM channel_intake_pause AS paused
           WHERE paused.channel = inbox.channel AND inbox.sequence > paused.after_sequence
         )
-        ORDER BY sequence LIMIT ?`).all(limit) as Row[];
+        AND NOT EXISTS (
+          SELECT 1 FROM echo_checks AS pending
+          WHERE pending.channel = inbox.channel AND pending.conversation_id = inbox.conversation_id
+            AND pending.sequence <= inbox.sequence
+        )
+        ORDER BY sequence LIMIT ?`).all(Date.now(), limit) as Row[];
       if (!rows.length) return [];
       const head = entry(rows[0]!).message;
       const stamp = Date.now();

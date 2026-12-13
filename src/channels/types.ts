@@ -27,6 +27,7 @@ export interface InboundMessage extends Destination {
   attachments?: Attachment[];
   reaction?: { name: string; operation: string };
   own?: true;
+  fromChannelAccount?: true;
 }
 
 export interface InboxEntry {
@@ -80,6 +81,7 @@ export interface DeliveryReceipt extends Destination {
   messageId?: string;
   replySourceId?: string;
   sentText?: string;
+  echoCheckUntil?: number;
   originalReplyTo?: string;
   providerId?: string;
   reason?: string;
