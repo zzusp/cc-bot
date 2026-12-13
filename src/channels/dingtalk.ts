@@ -9,7 +9,7 @@ import type { Attachment, ChannelAdapter, DeliveryReceipt, InboundMessage, Recei
 import { fields, record, text, timestamp } from "./values.ts";
 
 export interface DingTalkTransport {
-  run(args: readonly string[], cwd?: string): Promise<unknown>;
+  run(args: readonly string[], cwd?: string, signal?: AbortSignal): Promise<unknown>;
   events(args: readonly string[], ready: () => void, signal?: AbortSignal): AsyncIterable<unknown>;
 }
 
@@ -22,10 +22,11 @@ function missingQuotedSource(value: unknown): boolean {
 function processTransport(binary: string, profile?: string): DingTalkTransport {
   const options = profile ? ["--profile", profile] : [];
   return {
-    run(args, cwd) {
+    run(args, cwd, signal) {
       return new Promise((done, fail) => {
-        execFile(binary, [...args, ...options, "-f", "json"], { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 },
+        execFile(binary, [...args, ...options, "-f", "json"], { cwd, signal, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 },
           (error, stdout, stderr) => {
+            if (error?.name === "AbortError") return fail(error);
             try { return done(JSON.parse(stdout)); } catch {}
             if (args[1] === "+messages-reply" && error?.code === 3) {
               try {
@@ -342,9 +343,9 @@ export class DingTalkChannel implements ChannelAdapter {
     return result.success || result.pending ? delivery(result.data, submitted) : base;
   }
 
-  async status(receipt: DeliveryReceipt): Promise<DeliveryReceipt> {
+  async status(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt> {
     if (!receipt.providerId) return receipt;
-    const result = outcome(await this.#transport.run(["chat", "+messages-query-send-status", "--open-task-id", receipt.providerId]));
+    const result = outcome(await this.#transport.run(["chat", "+messages-query-send-status", "--open-task-id", receipt.providerId], undefined, signal));
     return result.success || result.pending ? delivery(result.data, receipt) : receipt;
   }
 

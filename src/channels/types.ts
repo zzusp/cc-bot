@@ -112,7 +112,7 @@ export type AttachmentReceipt = ReceivedAttachment & (
 export interface ChannelAdapter {
   id: string;
   send(intent: SendIntent): Promise<DeliveryReceipt>;
-  status?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
+  status?(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt>;
   recall?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
   history?(conversationId: string, from: number, to: number): Promise<InboundMessage[]>;
   discoverResources?(source: Omit<ReceiveResource, "attachment">): Promise<Attachment[]>;

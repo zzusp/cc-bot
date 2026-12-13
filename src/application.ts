@@ -549,7 +549,7 @@ export class CCApplication {
   async reconcileDeliveries(onFollowUp?: () => void) {
     for (const receipt of this.ledger.pendingDeliveries()) {
       if (receipt.outcome !== "sent") {
-        const current = await this.channels.refresh(receipt.id);
+        const current = await this.channels.refresh(receipt.id, this.#options.abortController?.signal);
         if (current?.state === "failed") {
           this.ledger.recordReceipt({ ...receipt, outcome: "failed", at: new Date().toISOString() });
           this.#observedReceipt(receipt.id, "delivery", "failed", receipt.taskId);
@@ -591,7 +591,7 @@ export class CCApplication {
       if (this.#options.abortController?.signal.aborted) break;
       const pending = this.ledger.receipt(id);
       if (pending && (pending.purpose !== "reply" || pending.final || pending.outcome !== "unknown")) continue;
-      const receipt = await this.channels.refresh(id);
+      const receipt = await this.channels.refresh(id, this.#options.abortController?.signal);
       if (receipt) this.#observeReply(pending, receipt);
     }
   }
@@ -618,7 +618,7 @@ export class CCApplication {
 
   async reconcileAssistance(onFollowUp?: () => void) {
     for (const pending of this.ledger.pendingAssistance()) {
-      const receipt = await this.channels.refresh(pending.id);
+      const receipt = await this.channels.refresh(pending.id, this.#options.abortController?.signal);
       if (receipt) this.#observeAssistance(pending, receipt, onFollowUp);
     }
   }

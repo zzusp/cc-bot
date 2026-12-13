@@ -46,13 +46,13 @@ export class ChannelGateway {
     return receipt;
   }
 
-  async refresh(id: string): Promise<DeliveryReceipt | undefined> {
+  async refresh(id: string, signal?: AbortSignal): Promise<DeliveryReceipt | undefined> {
     const prior = this.store.receipt(id);
     if (!prior) return undefined;
-    if (prior.state !== "pending" && prior.state !== "unknown") return prior;
+    if (signal?.aborted || (prior.state !== "pending" && prior.state !== "unknown")) return prior;
     const adapter = this.#adapters.get(prior.channel);
     if (!adapter?.status || !prior.providerId) return prior;
-    const observed = await adapter.status(prior).catch(() => prior);
+    const observed = await adapter.status(prior, signal).catch(() => prior);
     const receipt = { ...prior, ...observed };
     this.store.record(receipt);
     return receipt;
