@@ -15,6 +15,7 @@ export interface Attachment {
 export interface InboundMessage extends Destination {
   messageId: string;
   senderId: string;
+  senderName?: string;
   text: string;
   occurredAt: number;
   revision: string;

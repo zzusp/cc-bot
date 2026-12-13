@@ -193,7 +193,7 @@ function projectScopedFallback(envelope: Record<string, unknown>, subscription: 
 
   return {
     type, conversation_id: body.openConversationId, message_id: messageId, sender_open_dingtalk_id: senderId,
-    content: body.content, create_time: body.createTime, event_time: payload.event_time, quotedMessage: body.quotedMessage,
+    sender: body.sender, content: body.content, create_time: body.createTime, event_time: payload.event_time, quotedMessage: body.quotedMessage,
     timestamp: typeof data.occurredAtMs === "number" && data.occurredAtMs > 0 ? data.occurredAtMs : envelope.event_born_time,
     messageAiSendFlag: body.messageAiSendFlag === "DWS" ? "DWS" : undefined
   };
@@ -224,6 +224,7 @@ export class DingTalkChannel implements ChannelAdapter {
     if (type.includes("_o2o") && senderId && senderId !== this.#self) this.#peers.set(conversationId, senderId);
     const kind = type.includes("recall") ? "recall" : type.includes("reaction") ? "reaction" : "message";
     if (type.includes("_read")) return undefined;
+    const senderName = kind === "message" ? text(m.senderName, m.sender)?.trim() : undefined;
     const ai = [m.aiSend, m.ai_send, m.messageAiSendFlag, m.message_ai_send_flag, data.ai_send,
       data.message_ai_send_flag, fields(m.platformFlags).aiSend].some(value => value === "DWS" || value === true || value === 1);
     const quoted = fields(m.quoted_message ?? m.quotedMessage ?? m.referencedMessage);
@@ -241,6 +242,7 @@ export class DingTalkChannel implements ChannelAdapter {
       : text(m.event_id, m.eventId) ?? JSON.stringify([senderId, m.reaction_name, m.operation_type, m.operation_time, m.recall_time]);
     return {
       channel: this.id, conversationId, messageId, senderId, kind, revision,
+      ...(senderName && senderName !== "null" && senderName !== senderId ? { senderName } : {}),
       text: messageBody(m.content ?? m.text ?? data.content),
       occurredAt: timestamp(m.create_time, m.createTime, m.recall_time, m.operation_time, m.event_time, m.timestamp),
       ...(replyTo ? { replyTo, ...(replyToConversationId ? { replyToConversationId } : {}) } : {}),

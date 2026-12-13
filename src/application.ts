@@ -873,14 +873,14 @@ export class CCApplication {
 
   #observedRecipient({ channel, conversationId, messageId }: SourceRef) {
     const message = this.channels.store.message(channel, conversationId, messageId)?.message;
-    return message && !message.own && message.senderId ? message.senderId : undefined;
+    return message && !message.own && message.senderId ? { senderId: message.senderId, senderName: message.senderName } : undefined;
   }
 
   #recipientEvidence(sources: readonly SourceRef[]) {
     const people = new Set<string>();
     for (const recipientRef of sources) {
-      const senderId = this.#observedRecipient(recipientRef);
-      if (senderId) people.add("Observed channel person: " + JSON.stringify({ senderId, recipientRef }));
+      const person = this.#observedRecipient(recipientRef);
+      if (person) people.add("Observed channel person: " + JSON.stringify({ ...person, recipientRef }));
     }
     return [...people];
   }
@@ -889,7 +889,7 @@ export class CCApplication {
     const { recipientRef, text, replyTo, nextStep, checkAt } = request;
     const { channel, conversationId } = recipientRef;
     const recipientId = task.sources.some(scope => scope.channel === channel && scope.conversationId === conversationId)
-      ? this.#observedRecipient(recipientRef) : undefined;
+      ? this.#observedRecipient(recipientRef)?.senderId : undefined;
     if (!recipientId) {
       if (task.phase !== "closed" && task.phase !== "delivered") {
         this.ledger.record(task.id, { id: operation + ":recipient", kind: "interrupted", reason: "assistance-failed",
