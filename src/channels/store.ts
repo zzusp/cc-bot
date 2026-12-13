@@ -192,19 +192,15 @@ export class ChannelStore {
     });
   }
 
-  acknowledge(sequences: readonly number[]): void {
+  acknowledge(sequences: readonly number[], keepCorrection = false): void {
     this.#transaction(() => {
       const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0`);
       const remove = this.#db.prepare("DELETE FROM channel_control_lookup WHERE sequence = ?");
-      const removeCorrection = this.#db.prepare(`DELETE FROM channel_correction WHERE sequence = ?
-        AND NOT EXISTS (SELECT 1 FROM channel_receipt AS receipt
-          WHERE receipt.id = json_extract(channel_correction.body, '$.receiptId')
-          AND json_extract(receipt.body, '$.state') IN ('recall-unknown', 'recalled')
-          AND trim(json_extract(channel_correction.body, '$.replacement')) <> '')`);
+      const removeCorrection = this.#db.prepare("DELETE FROM channel_correction WHERE sequence = ?");
       for (const sequence of sequences) {
         if (accept.run(sequence).changes) {
           remove.run(sequence);
-          removeCorrection.run(sequence);
+          if (!keepCorrection) removeCorrection.run(sequence);
         }
       }
     });

@@ -53,6 +53,7 @@ export async function startService(options: ServiceOptions) {
   let activeReplies: Promise<void> | undefined;
   let activeDeliveries: Promise<void> | undefined;
   let activeAssistance: Promise<void> | undefined;
+  let activeCorrections: Promise<void> | undefined;
   let nextPatrol = 0;
   let nextProbe = 0;
   let lastProblem: string | undefined;
@@ -69,6 +70,9 @@ export async function startService(options: ServiceOptions) {
     activeAssistance ??= app.reconcileAssistance(wakePatrol).catch(() => {
       if (!stop.signal.aborted) console.error("Assistance receipt check failed");
     }).finally(() => { activeAssistance = undefined; });
+    activeCorrections ??= app.reconcileCorrections().catch(() => {
+      if (!stop.signal.aborted) console.error("Message correction check failed");
+    }).finally(() => { activeCorrections = undefined; });
     if (active) return;
     active = (async () => {
       const now = Date.now();
@@ -125,7 +129,7 @@ export async function startService(options: ServiceOptions) {
     async close() {
       stop.abort();
       clearInterval(timer);
-      await Promise.all([active, activeReplies, activeDeliveries, activeAssistance]);
+      await Promise.all([active, activeReplies, activeDeliveries, activeAssistance, activeCorrections]);
       await app.waitForWork();
       await app.close();
       await web?.close();
