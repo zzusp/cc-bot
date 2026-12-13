@@ -494,7 +494,7 @@ export class CCApplication {
   }
 
   async patrol(at?: string): Promise<DueNotice | undefined> {
-    const notice = this.ledger.nextDue(at);
+    const notice = this.ledger.nextDue(at, taskId => this.#inFlight.has(taskId));
     if (!notice) return;
     let task = notice.taskId ? this.ledger.task(notice.taskId) : undefined;
     if (notice.kind === "interruption" && task?.interruption?.detail === requestRejectedCode) {
@@ -529,6 +529,13 @@ export class CCApplication {
     }
     if (decision.action === "control") return;
     if (decision.action === "work") {
+      if (notice.kind === "schedule") {
+        const target = task ?? { id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" };
+        // Leave the notice due until this task can acquire a real Work start.
+        if (this.#inFlight.has(target.id)) return;
+        this.#startWork(target, decision.instruction ?? target.title, undefined, undefined, undefined, undefined, undefined, [], notice);
+        return notice;
+      }
       task ??= this.ledger.createTask({ id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" });
       this.#startWork(task, decision.instruction ?? task.title);
     }
@@ -1079,13 +1086,18 @@ export class CCApplication {
     }
   }
 
-  #startWork(task: Task, instruction: string, handoff?: PeerHandoff, attachments?: string[], traceId?: string,
-    onStarted?: () => void, startEventId?: string, currentRequests: readonly InboxEntry[] = []): Promise<void> {
+  #startWork(task: Task | Pick<Task, "id" | "title" | "closure">, instruction: string, handoff?: PeerHandoff,
+    attachments?: string[], traceId?: string, onStarted?: () => void, startEventId?: string,
+    currentRequests: readonly InboxEntry[] = [], schedule?: Extract<DueNotice, { kind: "schedule" }>): Promise<void> {
     return this.#trackWork(task.id, async hasLaterWork => {
-      const current = this.ledger.task(task.id) ?? task;
-      if (current.phase === "closed" && current.closure?.eventId !== task.closure?.eventId) return;
-      if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
-      this.ledger.record(task.id, {id:startEventId,kind:"start"});
+      const current = schedule ? this.ledger.startScheduledWork(schedule, task)
+        : this.ledger.task(task.id) ?? ("phase" in task ? task : undefined);
+      if (!current) return;
+      if (!schedule) {
+        if (current.phase === "closed" && current.closure?.eventId !== task.closure?.eventId) return;
+        if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
+        this.ledger.record(task.id, {id:startEventId,kind:"start"});
+      }
       if (this.#routerId) this.ledger.record(task.id, {kind:"link-session",role:"router",sessionId:this.#routerId});
       onStarted?.();
       let workResult: RoleResult;

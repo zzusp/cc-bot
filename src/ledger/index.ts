@@ -165,18 +165,37 @@ export class TaskLedger {
   }
 
   createTask(input: { id?: string; title: string; source?: SourceRef; at?: string }): Task {
+    return this.#transaction(() => this.#createTask(input));
+  }
+
+  #createTask(input: { id?: string; title: string; source?: SourceRef; at?: string }): Task {
     const id = input.id ?? randomUUID();
     const at = timestamp(input.at);
+    const previous = this.task(id);
+    if (previous) return previous;
+    const task: Task = {
+      id, title: input.title, phase: "queued", source: input.source,
+      sources: input.source ? [input.source] : [], sessions: {}, createdAt: at, updatedAt: at
+    };
+    this.#db.prepare("INSERT INTO tasks (id,body) VALUES (?,?)").run(id, JSON.stringify(task));
+    this.#append({ id: randomUUID(), taskId: id, at, kind: "created", title: task.title, source: input.source });
+    return task;
+  }
+
+  startScheduledWork(notice: Extract<DueNotice, { kind: "schedule" }>,
+    input: Pick<Task, "id" | "title" | "closure">): Task | undefined {
     return this.#transaction(() => {
-      const previous = this.task(id);
-      if (previous) return previous;
-      const task: Task = {
-        id, title: input.title, phase: "queued", source: input.source,
-        sources: input.source ? [input.source] : [], sessions: {}, createdAt: at, updatedAt: at
-      };
-      this.#db.prepare("INSERT INTO tasks (id,body) VALUES (?,?)").run(id, JSON.stringify(task));
-      this.#append({ id: randomUUID(), taskId: id, at, kind: "created", title: task.title, source: input.source });
-      return task;
+      const schedule = this.#schedule(notice.scheduleId);
+      if (!schedule?.enabled || notice.id !== "schedule:" + schedule.revision
+        || schedule.taskId !== notice.taskId || schedule.taskId && schedule.taskId !== input.id
+        || this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=?").get(notice.id)) return;
+      const current = this.task(input.id) ?? this.#createTask(input);
+      if (current.phase === "closed" && current.closure?.eventId !== input.closure?.eventId) return;
+      const beforeStart = structuredClone(current);
+      if (current.phase === "delivered" || current.phase === "closed") this.#record(current, { kind: "resume" });
+      this.#record(current, { kind: "start" });
+      this.#acknowledgeDue(notice.id, timestamp());
+      return beforeStart;
     });
   }
 
@@ -330,7 +349,7 @@ export class TaskLedger {
     return rows.map(row => this.#withScheduleAcknowledgement(bodyOf<Schedule>(row)!));
   }
 
-  nextDue(at?: string): DueNotice | undefined {
+  nextDue(at?: string, hasActiveWork?: (taskId: string) => boolean): DueNotice | undefined {
     if (this.modelAvailability() !== "available") return undefined;
     const now = timestamp(at);
     const unresolved: DueNotice[] = [];
@@ -378,7 +397,7 @@ export class TaskLedger {
     const schedules = this.#db.prepare("SELECT body FROM schedules ORDER BY rowid").all() as BodyRow[];
     for (const row of schedules) {
       const schedule = bodyOf<Schedule>(row)!;
-      if (!schedule.enabled) continue;
+      if (!schedule.enabled || schedule.taskId && hasActiveWork?.(schedule.taskId)) continue;
       add({ id: "schedule:" + schedule.revision, kind: "schedule", dueAt: schedule.checkAt,
         scheduleId: schedule.id, taskId: schedule.taskId, instruction: schedule.instruction });
     }
