@@ -528,6 +528,11 @@ export class CCApplication {
   async reconcileReplies() {
     const store = this.channels.store;
     const limit = 15;
+    for (const { entry, correction } of store.confirmedCorrections(limit)) {
+      if (this.#options.abortController?.signal.aborted) break;
+      await this.#correct(entry, correction);
+      store.finishCorrection(entry.sequence);
+    }
     const pendingReplies = this.ledger.pendingReplies(this.#replyLedgerCursor, limit);
     this.#replyLedgerCursor = pendingReplies.length === limit ? pendingReplies.at(-1)!.id : "";
     for (const pending of pendingReplies) {
@@ -742,7 +747,7 @@ export class CCApplication {
     const recalled = local?.state === "sent" ? await this.channels.recall(local.id) : local;
     const confirmed = recalled?.state === "recalled";
     this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", taskId,
-      undefined, { id: traceId + ":recall", traceId });
+      undefined, { id: traceId + (confirmed ? ":recall:confirmed" : ":recall"), traceId });
     const replacement = correction.replacement?.trim();
     if (!confirmed || !replacement) return;
     const operation = id([recalled.id, "replacement"]), existing = store.receipt(operation);
