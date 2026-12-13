@@ -531,7 +531,6 @@ export class CCApplication {
     if (decision.action === "work") {
       if (notice.kind === "schedule") {
         const target = task ?? { id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" };
-        // Leave the notice due until this task can acquire a real Work start.
         if (this.#inFlight.has(target.id)) return;
         this.#startWork(target, decision.instruction ?? target.title, undefined, undefined, undefined, undefined, undefined, [], notice);
         return notice;
