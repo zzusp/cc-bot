@@ -582,9 +582,9 @@ export class CCApplication {
 
   async reconcileCorrections() {
     const store = this.channels.store;
-    for (const { entry, correction, sourceReplaced } of store.confirmedCorrections(15)) {
+    for (const { entry, correction } of store.confirmedCorrections(15)) {
       if (this.#options.abortController?.signal.aborted) break;
-      if (sourceReplaced || await this.#correct(entry, correction)) store.finishCorrection(entry.sequence);
+      if (await this.#correct(entry, correction)) store.finishCorrection(entry.sequence);
     }
   }
 
@@ -800,6 +800,9 @@ export class CCApplication {
 
   async #correct(entry: InboxEntry, correction: MessageCorrection) {
     const { store } = this.channels, source = sourceOf(entry), traceId = traceOf(entry);
+    const original = () => entry.message.kind !== "message" ||
+      store.message(source.channel, source.conversationId, source.messageId, true)?.sequence === entry.sequence;
+    if (!original()) return true;
     const target = store.receipt(correction.receiptId);
     const local = target && inConversation(target, source) ? target : undefined;
     const taskId = (local && this.ledger.receipt(local.id)?.taskId) ?? correction.taskId;
@@ -813,6 +816,7 @@ export class CCApplication {
     const confirmed = recalled?.state === "recalled";
     this.#event("channel.recall", confirmed ? "Channel confirmed recall" : "Channel did not confirm recall", "router", taskId,
       undefined, { id: traceId + (confirmed ? ":recall:confirmed" : ":recall"), traceId });
+    if (!original()) return true;
     const replacement = correction.replacement?.trim();
     if (recalled?.state === "recall-unknown") {
       if (replacement) store.acknowledge([entry.sequence], true);
