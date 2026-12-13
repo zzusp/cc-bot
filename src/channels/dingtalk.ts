@@ -91,6 +91,13 @@ function processTransport(binary: string, profile?: string): DingTalkTransport {
   };
 }
 
+function dingTalkTimestamp(...values: unknown[]): number {
+  return timestamp(...values.map(value => {
+    const local = typeof value === "string" ? value.trim() : "";
+    return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(local)
+      ? local.replace(" ", "T") + "+08:00" : value;
+  }));
+}
 function dedupeKey(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 32);
 }
@@ -245,7 +252,7 @@ export class DingTalkChannel implements ChannelAdapter {
       channel: this.id, conversationId, messageId, senderId, kind, revision,
       ...(senderName && senderName !== "null" && senderName !== senderId ? { senderName } : {}),
       text: messageBody(m.content ?? m.text ?? data.content),
-      occurredAt: timestamp(m.create_time, m.createTime, m.recall_time, m.operation_time, m.event_time, m.timestamp),
+      occurredAt: dingTalkTimestamp(m.create_time, m.createTime, m.recall_time, m.operation_time, m.event_time, m.timestamp),
       ...(replyTo ? { replyTo, ...(replyToConversationId ? { replyToConversationId } : {}) } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(mentions.length ? { mentions } : {}),
@@ -374,10 +381,7 @@ export class DingTalkChannel implements ChannelAdapter {
       throw new Error("DingTalk history was not returned completely");
     }
     return list.flatMap(source => {
-      const row = fields(source);
-      const createTime = typeof row.createTime === "string" ? row.createTime.trim() : "";
-      const shanghaiTime = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(createTime);
-      const message = this.message(shanghaiTime ? { ...row, createTime: createTime.replace(" ", "T") + "+08:00" } : source, conversationId);
+      const message = this.message(source, conversationId);
       if (!message || message.occurredAt < from || message.occurredAt >= to) return [];
       return [{ ...message, origin: "history" }];
     });
