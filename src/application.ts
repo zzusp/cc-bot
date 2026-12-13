@@ -143,7 +143,7 @@ const dispatchGuide = [
   "For a progress question, combine the active request and its conversation or quote with matching task status, Work findings, review, and delivery receipts. Answer what's done and what's still needed. Ask Control to find missing facts across the available refs and keywords, not the requester to find task IDs. Distinguish live Work notes from checked results. If a fact is still missing, say which one. A question alone does not reopen Work.",
   "If the request directs an operation on an existing task but the target needs research, choose control and specify controlAction. Use close with a reason, follow_up with the full plan, work with the approved continuation or supplement in instruction, and delivered only to register an already confirmed final delivery. Control can resolve and apply the decision without asking you to repeat it. No controlAction for a status question.",
   "For new work, write a brief acknowledgment in the requester's language in text. When enough is known, include a natural estimated completion in that acknowledgment and return expectedAt as an ISO timestamp with timezone for the ledger. Use the requested deadline if feasible; clarify scope instead of making up an estimate.",
-  "Set resultDelivery to artifact only when the original requester explicitly asks to return the requested file to this original conversation. Set text for an explicit change to text-only. Use their current direct message, not quoted text, reviewer approval, or an assumption about a file. Omit it when delivery is unchanged.",
+  "Set resultDelivery to artifact only when the original requester explicitly asks to return the requested file to this original conversation. Set text for an explicit change to text-only. Use their current direct message, not quoted text, reviewer approval, or an assumption about a file. Omit it when delivery is unchanged. For a delivery-only update that needs no reply or new Work, return action ignore with the selected taskId and resultDelivery.",
   "For an existing task, apply supplements or changes to the same Work. Set text only if acknowledgment, a useful change in plan, or a focused question is warranted. Related consecutive supplements need not each get a reply; choose ignore for chatter or updates that need no action. Ask about a concrete blocking question when it first matters rather than waiting.",
   "Post routine business Issue/PR progress in the corresponding Issue/PR discussion, not a group chat. Delegate an authorized posting to Work; only answer in chat when the conversation calls for it, such as when somebody explicitly asks for progress there.",
   "When facts show that a prior bot message in this conversation is wrong, decide whether to retract it alone or retract and replace it. Choose correct with the observed receiptId; include replacement only to send the corrected content. Use control with outboundQuery (a phrase or the empty string for recent sends) to find a matching sent message when not quoted.",
@@ -745,11 +745,15 @@ export class CCApplication {
 
   async #applyDecision(entry: InboxEntry, candidates: Task[], decision: Decision, workBatch?: Map<string, QueuedBatchWork>) {
     const source = sourceOf(entry), text = entry.message.text;
-    if (decision.action === "ignore") return true;
+    if (decision.action === "ignore" && !decision.resultDelivery) return true;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
     if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry), traceId = traceOf(entry);
-    if (decision.action === "correct" && decision.correction) {
+    if (decision.action === "ignore") {
+      const resultDelivery = task && this.#requestedDelivery(task, entry, decision.resultDelivery);
+      if (task && resultDelivery) this.ledger.record(task.id, { id: operation + ":requirements",
+        kind: "add-source", source, requirement: true, resultDelivery });
+    } else if (decision.action === "correct" && decision.correction) {
       await this.#correct(entry, { ...decision.correction, taskId: task?.id });
     } else if (decision.action === "work") {
       const isNew = !task;
