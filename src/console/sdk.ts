@@ -111,15 +111,23 @@ export function summarizeSdkEvent(message: SDKMessage, context: EventContext): C
 
 export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "traceId">) {
   const streams = new Map<string, {
-    id: string; started: number; firstContent?: true; depth: number; ambiguous?: true;
+    id: string; started: number; firstContent?: true; depth: number; ambiguous?: true; finalDelta?: true;
     usage?: ConsoleEvent["usage"];
     tools?: Map<number, { callId: string; firstAt?: number }>;
   }>();
+  const unfinishedMain = new Map<string, string>();
   return (message: SDKMessage): ConsoleEvent[] => {
     const context = { ...scope, at: new Date().toISOString() };
+    if (message.type === "result") {
+      const requestId = unfinishedMain.get(message.session_id);
+      unfinishedMain.delete(message.session_id);
+      return summarizeSdkEvent(message, message.terminal_reason === "aborted_streaming" && requestId
+        ? { ...context, requestId } : context);
+    }
     if (message.type !== "stream_event") return summarizeSdkEvent(message, context);
 
     const { event, session_id, parent_tool_use_id } = message;
+    const main = parent_tool_use_id == null;
     const lane = JSON.stringify([session_id, parent_tool_use_id]);
     const now = performance.now();
     if (event.type === "message_start") {
@@ -128,7 +136,9 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
       if (active) {
         active.depth++;
         active.ambiguous = true;
+        if (main) unfinishedMain.delete(session_id);
       } else {
+        if (main) unfinishedMain.set(session_id, message.uuid);
         const usage = rows[0]?.usage;
         streams.set(lane, { id: message.uuid, started: now, depth: 1, usage: usage && { ...usage } });
       }
@@ -162,6 +172,7 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
       }];
     }
     const rows = summarizeSdkEvent(message, scoped);
+    if (event.type === "message_delta" && event.delta?.stop_reason != null) stream.finalDelta = true;
     if (event.type === "message_delta" && stream.usage) {
       const update = rows.find(row => row.kind === "model.output")?.usage;
       for (const field of ["inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"] as const) {
@@ -171,6 +182,10 @@ export function observeSdkEvents(scope: Pick<EventContext, "role" | "taskId" | "
     }
     if (event.type !== "message_stop") return rows;
     streams.delete(lane);
-    return rows.map(row => ({ ...row, ...elapsed, usage: stream.usage, label: "流开始至结束" }));
+    if (stream.finalDelta) {
+      if (main) unfinishedMain.delete(session_id);
+      return rows.map(row => ({ ...row, ...elapsed, usage: stream.usage, label: "流开始至结束" }));
+    }
+    return rows.map(row => ({ ...row, usage: stream.usage, label: "流完成未确认", state: "unknown" }));
   };
 }

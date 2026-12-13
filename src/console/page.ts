@@ -173,9 +173,10 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
     time(r.at), r.role && map(r.role, roles), r.taskId && "任务 " + r.taskId,
     "响应开始等待 " + duration(r.firstResponse),
     "开始至首段 " + duration(r.firstContent),
-    "开始至流结束 " + duration(r.streamEnd),
+    r.streamState === "stopped" ? "流已中断" : r.streamState === "unknown" ? "流完成未确认" : "开始至流结束 " + duration(r.streamEnd),
     ...(r.toolArguments ?? []).map(tool => "工具参数首段至参数块结束 " + duration(tool.timing) + " （" + tool.callId + "）"),
-    "供应商本次总输入 " + (typeof r.providerTotalInputTokens === "number" ? count(r.providerTotalInputTokens) + " tokens" : "缺完整计数"),
+    (r.streamState ? "供应商已观测输入 " : "供应商本次总输入 ")
+      + (typeof r.providerTotalInputTokens === "number" ? count(r.providerTotalInputTokens) + " tokens" : "缺完整计数"),
     ...r.usageBySource.flatMap(tokens), !r.usageBySource.length && "用量无记录"
   ].filter(Boolean))), "暂无同请求观测");
   items("compactions", compactions.map(c => row(c.trigger === "auto" ? "SDK 自动压缩" : "SDK 手动压缩", [
@@ -188,7 +189,8 @@ function renderTiming({modelRequests, compactions, traces, hasHistory}) {
   $("tracing").hidden = !traces.length;
   items("traces", traces.map(trace => row("链路 " + trace.traceId, [
     typeof trace.confirmedAfterInboxMs === "number" && "入库至确认送达 " + count(trace.confirmedAfterInboxMs) + " ms",
-    ...trace.stages.map(stage => [map(stage.kind, traceStages), stage.channelOrigin && map(stage.channelOrigin, channelOrigins),
+    ...trace.stages.map(stage => [stage.kind === "model.end" && stage.state === "unknown" ? "流完成未确认" : map(stage.kind, traceStages),
+      stage.channelOrigin && map(stage.channelOrigin, channelOrigins),
       stage.timing && duration(stage.timing), stage.state && map(stage.state, eventState)].filter(Boolean).join(" "))
   ].filter(Boolean), hasHistory && traceButton(trace.traceId))), "暂无同链路观测");
 }
@@ -257,7 +259,8 @@ function eventRow(e, trace) {
       e.compact && (e.compact.trigger === "auto" ? "自动压缩" : "手动压缩") + " " + count(e.compact.beforeTokens)
         + (typeof e.compact.afterTokens === "number" ? " → " + count(e.compact.afterTokens) : "") + " tokens",
       ...contextWindowDetails(e.contextWindow), e.code && map(e.code, eventCode), ...tokens(e.usage)].filter(Boolean);
-    const item = row(map(e.kind, traceStages) === e.kind ? e.label : map(e.kind, traceStages), details,
+    const title = e.kind === "model.end" && e.state === "unknown" ? e.label : map(e.kind, traceStages);
+    const item = row(title === e.kind ? e.label : title, details,
       e.state ? status(map(e.state, eventState), e.state) : null);
     if (!trace && e.traceId && historyAvailable) item.append(traceButton(e.traceId));
     if (e.sharedRouterTraceId && historyAvailable) item.append(traceButton(e.sharedRouterTraceId, "查看同批首条链路"));

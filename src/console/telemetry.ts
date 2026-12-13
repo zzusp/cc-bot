@@ -10,6 +10,7 @@ type Request = {
   firstResponse?: Datum;
   firstContent?: Datum;
   streamEnd?: Datum;
+  streamState?: "stopped" | "unknown";
   toolArguments?: { callId: string; timing: Datum }[];
   providerTotalInputTokens?: number;
 };
@@ -36,7 +37,7 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
     id: string; at: string; role?: ConsoleRole; taskId?: string; traceId?: string; timing?: Datum
   })[] = [];
   for (const event of events) {
-    if (event.requestId && ["model.response", "model.first-content", "model.output", "model.end", "model.tool-arguments"].includes(event.kind)) {
+    if (event.requestId && ["model.response", "model.first-content", "model.output", "model.end", "model.tool-arguments", "session.result"].includes(event.kind)) {
       const group = model.get(event.requestId) ?? [];
       group.push(event);
       model.set(event.requestId, group);
@@ -57,9 +58,11 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
   }
   const requests: (Request & { usageBySource: ConsoleUsage[] })[] = [...model].map(([requestId, rows]) => {
     const response = rows.find(event => event.kind === "model.response");
-    const sample = response ?? rows[0];
+    const sample = response ?? rows.find(event => event.kind !== "session.result") ?? rows[0];
     const firstContent = rows.find(event => event.kind === "model.first-content");
     const streamEnd = rows.find(event => event.kind === "model.end");
+    const streamState = rows.some(event => event.kind === "session.result" && event.state === "stopped") ? "stopped"
+      : !streamEnd || streamEnd.state === "unknown" ? "unknown" : undefined;
     const toolArguments = rows.flatMap(event => {
       const timing = event.kind === "model.tool-arguments" && latency(event);
       return timing && event.callId ? [{ callId: event.callId, timing }] : [];
@@ -71,7 +74,7 @@ export function projectTiming(events: readonly ConsoleEvent[]) {
     return {
       requestId, at: sample.at, role: sample.role, taskId: sample.taskId, traceId: sample.traceId,
       firstResponse: response && latency(response), firstContent: firstContent && latency(firstContent),
-      streamEnd: streamEnd && latency(streamEnd),
+      streamEnd: !streamState && streamEnd ? latency(streamEnd) : undefined, streamState,
       ...(toolArguments.length && { toolArguments }),
       providerTotalInputTokens: Number.isSafeInteger(total) ? total : undefined,
       usageBySource
