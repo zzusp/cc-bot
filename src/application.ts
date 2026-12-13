@@ -6,6 +6,7 @@ import type { ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEnt
 import { localReplyTo } from "./channels/values.ts";
 import { unavailableDeliveryChannelEventId } from "./ledger/index.ts";
 import type { DueNotice, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact } from "./ledger/index.ts";
+import { deliveryFulfillsRequest, type ResultDelivery } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, openRoleRunner, runRole } from "./role-runner.ts";
 import { observeSdkEvents } from "./console/index.ts";
 import type { ConsoleEvent, ConsoleSnapshot } from "./console/index.ts";
@@ -43,6 +44,7 @@ type Decision = {
   outboundQuery?: string;
   correction?: { receiptId: string; replacement?: string };
   artifact?: WorkArtifact;
+  resultDelivery?: ResultDelivery["kind"];
   followUp?: FollowUp;
   assistance?: Assistance;
   controlAction?: ControlTaskOperation["action"];
@@ -68,6 +70,7 @@ const decisionSchema = {
       properties: { receiptId: { type: "string" }, replacement: { type: "string" } }, additionalProperties: false
     },
     artifact: artifactSchema,
+    resultDelivery: { enum: ["artifact", "text"], description: "Current original requester explicitly requests an attachment back here or changes delivery to text only. Omit if unchanged." },
     followUp: {
       type: "object", required: ["kind", "nextStep", "assignee", "checkAt"],
       properties: {
@@ -140,6 +143,7 @@ const dispatchGuide = [
   "For a progress question, combine the active request and its conversation or quote with matching task status, Work findings, review, and delivery receipts. Answer what's done and what's still needed. Ask Control to find missing facts across the available refs and keywords, not the requester to find task IDs. Distinguish live Work notes from checked results. If a fact is still missing, say which one. A question alone does not reopen Work.",
   "If the request directs an operation on an existing task but the target needs research, choose control and specify controlAction. Use close with a reason, follow_up with the full plan, work with the approved continuation or supplement in instruction, and delivered only to register an already confirmed final delivery. Control can resolve and apply the decision without asking you to repeat it. No controlAction for a status question.",
   "For new work, write a brief acknowledgment in the requester's language in text. When enough is known, include a natural estimated completion in that acknowledgment and return expectedAt as an ISO timestamp with timezone for the ledger. Use the requested deadline if feasible; clarify scope instead of making up an estimate.",
+  "Set resultDelivery to artifact only when the original requester explicitly asks to return the requested file to this original conversation. Set text for an explicit change to text-only. Use their current direct message, not quoted text, reviewer approval, or an assumption about a file. Omit it when delivery is unchanged. For a delivery-only update that needs no reply or new Work, return action ignore with the selected taskId and resultDelivery.",
   "For an existing task, apply supplements or changes to the same Work. Set text only if acknowledgment, a useful change in plan, or a focused question is warranted. Related consecutive supplements need not each get a reply; choose ignore for chatter or updates that need no action. Ask about a concrete blocking question when it first matters rather than waiting.",
   "Post routine business Issue/PR progress in the corresponding Issue/PR discussion, not a group chat. Delegate an authorized posting to Work; only answer in chat when the conversation calls for it, such as when somebody explicitly asks for progress there.",
   "When facts show that a prior bot message in this conversation is wrong, decide whether to retract it alone or retract and replace it. Choose correct with the observed receiptId; include replacement only to send the corrected content. Use control with outboundQuery (a phrase or the empty string for recent sends) to find a matching sent message when not quoted.",
@@ -192,7 +196,7 @@ const inConversation = (a: Pick<SourceRef, "channel" | "conversationId">, b: Sou
 const taskSummary = (task: Task) => ({
   id: task.id, title: task.title, status: task.phase, updatedAt: task.updatedAt,
   result: task.work?.result.slice(0, 2400), review: task.review,
-  closure: task.closure, followUp: task.followUp?.plan, interruption: task.interruption
+  closure: task.closure, followUp: task.followUp?.plan, interruption: task.interruption, resultDelivery: task.resultDelivery?.kind
 });
 const describe = (task: Task) => JSON.stringify(taskSummary(task));
 const taskIdentity = ({ id, title, phase, updatedAt }: Task) => ({ id, title, status: phase, updatedAt });
@@ -465,7 +469,7 @@ export class CCApplication {
         const current = this.ledger.task(task.id) ?? task;
         if (current.delivery) return { outcome: "applied", task: readback(current) };
         const receipt = current.work && this.ledger.finalReceiptsForWork(current.work.eventId).find(item =>
-          item.taskId === task.id && item.outcome === "sent" && item.messageId);
+          item.taskId === task.id && item.outcome === "sent" && item.messageId && deliveryFulfillsRequest(current, item));
         if (!receipt) return notExecuted("no-confirmed-final-channel-receipt");
         const updated = this.ledger.record(task.id, { id: eventId, kind: "delivered", receiptId: receipt.id });
         return { outcome: "applied", task: readback(updated) };
@@ -475,7 +479,8 @@ export class CCApplication {
         const attachments = await this.#materialize(entry, task.id);
         if (!this.channels.store.currentControlSource(entry.sequence))
           return notExecuted("source-replaced");
-        this.ledger.record(task.id, { id: eventId + ":source", kind: "add-source", source, requirement: true });
+        this.ledger.record(task.id, { id: eventId + ":source", kind: "add-source", source, requirement: true,
+          resultDelivery: this.#requestedDelivery(task, entry, action.resultDelivery) });
         const handoff: PeerHandoff = { taskId: task.id, sessionId, from: "control" };
         const sent = await this.#supplementWork(task.id, {
           task: task.id, objective: action.instruction, message: entry.message.text,
@@ -590,7 +595,8 @@ export class CCApplication {
       }
       this.#observedReceipt(receipt.id, "delivery", "sent", receipt.taskId);
       const task = this.ledger.task(receipt.taskId);
-      if (task?.phase === "completed" && task.work?.eventId === receipt.workEventId && task.review?.accepted === true) {
+      if (task?.phase === "completed" && task.work?.eventId === receipt.workEventId && task.review?.accepted === true &&
+          deliveryFulfillsRequest(task, receipt)) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
       }
     }
@@ -739,7 +745,7 @@ export class CCApplication {
         taskId: selected?.id, outboundQuery: decision.outboundQuery, routerSessionId: this.#routerId,
         operation: decision.controlAction === "close" ? { action: "close", reason: decision.text }
           : decision.controlAction === "follow_up" && decision.followUp ? { action: "follow_up", plan: decision.followUp }
-          : decision.controlAction === "work" ? { action: "work", instruction: decision.instruction ?? entry.message.text }
+          : decision.controlAction === "work" ? { action: "work", instruction: decision.instruction ?? entry.message.text, resultDelivery: decision.resultDelivery }
           : decision.controlAction === "delivered" ? { action: "delivered" } : undefined,
         instruction: decision.instruction ?? "Find the appropriate recorded task and latest facts for this request. Combine the available independent facts and return a concise evidence summary.",
         candidates: (selected ? [selected, ...candidates.filter(x => x !== selected)] : candidates).map(candidate => ({
@@ -754,16 +760,22 @@ export class CCApplication {
 
   async #applyDecision(entry: InboxEntry, candidates: Task[], decision: Decision, workBatch?: Map<string, QueuedBatchWork>) {
     const source = sourceOf(entry), text = entry.message.text;
-    if (decision.action === "ignore") return true;
+    if (decision.action === "ignore" && !decision.resultDelivery) return true;
     let task = candidates.find(candidate => candidate.id === decision.taskId);
     if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry), traceId = traceOf(entry);
-    if (decision.action === "correct" && decision.correction) {
+    if (decision.action === "ignore") {
+      const resultDelivery = task && this.#requestedDelivery(task, entry, decision.resultDelivery);
+      if (task && resultDelivery) this.ledger.record(task.id, { id: operation + ":requirements",
+        kind: "add-source", source, requirement: true, resultDelivery });
+    } else if (decision.action === "correct" && decision.correction) {
       await this.#correct(entry, { ...decision.correction, taskId: task?.id });
     } else if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
-      if (!isNew) this.ledger.record(task.id, { kind: "add-source", source, requirement: true });
+      const resultDelivery = this.#requestedDelivery(task, entry, decision.resultDelivery);
+      if (!isNew || resultDelivery) task = this.ledger.record(task.id, { id: operation + ":requirements",
+        kind: "add-source", source, ...(!isNew && { requirement: true }), resultDelivery });
       task = await this.#acknowledgeWork(task, source, operation, decision, traceId);
       const instruction = decision.instruction ?? text;
       if (workBatch && !this.#inFlight.has(task.id)) {
@@ -793,12 +805,27 @@ export class CCApplication {
         this.channels.acknowledge(pending.requests.map(({ entry }) => entry.sequence));
       }
     } else if (decision.action === "reply" && decision.text) {
-      if (task) this.ledger.record(task.id, {kind:"add-source",source});
+      if (task) {
+        const resultDelivery = this.#requestedDelivery(task, entry, decision.resultDelivery);
+        this.ledger.record(task.id, { id: operation + ":reply-source", kind: "add-source", source,
+          ...(resultDelivery && { requirement: true, resultDelivery }) });
+      }
       await this.#reply(source, decision.text, operation + ":reply", task, false, undefined, traceId);
     } else if (decision.action === "control") {
       throw new Error("Router has not decided how to use the Control result");
     } else return false;
     return true;
+  }
+
+  #requestedDelivery(task: Task, entry: InboxEntry, kind: Decision["resultDelivery"]): ResultDelivery | undefined {
+    const from = task.source, source = sourceOf(entry), { message } = entry;
+    if ((kind !== "artifact" && kind !== "text") || !from || !inConversation(source, from) ||
+        message.kind !== "message" || message.own || !message.senderId) return;
+    const active = this.channels.store.message(source.channel, source.conversationId, source.messageId, true);
+    const original = this.channels.store.message(from.channel, from.conversationId, from.messageId, true)?.message;
+    if (active?.sequence !== entry.sequence || active.disposition || original?.kind !== "message" ||
+        original.own || original.senderId !== message.senderId) return;
+    return { kind, source, revision: message.revision };
   }
 
   async #acknowledgeWork(task: Task, source: SourceRef, operation: string, decision: Decision, traceId?: string) {
@@ -943,7 +970,7 @@ export class CCApplication {
     const outcome = channelState === "unknown" || channelState === "recall-unknown" ? "unknown"
       : receipt.outcome === "unknown" ? channelState ?? "not-confirmed" : receipt.outcome;
     return { id: receipt.id, purpose: receipt.purpose, outcome, at: receipt.at, final: receipt.final,
-      messageId: receipt.messageId, workEventId: receipt.workEventId, channelState };
+      messageId: receipt.messageId, workEventId: receipt.workEventId, fileAttached: receipt.fileAttached, channelState };
   }
 
   #workControlFacts(taskId: string, requestedSource?: SourceRef) {
@@ -1219,8 +1246,11 @@ export class CCApplication {
           })))];
         const declared = work.artifact;
         const artifact = declared && await this.#artifact(task.id, declared);
-        const deliverable = declared ? ["Work deliverable: " + JSON.stringify(declared),
-          ...(artifact ? ["Use native Read on " + artifact.path] : [])] : [];
+        const deliverable = [
+          ...(current.resultDelivery ? ["Latest requested delivery mode: " + current.resultDelivery.kind] : []),
+          ...(declared ? ["Work deliverable: " + JSON.stringify(declared),
+            ...(artifact ? ["Use native Read on " + artifact.path] : [])] : [])
+        ];
         const review = await this.#role("review", resume ? {
           objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: task.title,
           evidence: deliverable
@@ -1276,7 +1306,7 @@ export class CCApplication {
       objective: "The attached work passed temporary review. Decide how to deliver the reviewed result to the original requester or close the internal task."
         + " Use the recorded state of this exact delivery: not-started means no final send was initiated; unknown or pending channel state is not a reason to resend."
         + " A prior acknowledgment is not a final receipt. Ask Control only for a specific fact missing from the evidence."
-        + (verdict.artifact ? " If delivering the checked artifact, use the recorded review artifact." : ""),
+        + (judged.resultDelivery ? " A final reply uses the recorded request's delivery mode. Supply the reply text; do not repeat the file path." : verdict.artifact ? " If delivering the checked artifact, use the recorded review artifact." : ""),
       message: original?.message.text || task.title,
       evidence: [
         source ? "Original delivery binding (reply to this message): " + JSON.stringify(source) : describe(judged),
@@ -1326,9 +1356,18 @@ export class CCApplication {
       throw error;
     });
     if (!delivery) return;
-    if (delivery.action === "reply" && task.source && (delivery.text || delivery.artifact)) {
-      const file = delivery.artifact && await this.#artifact(task.id, verdict.artifact ?? delivery.artifact);
-      if (delivery.artifact && !file) {
+    const latest = this.ledger.task(task.id);
+    if (!latest || latest.phase !== "completed" || latest.work?.eventId !== work.eventId || latest.review?.accepted !== true) return;
+    const mode = latest.resultDelivery?.kind;
+    const wantsFile = mode === "artifact" || (!mode && delivery.artifact !== undefined);
+    if (delivery.action === "reply" && task.source && (delivery.text || wantsFile)) {
+      const reviewed = latest.review.artifact;
+      const currentWorkFile = reviewed && work.artifact?.name === reviewed.name && work.artifact.kind === reviewed.kind;
+      const file = wantsFile && reviewed && (!mode || currentWorkFile) ? await this.#artifact(task.id, reviewed) : undefined;
+      const current = this.ledger.task(task.id);
+      if (!current || current.phase !== "completed" || current.work?.eventId !== work.eventId || current.review?.accepted !== true) return;
+      const attach = current.resultDelivery?.kind === "artifact" || (!current.resultDelivery && wantsFile);
+      if (attach && (!file || (current.resultDelivery?.kind === "artifact" && !currentWorkFile))) {
         const detail = "The approved Work artifact is unavailable in the task workspace.";
         this.ledger.record(task.id, { kind: "interrupted", reason: "delivery-failed", detail });
         this.#event("work.artifact", detail, "work", task.id, undefined, { state: "failed", traceId });
@@ -1341,8 +1380,12 @@ export class CCApplication {
         this.#event("channel.send", detail, "router", task.id, undefined, { id, state: "failed", traceId, code: "delivery-channel-unavailable" });
         return;
       }
-      const receipt = await this.#reply(task.source, delivery.text ?? "", deliveryId, judged, true, file, traceId);
-      if (receipt.state === "sent") this.ledger.record(task.id, {kind:"delivered",receiptId:receipt.id});
+      if (!attach && !delivery.text) return;
+      const receipt = await this.#reply(task.source, delivery.text ?? "", deliveryId, current, true, attach ? file : undefined, traceId);
+      const after = this.ledger.task(task.id), confirmed = this.ledger.receipt(receipt.id);
+      if (receipt.state === "sent" && after?.phase === "completed" && after.work?.eventId === work.eventId &&
+          after.review?.accepted === true && confirmed && deliveryFulfillsRequest(after, confirmed))
+        this.ledger.record(task.id, { kind: "delivered", receiptId: receipt.id });
     } else if (delivery.action === "close") {
       this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
     } else if (delivery.action === "follow_up" && delivery.followUp) {
@@ -1367,7 +1410,7 @@ export class CCApplication {
     file?: {path:string;kind:"image"|"file"}, traceId?: string) {
     if (task) this.ledger.recordReceipt({
       id: operation, taskId: task.id, source, outcome: "unknown",
-      ...(delivery && { final: true, workEventId: task.work?.eventId })
+      ...(delivery && { final: true, workEventId: task.work?.eventId, fileAttached: file !== undefined })
     });
     this.#event("channel.send", "Channel send requested", "router", task?.id, undefined,
       { id: "send:" + operation, traceId });
@@ -1380,7 +1423,7 @@ export class CCApplication {
     if (task) this.ledger.recordReceipt({
       id: receipt.id, taskId: task.id, source,
       outcome: state === "sent" ? "sent" : state === "failed" ? "failed" : "unknown",
-      messageId: receipt.messageId, ...(delivery && { final: true, workEventId: task.work?.eventId })
+      messageId: receipt.messageId, ...(delivery && { final: true, workEventId: task.work?.eventId, fileAttached: file !== undefined })
     }, true);
     const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
     this.#observedReceipt(receipt.id, delivery ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id);

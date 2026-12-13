@@ -17,6 +17,7 @@ export type FollowUp = FollowUpDetails & (
 export type InterruptionReason = "disconnected" | "model-unavailable" | "model-quota" | "refused" | "unknown-effect" | "assistance-failed" | "delivery-failed";
 
 export type WorkArtifact = { name: string; kind: "image" | "file" };
+export type ResultDelivery = { kind: "artifact" | "text"; source: SourceRef; revision: string };
 
 export interface Task {
   id: string;
@@ -25,6 +26,7 @@ export interface Task {
   source?: SourceRef;
   sources: SourceRef[];
   requirementSources?: SourceRef[];
+  resultDelivery?: ResultDelivery;
   sessions: Partial<Record<SessionRole, string>>;
   createdAt: string;
   updatedAt: string;
@@ -44,7 +46,7 @@ export interface Task {
 }
 
 export type TaskEvent = (
-  | { kind: "add-source"; source: SourceRef; requirement?: true }
+  | { kind: "add-source"; source: SourceRef; requirement?: true; resultDelivery?: ResultDelivery }
   | { kind: "link-session"; role: SessionRole; sessionId: string }
   | { kind: "start" }
   | { kind: "estimate"; expectedAt: string }
@@ -77,9 +79,13 @@ export interface Receipt {
   assistanceIntentSeq?: number;
   workEventId?: string;
   final?: boolean;
+  fileAttached?: boolean;
   messageId?: string;
   at?: string;
 }
+
+export const deliveryFulfillsRequest = (task: Task, receipt: Receipt): boolean =>
+  !task.resultDelivery || (task.resultDelivery.kind === "artifact") === receipt.fileAttached;
 
 export type RecordedReceipt = Omit<Receipt, "purpose" | "at">
   & { purpose: "reply" | "assistance"; at: string };

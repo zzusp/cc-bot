@@ -1,3 +1,4 @@
+import { deliveryFulfillsRequest } from "./types.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -95,6 +96,8 @@ export class TaskLedger {
           json_extract(r.body, '$.outcome')='sent'
           AND json_extract(t.body, '$.phase')='completed'
           AND json_extract(t.body, '$.work.eventId')=json_extract(r.body, '$.workEventId')
+          AND (json_extract(t.body, '$.resultDelivery.kind') IS NULL OR
+            (json_extract(t.body, '$.resultDelivery.kind')='artifact')=json_extract(r.body, '$.fileAttached'))
           AND json_extract(t.body, '$.review.accepted')=1
         )
       )
@@ -294,6 +297,8 @@ export class TaskLedger {
       if (next.purpose === "reply") {
         const workEventId = current?.workEventId ?? next.workEventId;
         next.final = current?.final ?? next.final;
+        if (current?.fileAttached !== undefined) next.fileAttached = current.fileAttached;
+        else if (current) delete next.fileAttached;
         if (workEventId !== undefined) next.workEventId = workEventId;
       }
       if (channelRecorded && next.purpose === "reply" && next.final && next.workEventId && next.id === next.workEventId + ":delivery" &&
@@ -313,6 +318,12 @@ export class TaskLedger {
         !task.interruption && task.sources.some(source => sameSource(source, next.source))) {
         this.#record(task, { id: "delivery-failure:" + next.id, at: next.at, kind: "interrupted",
           reason: "delivery-failed", detail: "The channel did not deliver the approved result." });
+      }
+      if (channelRecorded && next.purpose === "reply" && next.final && next.outcome === "sent" &&
+        task.phase === "completed" && task.work?.eventId === next.workEventId && task.review?.accepted === true &&
+        task.source && sameSource(task.source, next.source) && !deliveryFulfillsRequest(task, next)) {
+        const detail = "The earlier delivery was confirmed. The newer requested format remains open for Router; do not resend the earlier delivery.";
+        this.#record(task, { id: "delivery-format-changed:" + next.id, at: next.at, kind: "interrupted", reason: "delivery-failed", detail });
       }
       if (next.purpose === "assistance" && next.assistance && next.recipientId && !isTerminal(task)) {
         const laterDecision = next.assistanceIntentSeq !== undefined
@@ -449,6 +460,7 @@ export class TaskLedger {
         if (event.requirement && !task.requirementSources?.some(source => sameSource(source, event.source))) {
           (task.requirementSources ??= []).push(event.source);
         }
+        if (event.resultDelivery) task.resultDelivery = event.resultDelivery;
         return;
       case "link-session":
         task.sessions[event.role] = event.sessionId;
@@ -500,6 +512,7 @@ export class TaskLedger {
           throw new Error("There is no work result ready for delivery");
         }
         if (!receipt.final || !receipt.workEventId) throw new Error("No confirmed delivery for this work result");
+        if (!deliveryFulfillsRequest(task, receipt)) throw new Error("Receipt does not match the requested delivery mode");
         if (receipt.at < task.work.at || receipt.workEventId !== task.work.eventId) {
           throw new Error("Receipt belongs to an earlier work result");
         }
