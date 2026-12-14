@@ -9,6 +9,27 @@ import { fixture } from "./sdk-fixture.ts";
 
 describe("Native SDK scenarios", { concurrency: 2 }, () => {
 describe("Native protocol, resident session and Control resumption", () => {
+test("natural chat guidance reaches Router but not Work", { timeout: 60000 }, async (t) => {
+  const guidance = "For everyday chat, respond like a colleague";
+  const f = await fixture(t, () => ({ type: "text", text: "Fixture response" }));
+  const send = async (role: "router" | "work", resume?: string) => {
+    for await (const event of startSession({ ...f, role, resume, input: "Just an update; this can wait." })) {
+      if (event.type === "result" && event.subtype === "success") return event.session_id;
+    }
+    throw Error("The SDK did not complete the test turn");
+  };
+  const routerSession = await send("router");
+  assert.equal(await send("router", routerSession), routerSession);
+  await send("work");
+  assert.equal(f.requests.length, 3);
+  for (const req of f.requests.slice(0, 2)) {
+    const system = JSON.stringify(req.system);
+    assert.ok(system.includes(guidance));
+    assert.ok(system.includes("when custom Router work principles do not specify a style"));
+  }
+  assert.ok(!JSON.stringify(f.requests[2].system).includes(guidance));
+});
+
 test("official SDK streams a native Read result and keeps the SDK session ID on resume", { timeout: 60000 }, async (t) => {
   let path: string;
   const f = await fixture(t, (_, n) => {
