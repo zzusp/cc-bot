@@ -3410,7 +3410,7 @@ export class CCApplication {
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
               const ready = await Promise.race([nativeIntent.available, new Promise<false>(resolve => {
-                timer = setTimeout(() => resolve(false), 8_000);
+                timer = setTimeout(() => resolve(false), 15_000);
                 timer.unref();
               })]);
               if (!ready) return {decision:"block",reason:"The Router intake did not become ready for this send; finish and return the task result."};

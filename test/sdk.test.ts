@@ -467,9 +467,9 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
   }] });
   let routerResourceCalls = 0;
   const app = new CCApplication({ ...f, channels, ledger, eventHistory: history, resources: async role => {
-    // Prepare the optimistic Router inbox slower than the old five-second startup deadline.
-    // The already-running Lead should still send on its own turn, without a fallback publisher.
-    if (role === "router" && ++routerResourceCalls === 2) await delay(5_350);
+    // Put receiver startup beyond both earlier budgets. While it warms up, the
+    // Lead should still send on its own turn, without a fallback publisher.
+    if (role === "router" && ++routerResourceCalls === 2) await delay(10_500);
     return {sdk:undefined};
   } });
   const { eventPageSize, startConsole } = await import("../src/console/index.ts");
