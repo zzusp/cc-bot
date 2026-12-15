@@ -3284,12 +3284,10 @@ export class CCApplication {
     const ready = Promise.withResolvers<boolean>();
     const intent: LeadDispatchIntent = {reference, receiver, workEventId, taskId, signal,
       ready: () => ready.resolve(true), available:ready.promise};
-    const timer = setTimeout(() => ready.resolve(false), 5_000);
-    timer.unref();
     const done = this.#role("router", {objective:"Receive only the Lead's pending delivery intent.",message:reference}, {
       sessionName:receiver, traceId, deliveryReceiptOnly:reference, inboundDispatchIntent:intent
-    }).then(() => {}, () => {}).finally(() => { clearTimeout(timer); ready.resolve(false); });
-    return {target:intent, done, close: () => { clearTimeout(timer); ready.resolve(false); signal.abort(); }};
+    }).then(() => {}, () => {}).finally(() => ready.resolve(false));
+    return {target:intent, done, close: () => { ready.resolve(false); signal.abort(); }};
   }
 
   async #handoffLeadDelivery(task: Task, operation: string, traceId?: string) {
@@ -3407,8 +3405,16 @@ export class CCApplication {
             if (requested.message !== nativeIntent.reference || dispatchToolUseId)
               return { decision:"block",reason:"The Router intent accepts only its one opaque reference." };
             dispatchToolUseId = event.tool_use_id;
-            if (!await nativeIntent.available)
-              return {decision:"block",reason:"The Router intake is unavailable; finish and return the task result."};
+            // The Lead and Router intake start concurrently. Do not permanently mark the receiver
+            // unavailable merely because warmup took longer than a timer started before Lead ran.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const ready = await Promise.race([nativeIntent.available, new Promise<false>(resolve => {
+                timer = setTimeout(() => resolve(false), 8_000);
+                timer.unref();
+              })]);
+              if (!ready) return {decision:"block",reason:"The Router intake did not become ready for this send; finish and return the task result."};
+            } finally { clearTimeout(timer); }
             return {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{
               to:nativeIntent.receiver,message:nativeIntent.reference,summary:"Lead delivery intent"
             }}};
