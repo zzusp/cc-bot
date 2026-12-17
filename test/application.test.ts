@@ -288,7 +288,7 @@ for (const [privateAvailable, ownerVerified] of [[false,true],[true,false],[true
   await f.app.poll();
   f.ledger.createTask({id:taskId,title:"Official sign-in",source:{channel:"web",conversationId:"primary",messageId:"web-original"}});
   f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"existing-lead"});
-  f.channels.receive({...message("ding-request",start),channel:"dingtalk",conversationId:"ding-current",senderId:"ding-self",...(ownerVerified&&{fromChannelAccount:true})});
+  f.channels.receive({...message("ding-request",start),channel:"dingtalk",conversationId:"ding-current",senderId:"ding-self",...(ownerVerified&&{fromChannelAccount:true,verifiedInbound:true})});
   await f.app.poll();await f.app.waitForWork();
   assert.equal(f.ledger.tasks().length,1);
   assert.equal(f.ledger.task(taskId)?.followUp?.plan.kind,"person");
@@ -2711,4 +2711,24 @@ test("a live breakpoint recovery updates detail and lists without clearing the l
   } finally { release.resolve();await running; }
   assert.equal((await detail()).state,"interrupted","An unresolved breakpoint reappears when recovery stops.");
   assert.equal((await get("/overview")).interrupted?.total,1);
+});
+
+test("Router receives the verified human turn only, even when a Bot echo arrives first", async t => {
+  const turns:string[]=[];
+  const f=await fixture(t, async(o,turn)=>{
+    if (o.role==="router") turns.push(turn.message);
+    return result("router","",{action:"ignore"});
+  },undefined,undefined,undefined,undefined,undefined,false,{},true);
+  const bot={...message("bot-id","outgoing"),channel:"dingtalk",fromChannelAccount:true as const};
+  f.channels.receive(bot);
+  await f.app.poll();
+  assert.deepEqual(turns,[]);
+  const store=f.channels.store;
+  store.finishEchoCheck(store.message("dingtalk","test-room","bot-id")!.sequence,{...bot,own:true});
+  const human={...bot,messageId:"manual",text:"my instruction"};
+  f.channels.receive(human);
+  store.finishEchoCheck(store.message("dingtalk","test-room","manual")!.sequence,human);
+  await f.app.poll();
+  await f.app.poll();
+  assert.deepEqual(turns,["my instruction"]);
 });

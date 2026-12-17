@@ -273,7 +273,7 @@ function projectScopedFallback(envelope: Record<string, unknown>, subscription: 
     sender: body.sender, content: body.content, create_time: body.createTime, event_time: payload.event_time, quotedMessage: body.quotedMessage,
     messageType: body.messageType ?? body.msgType, forwarded: body.forwarded,
     timestamp: typeof data.occurredAtMs === "number" && data.occurredAtMs > 0 ? data.occurredAtMs : envelope.event_born_time,
-    messageAiSendFlag: body.messageAiSendFlag === "DWS" ? "DWS" : undefined
+    messageAiSendFlag: body.messageAiSendFlag ?? body.aiSend ?? fields(body.platformFlags).aiSend
   };
 }
 
@@ -370,7 +370,7 @@ export class DingTalkChannel implements ChannelAdapter {
     const kind = type.includes("recall") ? "recall" : type.includes("reaction") ? "reaction" : "message";
     if (type.includes("_read")) return undefined;
     const senderName = kind === "message" ? text(m.senderName, m.sender)?.trim() : undefined;
-    const ai = [m.aiSend, m.ai_send, m.messageAiSendFlag, m.message_ai_send_flag, data.ai_send,
+    const ai = [m.aiSend, m.ai_send, m.messageAiSendFlag, m.message_ai_send_flag, data.ai_send, data.aiSend, data.messageAiSendFlag,
       data.message_ai_send_flag, fields(m.platformFlags).aiSend].some(value => value === "DWS" || value === true || value === 1);
     const quoted = fields(m.quoted_message ?? m.quotedMessage ?? m.referencedMessage);
     const replyTo = text(quoted.message_id, quoted.messageId, quoted.openMessageId, m.replyToMessageId);
@@ -398,7 +398,8 @@ export class DingTalkChannel implements ChannelAdapter {
       ...(kind === "reaction" ? { reaction: {
         name: text(m.reaction_name, m.reaction_text) ?? "", operation: text(m.operation_type) ?? ""
       } } : {}),
-      ...(kind === "message" && senderId === this.#self ? ai ? { own: true } : { fromChannelAccount: true } : {})
+      ...(kind === "message" && (senderId === this.#self || !senderId) && ai ? { sharedDws: true } :
+        kind === "message" && senderId === this.#self ? { fromChannelAccount: true } : {})
     };
   }
 
@@ -455,12 +456,20 @@ export class DingTalkChannel implements ChannelAdapter {
     }
   }
 
-  async verifyOwnMessage(message: InboundMessage, signal?: AbortSignal): Promise<boolean> {
+  async verifyOwnMessage(message: InboundMessage, signal?: AbortSignal): Promise<InboundMessage | undefined> {
+    // DWS omits the AI flag on manual messages. Never infer that from a push,
+    // a list projection or a failed lookup. Re-read unmarked single-message results.
+    if (message.sharedDws && message.senderId) return message;
+    let manual: InboundMessage | undefined;
     for (let attempt = 0; attempt < 2 && !signal?.aborted; attempt++) {
-      const canonical = await this.readMessage(message, signal).catch(() => undefined);
-      if (canonical) return canonical.own === true && canonical.senderId === message.senderId;
+      const row = await this.readMessage(message, signal).catch(() => undefined);
+      if (!row || row.kind !== "message") return;
+      if (row.own || row.sharedDws && row.senderId) return row;
+      if (!row.senderId || (message.senderId && row.senderId !== message.senderId)) return;
+      if (manual?.senderId === row.senderId) return message.sharedDws && row.senderId === this.#self
+        ? { ...row, sharedDws: true, fromChannelAccount: undefined } : row;
+      manual = row;
     }
-    return false;
   }
 
   async conversationName(conversationId: string, signal?: AbortSignal): Promise<string | undefined> {
@@ -563,7 +572,9 @@ export class DingTalkChannel implements ChannelAdapter {
     if (error || (data.contractVersion ?? response.contractVersion) !== "im.message-list.v1" ||
       (data.messagesComplete ?? response.messagesComplete) !== true ||
       (data.failedCount ?? response.failedCount) !== 0 || !Array.isArray(list)) return;
-    const original = list.map(fields).find(row => row.messageId === messageId && row.conversationId === conversationId);
+    const matches = list.map(fields).filter(row => row.messageId === messageId && row.conversationId === conversationId);
+    if (matches.length !== 1) return;
+    const original = matches[0];
     const message = original && this.message(original, conversationId);
     return message && { ...message, origin: "history" };
   }

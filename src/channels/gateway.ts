@@ -37,7 +37,7 @@ export class ChannelGateway {
   receive(message: InboundMessage, receivedAt?: number): boolean {
     const added = this.store.receive(message, receivedAt);
     if (added) {
-      if (message.origin === "live" && message.kind === "message" && message.fromChannelAccount) this.#verifyPendingEchoes();
+      if (message.origin && message.kind === "message" && (message.fromChannelAccount || message.sharedDws || !message.senderId)) this.#verifyPendingEchoes();
       this.#onInboxAdded?.();
     }
     return added;
@@ -49,8 +49,8 @@ export class ChannelGateway {
     for (const { sequence, message } of this.store.pendingEchoChecks(this.#echoChannels, [...this.#echoChecks], limit)) {
       const adapter = this.#adapters.get(message.channel)!;
       this.#echoChecks.add(sequence);
-      void adapter.verifyOwnMessage!(message, this.#signal).catch(() => false).then(own => {
-        if (!this.#signal?.aborted) this.store.finishEchoCheck(sequence, own);
+      void adapter.verifyOwnMessage!(message, this.#signal).catch(() => undefined).then(verified => {
+        if (!this.#signal?.aborted) this.store.finishEchoCheck(sequence, verified);
       }).catch(() => { if (!this.#signal?.aborted) console.error("DingTalk echo evidence could not be stored"); }).finally(() => {
         this.#echoChecks.delete(sequence);
         if (!this.#signal?.aborted) this.#onInboxAdded?.();
@@ -67,7 +67,7 @@ export class ChannelGateway {
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const adapter = this.#adapter(intent.channel);
     const { id, channel, conversationId, replySourceId } = intent;
-    const source = { replySourceId, originalReplyTo: intent.replyTo };
+    const source = { replySourceId, originalReplyTo: intent.replyTo, ...(channel === "dingtalk" && { submittedAt: Date.now() }) };
     const echoCheckUntil = channel === "dingtalk" && intent.text.trim() && !intent.file ? Date.now() + echoReceiptWindowMs : undefined;
     const uncertain: DeliveryReceipt = { id, channel, conversationId, state: "unknown", ...source };
     if (!this.store.reserve({ ...uncertain, ...(echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) })) {
@@ -83,7 +83,7 @@ export class ChannelGateway {
     const current = this.store.receipt(id);
     if (current?.messageId && !observed.messageId) return current;
     const awaitingId = !observed.messageId && (observed.state === "unknown" || observed.state === "pending");
-    const receipt = { ...observed, ...source,
+    const receipt = { ...observed, ...source, ...(source.submittedAt && { returnedAt: Date.now() }),
       ...(awaitingId && echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) };
     this.store.record(receipt);
     return receipt;
@@ -131,11 +131,37 @@ export class ChannelGateway {
   async readMessage(ref: Destination & {messageId: string}): Promise<InboundMessage | undefined> {
     const row = await this.#adapters.get(ref.channel)?.readMessage?.(ref);
     return row?.kind === "message" && row.channel === ref.channel && row.conversationId === ref.conversationId &&
-      row.messageId === ref.messageId ? row : undefined;
+      row.messageId === ref.messageId ? this.#historyMessage(row) : undefined;
+  }
+
+  async #historyMessage(row: InboundMessage): Promise<InboundMessage | undefined> {
+    if (row.kind !== "message") return row;
+    if (row.own) {
+      this.store.markOwn(row);
+      return row;
+    }
+    if (this.store.ownMessage(row)) return { ...row, own: true };
+    const adapter = this.#adapters.get(row.channel);
+    if (!row.sharedDws && !row.fromChannelAccount && (row.senderId || row.channel !== "dingtalk")) return row;
+    const stored = this.store.message(row.channel, row.conversationId, row.messageId)?.message;
+    if (stored?.verifiedInbound && stored.senderId === row.senderId) return { ...row, sharedDws: stored.sharedDws, fromChannelAccount: stored.fromChannelAccount };
+    const checked = await adapter?.verifyOwnMessage?.(row, this.#signal);
+    const verified = checked && this.store.resolveSharedSend(checked);
+    if (!verified) return;
+    if (verified.own) this.store.markOwn(verified);
+    return verified.own || this.store.ownMessage(row) ? { ...row, own: true } : verified;
   }
 
   async readHistory({ channel, conversationId }: Destination, from: number, to: number): Promise<InboundMessage[] | undefined> {
-    return this.#adapters.get(channel)?.history?.(conversationId, from, to);
+    const rows = await this.#adapters.get(channel)?.history?.(conversationId, from, to);
+    if (!rows) return;
+    const result: InboundMessage[] = [];
+    for (const row of rows) {
+      const verified = await this.#historyMessage(row);
+      if (!verified) throw new Error("Channel history ownership could not be verified");
+      result.push(verified);
+    }
+    return result;
   }
 
   async catchUp(channel: string, conversationId: string, initialFrom: number, through = Date.now()): Promise<number> {

@@ -76,7 +76,7 @@ test("web appends a verified self DM as receive-only without replacing existing 
   assert.ok(listeners[0]?.includes("configured-self"));
   for(let i=0;i<10 && inbound.length<2;i++) await new Promise(resolve=>setImmediate(resolve));
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(inbound,[{target:"verified-self-chat",human:true,own:false},{target:"verified-self-chat",human:false,own:true}]);
+  assert.deepEqual(inbound,[{target:"verified-self-chat",human:true,own:false},{target:"verified-self-chat",human:false,own:false}]);
   const send = await adapter.send({id: "no-send",channel:"dingtalk",conversationId:"verified-self-chat",text:"do not send"});
   assert.equal(send.state,"failed");
   assert.ok(!calls.some(args=>args.includes("+messages-send")));
