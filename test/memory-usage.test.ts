@@ -55,11 +55,24 @@ test("native memory counters count successful body reads and explicit searches, 
     const metrics = await api();
     assert.equal(metrics.readCount,1);
     assert.equal(metrics.searchCount,1);
+    const entry = k.readMemoryEntryUsage?.("entries/demo.md");
+    assert.equal(entry?.readCount,1);
+    assert.equal(entry?.searchCount,0,"a directory search is not attributed to an entry");
+    assert.equal(entry?.lastAccess.counter,"read");
+    assert.ok(entry?.lastAccess.at);
+    assert.equal(k.readMemoryEntryUsage?.("entries/old.md"),undefined,"no observations remain unknown");
+    const page = createWebAPI({ dataDir:f.dataDir, workspace:f.workspace, knowledge:k, options:{}, adapters:[] } as Parameters<typeof createWebAPI>[0]);
+    const rows = await page.api({path:"/evolution",method:"GET",query:new URLSearchParams("kind=memory"),base:"http://localhost",sessionId:"fixture",body:async()=>({})});
+    const data = (rows?.value as {items:{name:string;memoryUse?:typeof entry;memoryPath?:string}[]}).items;
+    assert.equal(data.find(x=>x.name==="Memory demo")?.memoryUse?.readCount,1);
+    assert.equal(data.find(x=>x.name==="Old record")?.memoryUse,undefined);
+    assert.ok(data.every(x=>x.memoryPath===undefined),"inventory paths remain private");
     assert.equal(metrics.trackingSince,"2026-12-14T16:01:00.000Z");
     usage.close();
     usage = new MemoryUsageStore(usagePath);
     assert.equal(usage.snapshot()?.readCount,1);
     assert.equal(usage.snapshot()?.searchCount,1);
+    assert.deepEqual(usage.snapshotEntry("entries/demo.md"),entry);
     assert.equal(usage.snapshot()?.trackingSince,"2026-12-14T16:01:00.000Z");
   } finally { usage.close(); }
 });

@@ -6,6 +6,9 @@ import type { PostToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 
 export type MemoryUsage = { readCount: number; searchCount: number; trackingSince: string; lastUsedAt: string | null };
 
+export type MemoryEntryUsage = { readCount: number; searchCount: number; lastAccess: {counter: "read"|"search"; at: string; provenance: null} };
+const entryKey = (path:string) => createHash("sha256").update(path).digest("hex");
+
 const beijingDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 
 export function countMemoryUpdatesToday(updatedAt: readonly string[], now = new Date()): number {
@@ -36,6 +39,19 @@ export class MemoryUsageStore {
         CREATE TABLE IF NOT EXISTS usage_markers (
           id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('read','search')), at TEXT NOT NULL
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS usage_entry_markers (
+          id TEXT PRIMARY KEY, entry_key TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('read','search')), at TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS usage_entry_totals (
+          entry_key TEXT PRIMARY KEY, reads INTEGER NOT NULL, searches INTEGER NOT NULL,
+          last_kind TEXT NOT NULL, last_used TEXT NOT NULL
+        ) STRICT;
+        CREATE TRIGGER IF NOT EXISTS increment_entry_usage AFTER INSERT ON usage_entry_markers BEGIN
+          INSERT INTO usage_entry_totals VALUES (NEW.entry_key, NEW.kind='read', NEW.kind='search', NEW.kind, NEW.at)
+          ON CONFLICT(entry_key) DO UPDATE SET reads=reads+excluded.reads, searches=searches+excluded.searches,
+            last_kind=CASE WHEN excluded.last_used >= last_used THEN excluded.last_kind ELSE last_kind END,
+            last_used=max(last_used,excluded.last_used);
+        END;
         CREATE TRIGGER IF NOT EXISTS increment_usage AFTER INSERT ON usage_markers BEGIN
           UPDATE usage_totals SET reads = reads + (NEW.kind='read'), searches = searches + (NEW.kind='search'),
             last_used = max(coalesce(last_used, NEW.at), NEW.at) WHERE singleton=1;
@@ -56,21 +72,46 @@ export class MemoryUsageStore {
     try {
       const [actualRoot, actualTarget] = await Promise.all([realpath(root), realpath(candidate)]);
       if (!inside(actualRoot, actualTarget)) return;
-      if (kind === "read") {
-        const key = relative(actualRoot, actualTarget).split(sep).join("/");
-        if (!/^(?:entries\/|categories\/[^/]+\/entries\/)[^/]+\.md$/.test(key)) return;
+      const key = relative(actualRoot, actualTarget).split(sep).join("/");
+      const isEntry = /^(?:entries\/|categories\/[^/]+\/entries\/)[^/]+\.md$/.test(key);
+      if (kind === "read" && !isEntry) return;
+      let body = isEntry;
+      if (body) {
         // A flat-library entry can be a secondary category index, not a body.
         if (key.startsWith("entries/") && /^- \[[^\r\n]+\]\(<\.\.\/categories\/[^/]+\/entries\/[^/]+\.md>\)/m
-          .test(await readFile(actualTarget, "utf8"))) return;
+          .test(await readFile(actualTarget, "utf8"))) body = false;
       }
+      if (kind === "read" && !body) return;
       const id = createHash("sha256").update(JSON.stringify([event.session_id, event.tool_use_id])).digest("hex");
-      this.#db.prepare("INSERT OR IGNORE INTO usage_markers(id,kind,at) VALUES (?,?,?)").run(id, kind, new Date().toISOString());
+      this.#db.exec("BEGIN IMMEDIATE");
+      try {
+        this.#db.prepare("INSERT OR IGNORE INTO usage_markers(id,kind,at) VALUES (?,?,?)").run(id, kind, new Date().toISOString());
+        if (body) this.bindRecordedEntry(id,kind,key);
+        this.#db.exec("COMMIT");
+      } catch (error) {
+        this.#db.exec("ROLLBACK");
+        throw error;
+      }
     } catch (error) {
       // The tool may have read a file just before removal. Do not guess its resolved path.
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       if (!this.#degraded) console.error("Memory usage recording failed");
       this.#degraded = true;
     }
+  }
+
+  // A replay may attach a resolved body to an already observed tool-call marker.
+  // This neither invents a historical call nor increments the top-level counts.
+  bindRecordedEntry(id:string,kind:"read"|"search",key:string) {
+    return this.#db.prepare("INSERT OR IGNORE INTO usage_entry_markers(id,entry_key,kind,at) SELECT id,?,kind,at FROM usage_markers WHERE id=? AND kind=?")
+      .run(entryKey(key),id,kind).changes;
+  }
+
+  snapshotEntry(path:string): MemoryEntryUsage | undefined {
+    if (this.#degraded) return;
+    const row=this.#db.prepare("SELECT reads readCount,searches searchCount,last_kind counter,last_used at FROM usage_entry_totals WHERE entry_key=?")
+      .get(entryKey(path)) as ({counter:"read"|"search";at:string;readCount:number;searchCount:number})|undefined;
+    return row && {readCount:row.readCount,searchCount:row.searchCount,lastAccess:{counter:row.counter,at:row.at,provenance:null}};
   }
 
   snapshot(): MemoryUsage | undefined {

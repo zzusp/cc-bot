@@ -556,11 +556,15 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const kind = query.get("kind");
       const { files, categories } = await inventory(knowledge.memoryIndexPath, knowledge.skillsDir,
         kind === "contact" ? knowledge.contactsIndexPath : undefined);
+      const withUsage=(row:(typeof files)[number])=>{
+        const memoryUse=row.memoryPath ? knowledge.readMemoryEntryUsage?.(row.memoryPath) : undefined;
+        return {...row.data,...(memoryUse && {memoryUse})};
+      };
       if (path !== "/evolution") {
         const row = files.find(x => x.data.id === path.split("/").at(-1) && (kind !== "contact" || x.data.kind === "contact"));
         if (!row) return webError(404, "EVOLUTION_CONTENT_UNAVAILABLE");
         if (row.data.revision !== query.get("revision")) return webError(409, "SESSION_PAGE_STALE");
-        return ok({ ...row.data, current: { text: row.text, updatedAt: row.data.updatedAt, revision: row.data.revision }, previous: null,
+        return ok({ ...withUsage(row), current: { text: row.text, updatedAt: row.data.updatedAt, revision: row.data.revision }, previous: null,
           comparison: { status: "no_previous", reason: "not_recorded", added: 0, removed: 0, lines: [] }, redacted: false });
       }
       const search = (query.get("q") ?? "").toLowerCase();
@@ -575,7 +579,9 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const memories = files.filter(x => x.data.kind === "memory");
       const usage = knowledge.readMemoryUsage();
       const skills = files.filter(x => x.data.kind === "skill").length;
-      return ok({ ...page(rows, offset, limit), limit, status: "ready", coverage: "bot-shared-current-state",
+      const pageRows=page(rows,offset,limit);
+      const byId=new Map(files.map(x=>[x.data.id,x]));
+      return ok({ ...pageRows, items:pageRows.items.map(row=>withUsage(byId.get(row.id)!)), limit, status: "ready", coverage: "bot-shared-current-state",
         memory: { categories, learning:ledger?.learning?.snapshot(), acceptedCount: memories.length, candidateCount: 0,
           todayUpdatedCount: countMemoryUpdatesToday(memories.map(x => x.data.updatedAt)),
           readCount: usage?.readCount ?? null, searchCount: usage?.searchCount ?? null,

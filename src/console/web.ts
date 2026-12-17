@@ -222,7 +222,7 @@ export async function inventory(memoryIndex: string, skillsDir: string, contacts
       contacts.set(file, row("contact", link.path, link.label, content, [], link));
     }
   }
-  return { categories, files: [...flat.values(), ...installed.filter(x => x !== undefined), ...contacts.values()] };
+  return { categories, files: [...[...flat].map(([file,row])=>({...row,memoryPath:relativeMemory(file)})), ...installed.filter(x => x !== undefined).map(row=>({...row,memoryPath:undefined})), ...[...contacts.values()].map(row=>({...row,memoryPath:undefined}))] };
 }
 
 

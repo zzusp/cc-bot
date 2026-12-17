@@ -5,7 +5,7 @@ import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { Role } from "../runtime.ts";
 import type { RolePrinciple } from "../turn.ts";
 import { openOperatorPrinciples } from "./operator-principles.ts";
-import type { MemoryUsage, MemoryUsageStore } from "./memory-usage.ts";
+import type { MemoryEntryUsage, MemoryUsage, MemoryUsageStore } from "./memory-usage.ts";
 import { validBody,entryPath,lessonPath } from "./review.ts";
 import { memoryBodyGuidance } from "./memory-body-guidance.ts";
 
@@ -33,6 +33,7 @@ export interface Knowledge {
   readMemoryIndex(): Promise<string>;
   findMemoryHints(message: string): Promise<string[]>;
   readMemoryUsage(): MemoryUsage | undefined;
+  readMemoryEntryUsage?(path:string): MemoryEntryUsage | undefined;
   observeContactSenders(senders: readonly { channel: string; id: string; name: string }[]): Promise<void>;
   refreshIndexes(): Promise<void>;
   saveLessons(changes:readonly RouterMemoryChange[]):Promise<WriteReceipt[]>;
@@ -495,6 +496,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
     readMemoryIndex: () => readFile(memoryIndexPath, "utf8"),
     skillsDir, refreshIndexes, saveLessons, stageRouterMemory, readContactsIndex, observeContactSenders, readPrinciples: () => readPrinciples(principlesPath),
     readMemoryUsage: () => usage?.snapshot(),
+    readMemoryEntryUsage: path => usage?.snapshotEntry(path),
     operatorPrinciples: openOperatorPrinciples(dataDir),
     session(role) {
       const router = role === "router";
