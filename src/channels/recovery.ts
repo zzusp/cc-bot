@@ -53,4 +53,3 @@ export function channelRecovery(signal: AbortSignal, { batch = 2, spacingMs = 40
 export function channelReconnectDelay(failures: number, jitter = Math.random()) {
   return Math.min(30_000, 1000 * 2 ** Math.min(5, Math.max(0, failures - 1))) + Math.floor(jitter * 1000);
 }
-

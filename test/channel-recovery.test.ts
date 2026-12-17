@@ -17,4 +17,3 @@ test("rapid reconnects back off and jitter separately",()=>{
  assert.equal(channelReconnectDelay(1,0),1000);assert.equal(channelReconnectDelay(3,0.5),4500);
  assert.equal(channelReconnectDelay(20,0.5),30500);
 });
-
