@@ -6,6 +6,7 @@ import type { ChannelAdapter } from "./channels/index.ts";
 import type { DingTalkSubscription } from "./channels/dingtalk.ts";
 import { openDingTalkSubscriptions } from "./channels/dingtalk-subscriptions.ts";
 import { startService } from "./service.ts";
+import { channelRecovery } from "./channels/recovery.ts";
 
 const env = process.env;
 const dataDir = resolve(env.CC_BOT_DATA_DIR ?? "data");
@@ -83,12 +84,15 @@ function loadDingTalkName(id: string) {
   }).catch(() => {}).finally(() => loadingNames.delete(id));
 }
 
+const recovery = channelRecovery(service.signal);
+const dingTalkStartupAt = Date.now();
+
 function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?: string, receiveOnly = false) {
   if (!ding) return;
-  const since = recoverFrom === undefined ? Date.now() : Date.parse(recoverFrom);
+  const since = recoverFrom === undefined ? dingTalkStartupAt : Date.parse(recoverFrom);
   if (!Number.isFinite(since)) throw new Error("DingTalk recoverFrom must be a timestamp, for example 2026-01-01T12:00:00Z.");
   const recover = "conversationId" in subscription
-    ? () => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since) : undefined;
+    ? () => recovery.recover(() => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since)) : undefined;
   void ding.adapter.listen(subscription, message => { service.channels.receive(message); }, {
     recover, exactTarget: receiveOnly, signal: service.signal,
     onConnection: connected => {
@@ -106,7 +110,7 @@ function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?:
     const adapter = ding.adapter;
     const target = { channel: adapter.id, conversationId: subscription.conversationId };
     const pollEvery = 15_000;
-    const started = Date.now();
+    const started = dingTalkStartupAt;
     let checkedThrough = started;
     let failed = false;
     // Independent of Router, and independent of pushes: a standalone card must also be received.
@@ -115,10 +119,12 @@ function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?:
       if (service.signal.aborted) return;
       setTimeout(() => {
         if (service.signal.aborted) return;
-        const through = Date.now();
-        const signal = AbortSignal.any([service.signal, AbortSignal.timeout(12_000)]);
-        void service.channels.recoverForwarded(target, Math.max(started, checkedThrough - 30_000), through, signal)
-          .then(() => { checkedThrough = through; failed = false; })
+        void recovery.recover(async () => {
+          const through = Date.now();
+          const signal = AbortSignal.any([service.signal, AbortSignal.timeout(12_000)]);
+          await service.channels.recoverForwarded(target, Math.max(started, checkedThrough - 30_000), through, signal);
+          checkedThrough = through;
+        }).then(() => { failed = false; })
           .catch(() => {
             if (!service.signal.aborted && !failed) console.error("DingTalk forwarded chat recovery failed");
             failed = true;
@@ -130,10 +136,10 @@ function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?:
 }
 
 if (ding) for (const subscription of ding.subscriptions)
-  startDingTalkListener(subscription, "conversationId" in subscription ? subscription.recoverFrom : undefined);
+  recovery.start(() => startDingTalkListener(subscription, "conversationId" in subscription ? subscription.recoverFrom : undefined));
 dingConfig?.start(row => {
   if (row.resolvedName) conversationNames.set(row.subscription.conversationId, row.resolvedName);
-  startDingTalkListener(row.subscription, row.savedAt, true);
+  recovery.start(() => startDingTalkListener(row.subscription, row.savedAt, true));
 });
 
 console.log("CC Bot running at", service.consoleUrl);

@@ -1,3 +1,4 @@
+import { channelReconnectDelay } from "./recovery.ts";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
@@ -423,10 +424,13 @@ export class DingTalkChannel implements ChannelAdapter {
       args.push(subscription.kind === "all-group" ? "user_im_message_receive_group_all" : "user_im_message_receive_o2o_all");
     }
     args.push("--flatten");
+    let failures = 0;
     while (!options.signal?.aborted) {
       let recover: Promise<void> | undefined;
+      let connectedSince: number | undefined;
       try {
         for await (const row of this.#transport.events(args, () => {
+          connectedSince ??= Date.now();
           options.onConnection?.(true);
           if (!options.recover) return;
           recover = (recover ?? Promise.resolve()).then(options.recover).then(() => undefined)
@@ -450,7 +454,8 @@ export class DingTalkChannel implements ChannelAdapter {
       }
       if (options.signal?.aborted) return;
       options.onConnection?.(false);
-      await pause(1000, undefined, { signal: options.signal }).catch(error => {
+      failures = connectedSince !== undefined && Date.now()-connectedSince >= 30000 ? 1 : failures+1;
+      await pause(channelReconnectDelay(failures), undefined, { signal: options.signal }).catch(error => {
         if (!options.signal?.aborted) throw error;
       });
     }
