@@ -154,3 +154,11 @@ test("memory reviewer confines native tools to shared files and requires a succe
   assert.equal(result.writes[0].status, "updated");
   assert.equal(result.reads, 1);
 });
+
+test("shared root and index paths identify the same entry without permitting traversal", async t=>{
+  const {k}=await fixture(t);
+  const results=await k.saveLessons([{entry:"memory/"+entry,text},{entry,text},{entry:"memory/../"+entry,text},{entry:"/memory/"+entry,text},{entry:"entries/category-tools-index.md",text}]);
+  assert.deepEqual(results.map(x=>x.status),["created","unchanged","rejected","rejected","rejected"]);
+  assert.equal(results[0].entry,entry);
+  assert.equal(results[0].revision,results[1].revision);
+});

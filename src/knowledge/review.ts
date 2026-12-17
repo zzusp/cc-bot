@@ -80,6 +80,8 @@ export function validBody(text: string) {
     )
   );
 }
+// SDK 原生工具可能返回以知识目录为起点的路径。只剥离精确的共享根前缀，保留后续严格校验。
+export const lessonPath = (path:string) => path.replace(/^memory\//, "");
 export const entryPath = /^(?:categories\/[a-z0-9][a-z0-9_-]{0,79}\/entries|entries)\/[a-z0-9][a-z0-9_-]{0,119}\.md$/;
 
 export async function applyDecision(k: Knowledge, d: Decision, evidence: Observation[], reads: Map<string, string>) {
@@ -93,7 +95,8 @@ export async function applyDecision(k: Knowledge, d: Decision, evidence: Observa
   const seen = new Set<string>(),
     refs = new Set(evidence.map((e) => e.id));
   const updates: RouterMemoryChange[] = d.changes.map((change) => {
-    const { entry, content, evidenceRefs, action } = change;
+    const { content, evidenceRefs, action } = change;
+    const entry = lessonPath(change.entry);
     const revision = reads.get(entry);
     if (
       !entryPath.test(entry) ||
