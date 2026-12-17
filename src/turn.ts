@@ -1,3 +1,4 @@
+import { outlineGuide } from "./reply-outline.ts";
 import { operationStageGuide } from "./operation-evidence.ts";
 import type { Role } from "./runtime.ts";
 
@@ -62,12 +63,13 @@ const outwardReplyContract = [
 
 const sharedReplyStyle = "Write like a teammate, not a work report. Answer the current message in the first sentence; say what changed or what to do next only if useful. Use a name only when it helps. For a simple update, e.g. 记下了。以后查发布记录就看发布页。 Keep routine readbacks, verification procedure and unrelated things you did not do out of the reply unless they answer the question or change the next action. Preserve exact facts and material limits.";
 const draftingGuide = [
+  outlineGuide,
   "Before submitting, check the draft against the latest request and corrections. Answer every material part in the recipient's language. Lead with the answer, decision or concrete blocker. Use plain words and short paragraphs; separate items only when their outcomes differ.",
   "Test each claim against a specific observation. Distinguish what I know, what I infer and what remains unknown. Keep useful numbers, dates, links and scope. Never turn an attempt into completion, a plan into a promise, or an internal handoff into delivery.",
   "Read the message as its recipient. Remove process narration, generic reassurance and defensive filler. If blocked, explain the impact and the smallest useful next step. Ask only for something this recipient can supply. On rejection, fix the cited gaps yourself and submit the changed draft for independent review. Preserve verified work; never repeat an operation for wording."
 ].join(" ");
 const replyDraftRole: Partial<Record<Role,string>> = {
-  work:"Write the first draft as the exact message the requester should receive, not a handoff to Review. Keep supporting evidence in internal fields and submit only the exact outward draft with separate private evidence for review.",
+  work:"After outlining, write the exact message the requester should receive, not a handoff to Review. Keep supporting evidence in internal fields and submit only the exact outward draft with separate private evidence for review.",
   router:"Write direct replies, acknowledgments and status updates as ready-to-send chat, before sending them for review. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
 };
 

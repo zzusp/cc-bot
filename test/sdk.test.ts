@@ -531,13 +531,13 @@ test("saved read-only Control result resumes on Router after restart without a s
       assert.doesNotMatch(current, /wrong placeholder|Unrelated ordinary chat/);
       received++;
       return { type: "tool_use", id: "toolu_control_reply", name: "StructuredOutput",
-        input: { action: "reply", text: "Original finding, verified" } };
+        input: { action: "reply", outline:{conclusion:"Original finding, verified"}, text: "Original finding, verified" } };
     }
     if (current.includes("Unrelated ordinary chat")) {
       assert.doesNotMatch(current, /control-handoff:|Original Control checked unique finding/);
       ordinaryRequests++;
       return { type: "tool_use", id: "toolu_ordinary_reply", name: "StructuredOutput",
-        input: { action: "reply", text: "Unrelated answer" }, hold: ordinaryRequests === 1 };
+        input: { action: "reply", outline:{conclusion:"Unrelated answer"}, text: "Unrelated answer" }, hold: ordinaryRequests === 1 };
     }
     assert.match(current,/Initialize the resident session/);
     return {type:"tool_use",id:"toolu_initialize",name:"StructuredOutput",input:{action:"ignore"}};
@@ -638,7 +638,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       const to=(system+all).match(/Your Thread Review is available at (cc-review-[a-f0-9]+)/)?.[1],
         ref=(system+all).match(/(review-request:[a-f0-9-]+) on the first line/)?.[1];
       assert.ok(to&&ref);
-      return {type:"tool_use",id:"toolu_work_review",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({candidate,evidence:"The signed fixture passed."}),summary:"Review fixture"}};
+      return {type:"tool_use",id:"toolu_work_review",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,evidence:"The signed fixture passed."}),summary:"Review fixture"}};
     }
     if (system.includes("You are a temporary reviewer")) {
       if(all.includes("toolu_fixture_result_return")) return {type:"text",text:"Verdict sent."};
@@ -764,7 +764,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
 });
 test("Router gets the index, but not profile bodies, in the first model request and after restart", { timeout: 60000 }, async t => {
   const f = await fixture(t, () => ({ type: "tool_use", id: "toolu_contacts_reply", name: "StructuredOutput",
-    input: { action: "reply", text: "Fixture reply" } }));
+    input: { action: "reply", outline:{conclusion:"Fixture reply"}, text: "Fixture reply" } }));
   const { openKnowledge } = await import("../src/knowledge/index.ts");
   const { startService } = await import("../src/service.ts");
   const knowledge = await openKnowledge(f.dataDir);
@@ -815,7 +815,7 @@ test("Router continues an open task through native foreground compaction and ser
   const retired = "retired-history-fixture-marker";
   const handoff = [task, decision, next].join("; ");
   const compose = (text: string, id: string, inputTokens?: number) =>
-    ({ type: "tool_use", id, name: "StructuredOutput", input: { action: "reply", text }, inputTokens });
+    ({ type: "tool_use", id, name: "StructuredOutput", input: { action: "reply", outline:{conclusion:text}, text }, inputTokens });
   const lookup = (file_path: string, id: string) =>
     ({ type: "tool_use", id, name: "Read", input: { file_path } });
   const last = (request: any) => JSON.stringify(request.messages.at(-1)?.content ?? "");
@@ -949,7 +949,7 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
         enteredOriginalWork.resolve();
       }
       return {type:"tool_use",id:"toolu_busy_review_"+round,name:"SendMessage",input:{to:flow.review.to,
-        message:flow.review.firstLine+"\n"+JSON.stringify({candidate,evidence:"Signed receipt."}),summary:"Check result"},
+        message:flow.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,evidence:"Signed receipt."}),summary:"Check result"},
         ...(taskId && {wait:releaseWork.promise})};
     }
     if(system.includes("You are a temporary reviewer")){
@@ -970,7 +970,7 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
     if(last.includes("Unrelated ordinary question")){
       ordinaryInModel.resolve();
       return {type:"tool_use",id:"toolu_unrelated_ordinary",name:"StructuredOutput",
-        input:{action:"reply",text:"Unrelated answer"},wait:releaseOrdinary.promise};
+        input:{action:"reply",outline:{conclusion:"Unrelated answer"},text:"Unrelated answer"},wait:releaseOrdinary.promise};
     }
     if(last.includes("toolu_busy_publish_") || last.includes("lead-dispatch:"))
       return {type:"tool_use",id:"toolu_busy_done_"+round,name:"StructuredOutput",input:{action:"ignore"}};
@@ -1046,7 +1046,7 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
 });
 
 test("saved model role reaches the official SDK on the next service start", {timeout:60000}, async t => {
-  const f=await fixture(t,()=>({type:"tool_use",id:"toolu_model_settings",name:"StructuredOutput",input:{action:"reply",text:"Fixture response"}}));
+  const f=await fixture(t,()=>({type:"tool_use",id:"toolu_model_settings",name:"StructuredOutput",input:{action:"reply",outline:{conclusion:"Fixture response"},text:"Fixture response"}}));
   const {openModelSettings}=await import("../src/console/model-settings.ts");
   const {startService}=await import("../src/service.ts");
   const cfg=openModelSettings(f.dataDir,f.env,f.model);
@@ -1074,7 +1074,7 @@ test("native resident Router grounds who-is-this in a contact added after the se
       assert.doesNotMatch(message, /SYNTHETIC_PRIVATE_CONTACT_ACCOUNT|unrelated-profile/);
     }
     return { type:"tool_use", id:"toolu_contact_live_"+n, name:"StructuredOutput",
-      input:{action:"reply",text:message.includes(question)?expected:"Fixture first turn."} };
+      input:{action:"reply",outline:{conclusion:message.includes(question)?expected:"Fixture first turn."},text:message.includes(question)?expected:"Fixture first turn."} };
   });
   const {startService} = await import("../src/service.ts");
   const delivered: Array<{text:string; replyTo?:string}> = [];
@@ -1155,9 +1155,16 @@ test("native Lead result points to the same transcript entry used by the task UI
 });
 
 test("direct Router reply is reviewed by a separate native SDK session", {timeout:30000}, async t => {
-  const f=await fixture(t,request=>JSON.stringify(request.messages.at(-1)).includes("Structured output provided successfully")
-    ? {type:"text",text:"Router draft returned."}
-    : {type:"tool_use",id:"toolu_direct",name:"StructuredOutput",input:{action:"reply",text:"Confirmed answer"}});
+  let corrected=false;
+  const f=await fixture(t,request=>{
+    const last=JSON.stringify(request.messages.at(-1));
+    if (last.includes("Structured output provided successfully")) return {type:"text",text:"Router draft returned."};
+    if (last.includes("First emit outline")) {
+      corrected=true;
+      return {type:"tool_use",id:"toolu_direct",name:"StructuredOutput",input:{action:"reply",outline:{recipient:"requester",conclusion:"Confirmed answer"},text:"Confirmed answer"}};
+    }
+    return {type:"tool_use",id:"toolu_no_outline",name:"StructuredOutput",input:{action:"reply",text:"Unplanned answer"}};
+  });
   const { CCApplication }=await import("../src/application.ts");
   const { ChannelGateway,ChannelStore }=await import("../src/channels/index.ts");
   const { TaskLedger }=await import("../src/ledger/index.ts");
@@ -1172,10 +1179,13 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
     channels.receive({channel:"fixture",conversationId:"direct-room",messageId:"direct-question",kind:"message",
       revision:"1",senderId:"requester",occurredAt:Date.now(),text:"What is the confirmed answer?"});
     await app.poll();
+    assert.ok(corrected,"SDK requires the author to outline before sending anything to Review");
     assert.deepEqual(replies,["Confirmed answer"]);
     assert.equal(ledger.tasks().length,0);
     const reviewer=f.requests.find(req=>JSON.stringify(req.system).includes("You are the independent outward reply reviewer"));
     assert.ok(reviewer);
+    assert.doesNotMatch(JSON.stringify(reviewer.messages),/Unplanned answer/);
+    assert.match(JSON.stringify(reviewer.messages),/Private outline .*requester.*Confirmed answer/);
     assert.match(JSON.stringify(reviewer.messages),/<message>Confirmed answer<\/message>/);
     assert.match(JSON.stringify(reviewer.system),/adversarial critic/);
     assert.ok(!reviewer.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.text);
@@ -1272,7 +1282,7 @@ test("the original Lead and Control exchange a scoped question and answer direct
           return {type:"text",text:finding+'\n<lead-disposition>{"action":"close","instruction":"No further evidence."}</lead-disposition>'};
         if(JSON.stringify(request.messages).includes("toolu_facts_review"))return {type:"text",text:"等待审核。"};
         return {type:"tool_use",id:"toolu_facts_review",name:"SendMessage",input:{to:review.to,summary:"Check the finding",
-          message:review.firstLine+"\n"+JSON.stringify({candidate:finding,evidence:"Control checked task receipts."})}};
+          message:review.firstLine+"\n"+JSON.stringify({outline:{conclusion:finding},candidate:finding,evidence:"Control checked task receipts."})}};
       }
       return {type:"tool_use",id:"toolu_direct_control_question",name:"Agent",input:{description:"Read scoped facts",subagent_type:"control-facts",prompt:question}};
     }
@@ -1362,7 +1372,7 @@ test("native outward review cannot approve a different draft than Lead selected"
       if(all.includes("toolu_wrong_candidate"))return {type:"text",text:final};
       return {type:"tool_use",name:"SendMessage",id:"toolu_wrong_candidate",input:{
         to:system.match(/Your Thread Review is available at (cc-review-\w+)/)![1],
-        message:system.match(/review-request:[\w-]+/)![0]+"\n"+JSON.stringify({candidate:"Wrong draft delivered to the reviewer.",evidence:"fixture"}),summary:"Check candidate"}};
+        message:system.match(/review-request:[\w-]+/)![0]+"\n"+JSON.stringify({outline:{conclusion:"Wrong draft delivered to the reviewer."},candidate:"Wrong draft delivered to the reviewer.",evidence:"fixture"}),summary:"Check candidate"}};
     }
     if(system.includes("You are a temporary reviewer")){
       if(last.includes("toolu_wrong_verdict"))return {type:"text",text:"Verdict sent."};
@@ -1429,6 +1439,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
       const body=typeof current?.content==="string"?current.content:current?.content?.map(item=>item.text??"").join("\n")??"";
       const ref=body.match(/reply-draft:([0-9a-f-]+)/)?.[1];
       const envelope=/^reply-draft:[^\n]+\r?\n(\{[^\n]*\})/m.exec(body)?.[1];
+      assert.equal(JSON.parse(envelope!).outline.conclusion,draft);
       const inquiry=envelope && JSON.parse(envelope).inquiryReview;
       const lead=inquiry?.lead ?? sys.match(/SendMessage to (cc-(?:progress-lead|inquiry)-[0-9a-f]+)/)?.[1];
       if(inquiry && !reviewerReferences.includes(ref!)){
@@ -1454,7 +1465,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
         input:{to:lead,message:"reply-verdict:"+ref+"\n"+JSON.stringify({accepted:reviewAccepted,reason:"Distinguish the historical attempt from the current account."}),summary:"Independent outward review"}};
     }
     if((sys.includes("task Lead handling a task message")||sys.includes("task Lead answering one progress inquiry")||sys.includes("task Lead checking current evidence"))&&sys.includes("reply-draft:")){
-      assert.match(sys,/first draft as the exact message the requester should receive/);
+      assert.match(sys,/After outlining, write the exact message the requester should receive/);
       if(last.includes("<cross-session-message")&&last.includes("router-inquiry:")) sawOriginalRouter=true;
       if(verification&&!all.includes(checkId)){
         assert.ok(request.tools?.some(tool=>tool.name==="Bash"));
@@ -1492,7 +1503,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
       const to=sys.match(/SendMessage to (cc-reply-review-[0-9a-f]+)/)?.[1],ref=sys.match(/Put (reply-draft:[0-9a-f-]+)/)?.[1];
       assert.ok(to&&ref&&all.includes(question));
       return {type:"tool_use",id:draftId,name:"SendMessage",
-        input:{to:kind==="task-message"?"cc-reply-review-deadbeef":to,message:(kind==="task-message"?"reply-draft:deadbeef":ref)+"\n"+JSON.stringify({text:draft,route:"current",evidence:"Scoped evidence for the reply.",...(kind==="native-verification" && {roundMemory:lesson})}),summary:"Draft for independent review"}};
+        input:{to:kind==="task-message"?"cc-reply-review-deadbeef":to,message:(kind==="task-message"?"reply-draft:deadbeef":ref)+"\n"+JSON.stringify({outline:{conclusion:draft},text:draft,route:"current",evidence:"Scoped evidence for the reply.",...(kind==="native-verification" && {roundMemory:lesson})}),summary:"Draft for independent review"}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:")) return {type:"tool_use",id:"toolu_native_no_reply",name:"StructuredOutput",input:{action:"ignore"}};
     if (inlineVerification && last.includes("router-decision:")) {
@@ -1766,7 +1777,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","closing","sel
       }
       if(all.includes("toolu_resumed_review"))return {type:"text",text:"已提交审核。"};
       assert.ok(last.includes(v.review.firstLine)&&last.includes(v.deliver.firstLine),"the resumed Lead receives the new contract with the actual native request: "+last.slice(0,3200)+" expected "+JSON.stringify(v));
-      return {type:"tool_use",id:"toolu_resumed_review",name:"SendMessage",input:{to:v.review.to,message:v.review.firstLine+"\n"+JSON.stringify({candidate:resumedCandidate,evidence:"Latest signed continuation fixture."}),summary:"Review current result"}};
+      return {type:"tool_use",id:"toolu_resumed_review",name:"SendMessage",input:{to:v.review.to,message:v.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:resumedCandidate},candidate:resumedCandidate,evidence:"Latest signed continuation fixture."}),summary:"Review current result"}};
     }
     if(resumedTask && last.includes(supplement) && !last.includes("<cross-session-message"))
       return {type:"tool_use",id:"toolu_resumed_plan",name:"StructuredOutput",input:{action:"work",taskId:resumedTask,instruction:"Record the updated signed observation."}};
@@ -1842,7 +1853,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","closing","sel
         writeFileSync(join(root,readdirSync(root)[0]!,file.name),"green");
       }
       requested=true;
-      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({candidate,artifact:file,evidence:"Signed fixture status output."}),summary:"Review signed fixture status"}};
+      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,evidence:"Signed fixture status output."}),summary:"Review signed fixture status"}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:"))return {type:"tool_use",id:"toolu_owned_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     const prepared=preparedRouterSend(request,"toolu_owned_assign");

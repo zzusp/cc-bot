@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { missingOutline, outlinedBeforeText, outlineSchema } from "../src/reply-outline.ts";
 import { formatRoleGuidance, formatTurn } from "../src/turn.ts";
 
 test("four role payloads separate host objectives from incoming text and supporting facts", () => {
@@ -42,7 +43,12 @@ test("Lead and Router use the same first-draft style and preserve distinct owner
     assert.match(prompt,/Write like a teammate, not a work report/);
     assert.match(prompt,/routine readbacks, verification procedure/);
   }
-  assert.match(work,/first draft as the exact message the requester should receive/);
+  for (const author of [work,router]) {
+    assert.match(author,/outline BEFORE text/);
+    assert.match(author,/recipient, purpose, conclusion, completed, reason, nextStep, owner, time/);
+  }
+  assert.doesNotMatch(review,/outline BEFORE text/);
+  assert.match(work,/After outlining, write the exact message the requester should receive/);
   assert.match(work,/Keep supporting evidence in internal fields/);
   assert.match(router,/direct replies, acknowledgments and status updates as ready-to-send chat/);
   assert.match(router,/send the reviewed wording unchanged/);
@@ -58,4 +64,19 @@ test("all role prompts share outward self-reference and account-state rules, inc
     assert.match(guidance, /question about the sign-in method is not an instruction/);
     assert.match(guidance, /official headless flows/);
   }
+});
+
+test("每条新回复都先起草，字段只取约定八项，空项不占位", () => {
+  const outline={recipient:"提问人",conclusion:"已合并"};
+  const decision={action:"reply",outline,text:"已合并。"};
+  assert.deepEqual(Object.keys(outlineSchema.properties),["recipient","purpose","conclusion","completed","reason","nextStep","owner","time"]);
+  assert.equal(missingOutline(decision),false);
+  assert.equal(missingOutline({action:"work",instruction:"核实记录"}),false);
+  assert.equal(missingOutline({text:"已合并",outline}),true);
+  assert.equal(missingOutline({action:"assist",assistance:{text:"请提供编号"}}),true);
+  assert.equal(missingOutline({decisions:[{decision},{decision:{text:"另一条"}}]}),true);
+  for(const bad of [null,{},[],{recipient:"用户",purpose:"答复"},{time:"待定"},{owner:"待确认"},{owner:" "},{impact:"大"},{evidence:"记录"},{completed:3}])
+    assert.equal(missingOutline({outline:bad,text:"已合并"}),true);
+  assert.ok(outlinedBeforeText({outline,candidate:"已合并。"},"candidate"));
+  assert.ok(!outlinedBeforeText({candidate:"先拼正文",outline},"candidate"));
 });

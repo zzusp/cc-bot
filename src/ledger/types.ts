@@ -28,7 +28,7 @@ export type OperationGoal = Exclude<OperationStage, "not-started">;
 export type WorkArtifact = { name: string; kind: "image" | "file" };
 export type ResultDelivery = { kind: "artifact" | "text"; source: SourceRef; revision: string };
 
-export type ReviewDecision = Pick<import("../application.ts").Decision, "action" | "text" | "artifact" | "instruction" | "followUp" | "assistance" | "blockedReport" | "blockedSummary" | "blockedOwnerRef">;
+export type ReviewDecision = Pick<import("../application.ts").Decision, "action" | "outline" | "text" | "artifact" | "instruction" | "followUp" | "assistance" | "blockedReport" | "blockedSummary" | "blockedOwnerRef">;
 
 export interface Task {
   id: string;
