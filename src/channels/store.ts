@@ -71,6 +71,15 @@ function entry(row: Row): InboxEntry {
 export class ChannelStore {
   readonly #db: DatabaseSync;
 
+  assistanceFallbackOverride(): string | null | undefined {
+    return (this.#db.prepare("SELECT channel_id FROM channel_assistance_setting WHERE singleton = 1").get() as
+      { channel_id: string | null } | undefined)?.channel_id;
+  }
+
+  saveAssistanceFallback(channelId: string | null): void {
+    this.#db.prepare("INSERT INTO channel_assistance_setting VALUES (1, ?) ON CONFLICT(singleton) DO UPDATE SET channel_id=excluded.channel_id").run(channelId);
+  }
+
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
     this.#db.exec(`
@@ -99,6 +108,9 @@ export class ChannelStore {
       );
       CREATE TABLE IF NOT EXISTS channel_intake_pause (
         channel TEXT PRIMARY KEY, after_sequence INTEGER NOT NULL, paused_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS channel_assistance_setting (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1), channel_id TEXT
       );
       CREATE TABLE IF NOT EXISTS channel_receipt (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS channel_receipt_message ON channel_receipt

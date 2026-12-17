@@ -565,3 +565,36 @@ test("one configured assistance fallback routes the named person privately and w
   assert.equal(ledger.task(task.id)?.followUp?.plan.kind,"person");
   assert.equal(sent.length,1);
 });
+
+import { createWebAPI } from "../src/console/web-api.ts";
+
+test("channel settings show the deployment default and persist a live UI override including Off", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-assist-settings-"));
+  const ledger = new TaskLedger(join(dir,"tasks.sqlite"));
+  const fixture = (id: string, outbound: boolean): ChannelAdapter => ({id,
+    async send() {assert.fail("changing settings must not send messages");},
+    ...(outbound && {async resolveDirectAssistanceRecipient(){assert.fail("changing settings must not contact people");}})});
+  const env = {CC_ASSISTANCE_FALLBACK_CHANNEL:"dingtalk"};
+  const adapters = [fixture("dingtalk",true),fixture("private-chat",true),fixture("fixer",false)];
+  function open() {
+    const store = new ChannelStore(join(dir,"channels.sqlite"));
+    const channels = new ChannelGateway({store,adapters});
+    const app = new CCApplication({dataDir:dir,workspace:dir,ledger,channels,env});
+    const {api} = createWebAPI({app,channels,ledger,adapters,dataDir:dir,workspace:dir,options:{env},knowledge:{skillsDir:dir}} as unknown as Parameters<typeof createWebAPI>[0]);
+    const call = async (method: string, value?: unknown) => (await api({method,path:"/settings/channels/assistance-fallback",
+      query:new URLSearchParams(),base:"http://127.0.0.1",sessionId:"test",body:async()=>value}))?.value;
+    return {store,app,call};
+  }
+  let f = open();
+  t.after(async()=>{f.store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  assert.deepEqual(await f.call("GET"),{channelId:"dingtalk",channels:["dingtalk","private-chat"]});
+  await assert.rejects(f.call("PUT",{channelId:"fixer"}),/ASSISTANCE_FALLBACK_CHANNEL_UNAVAILABLE/);
+  await assert.rejects(f.call("PUT",{channelId:[]}),/INVALID_ASSISTANCE_FALLBACK/);
+  assert.deepEqual(await f.call("PUT",{channelId:"private-chat"}),{channelId:"private-chat",channels:["dingtalk","private-chat"]});
+  assert.equal(f.app.assistanceFallbackSettings().channelId,"private-chat");
+  f.store.close();f=open();
+  assert.equal(f.app.assistanceFallbackSettings().channelId,"private-chat");
+  assert.deepEqual(await f.call("PUT",{channelId:null}),{channelId:null,channels:["dingtalk","private-chat"]});
+  f.store.close();f=open();
+  assert.equal(f.app.assistanceFallbackSettings().channelId,null);
+});

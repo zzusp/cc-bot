@@ -281,6 +281,17 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       return ok(page(rows, Math.min(offset, Math.floor(Math.max(rows.length - 1, 0) / limit) * limit), limit));
     }
     if (get && path === "/channels") return ok({ items: await listChannels() });
+    if (path === "/settings/channels/assistance-fallback" && (get || method === "PUT")) {
+      if (!get) {
+        const value = await body();
+        if (!value || typeof value !== "object" || !("channelId" in value) ||
+            (value.channelId !== null && (typeof value.channelId !== "string" || !value.channelId.trim())))
+          return webError(400, "INVALID_ASSISTANCE_FALLBACK");
+        if (!app.setAssistanceFallbackChannel(value.channelId))
+          return webError(422, "ASSISTANCE_FALLBACK_CHANNEL_UNAVAILABLE");
+      }
+      return ok(app.assistanceFallbackSettings());
+    }
     if (get && path === "/settings/channels") {
       const rows = await listChannels();
       return ok({ version: revisionOf(JSON.stringify(rows.map(x => x.channelId))),

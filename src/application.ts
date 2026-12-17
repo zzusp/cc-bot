@@ -2837,12 +2837,23 @@ export class CCApplication {
     return this.channels.privateRecipient(source.channel, requester.senderId, source.conversationId);
   }
 
+  assistanceFallbackSettings() {
+    const channels = this.channels.directAssistanceChannels();
+    const override = this.channels.store.assistanceFallbackOverride();
+    const configured = override === undefined ? (this.#options.env ?? process.env).CC_ASSISTANCE_FALLBACK_CHANNEL?.trim() : override;
+    return { channelId: configured && channels.includes(configured) ? configured : null, channels };
+  }
+
+  setAssistanceFallbackChannel(channelId: string | null): boolean {
+    if (channelId !== null && !this.channels.directAssistanceChannels().includes(channelId)) return false;
+    this.channels.store.saveAssistanceFallback(channelId);
+    return true;
+  }
+
   #assistanceFallback() {
-    const env = this.#options.env ?? process.env;
-    const channelId = env.CC_ASSISTANCE_FALLBACK_CHANNEL?.trim();
-    const coordinator = env.CC_ASSISTANCE_FALLBACK_RECIPIENT?.normalize("NFKC").trim();
-    return channelId && this.channels.directAssistanceChannels().includes(channelId)
-      ? { channelId, ...(coordinator && { coordinator }) } : undefined;
+    const { channelId } = this.assistanceFallbackSettings();
+    const coordinator = (this.#options.env ?? process.env).CC_ASSISTANCE_FALLBACK_RECIPIENT?.normalize("NFKC").trim();
+    return channelId ? { channelId, ...(coordinator && { coordinator }) } : undefined;
   }
 
   async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance): Promise<AssistanceRecipient | undefined> {

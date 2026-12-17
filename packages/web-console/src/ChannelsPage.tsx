@@ -332,6 +332,50 @@ function ChannelCardHealth({ item }: { item: Channel }) {
   </span>;
 }
 
+type AssistanceFallbackSettings = { channelId: string | null; channels: string[] };
+const assistanceChannelName = (id: string) => id === 'dingtalk' ? '钉钉私聊' : id === 'feishu' ? '飞书私聊' : id;
+
+function AssistanceFallback() {
+  const endpoint = '/settings/channels/assistance-fallback';
+  const resource = useResource<AssistanceFallbackSettings>(endpoint);
+  const fieldId = useId();
+  const [draft, setDraft] = useState<string | undefined>();
+  const [saved, setSaved] = useState<AssistanceFallbackSettings>();
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState(false);
+  const current = saved ?? resource.data;
+  const choice = draft ?? current?.channelId ?? '';
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !current || choice === (current.channelId ?? '')) return;
+    setBusy(true); setFeedback(''); setError(false);
+    try {
+      const result = await api<AssistanceFallbackSettings>(endpoint, { method: 'PUT', body: { channelId: choice || null } });
+      if (result.channelId !== (choice || null)) throw new Error('Fallback not confirmed');
+      setSaved(result); setDraft(undefined); setFeedback('已保存，即时生效。');
+    } catch {
+      setError(true); setFeedback('没能确认保存，刷新后先核对当前设置。');
+    } finally { setBusy(false); }
+  }
+  return <section aria-labelledby={fieldId + '-title'} className="form-stack">
+    <div className="section-heading"><div><h2 id={fieldId + '-title'}>求助兜底渠道</h2>
+      {current && <Badge tone={current.channelId ? 'info' : 'neutral'}>{current.channelId ? assistanceChannelName(current.channelId) : '未启用'}</Badge>}</div></div>
+    <p>没有合适的原渠道时，用这个渠道私聊明确的联系人。不会自动选人或改发群聊。</p>
+    {resource.error && !current && <Notice error={resource.error} onRetry={resource.refresh} />}
+    {!current && resource.loading && <Loading />}
+    {current && <form onSubmit={save} className="form-stack">
+      <label htmlFor={fieldId}>兜底渠道</label>
+      <select id={fieldId} value={choice} onChange={event => { setDraft(event.currentTarget.value); setFeedback(''); }} disabled={busy}>
+        <option value="">不启用</option>
+        {current.channels.map(id => <option key={id} value={id}>{assistanceChannelName(id)}</option>)}
+      </select>
+      <div><Button type="submit" variant="primary" busy={busy} disabled={choice === (current.channelId ?? '')}>保存</Button></div>
+      {feedback && <p role={error ? 'alert' : 'status'}>{feedback}</p>}
+    </form>}
+  </section>;
+}
+
 export default function ChannelsPage({ id, onConversationRenamed }: { id?: string; onConversationRenamed: () => void }) {
   const endpoint = id ? `/conversations/${encodeURIComponent(id)}` : null;
   const channels = useResource<{ items: Channel[] }>('/channels', 10000);
@@ -367,6 +411,7 @@ export default function ChannelsPage({ id, onConversationRenamed }: { id?: strin
       onPending={(channelId, pending) => setPendingIngress(previous => { const next = new Set(previous); if (pending) next.add(channelId); else next.delete(channelId); return next; })} />
     {channels.error && <Notice error={channels.error} onRetry={channels.refresh} stale={!!channels.data} />}
     {!channels.data && channels.loading ? <Loading /> : !channels.data && channels.error ? null : null}
+    <AssistanceFallback />
     <div className="channel-cards">{channelCards.map(item => {
       if (item === sharedDingTalk) return subscriptions.map(room => {
         const state = room.subscriptionState;
