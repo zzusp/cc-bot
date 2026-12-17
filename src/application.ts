@@ -331,6 +331,7 @@ function requesterReadyText(text: string): string {
 
 const userAuthorizationGuide = "An explicit request to sign in or renew is an action: continue the same task and check the provider-supported flow; a non-actionable hypothetical question alone does not start authorization. Use the verified account holder's authorized account and prefer that identity; a separate Bot account or delegated grant is not a prerequisite. Have the account holder personally complete login and verification. Place only the official user-facing challenge in the structured checkpoint for private delivery to that holder; keep credentials, machine tokens and session state in the official client. Do not work around the provider's verification. Verify the original attempt through the client, not another login. If the holder explicitly authorizes retaining that login, do not force sign-out; retaining a login does not authorize additional operations. Use approved in-cluster production read access only: no local connections or retained production connection configuration. Do not invent a link, completed approval, or verified access.";
 
+const assignmentContinuityGuide = "Before proposing or issuing an assignment, check the latest owner’s decision and existing work for the same deliverable. A screening list is a recommendation, not a new assignment. If a responsible person already assigned the work or asked you to take an existing item, continue that assignment with its current owner and scope; do not announce a second plan, create a duplicate, or ask them to choose again. Make a new assignment only for an uncovered deliverable actually requested. When coordinating, report just new findings, blockers, and next steps.";
 const leadTaskRecordName = "TASK.md";
 function leadTaskRecordGuide(path: string) {
   return "Lead round opening: read the single private task continuity file at " + JSON.stringify(path) +
@@ -2726,6 +2727,16 @@ export class CCApplication {
     } finally { if(!config.reviewer || !team.returned) abort.abort();dispatch.close(); }
   }
 
+  #relatedAssignmentFacts(task: Task, texts: readonly string[]): string[] {
+    if (!task.source) return [];
+    const refs = (text:string) => [...text.matchAll(/#(\d+)\b/g)].map(match=>match[1]);
+    const wanted = new Set([task.title,...texts].flatMap(refs));
+    if (!wanted.size) return [];
+    const related = this.ledger.tasksInScope(task.source).filter(item=>item.id!==task.id && refs(item.title).some(value=>wanted.has(value)))
+      .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).slice(0,8).map(item=>({id:item.id,title:item.title,phase:item.phase,owner:item.responsiblePerson?.name}));
+    return related.length ? ["Already recorded assignments in the same conversation (same reference is a clue, not proof of the same deliverable): "+JSON.stringify(related)] : [];
+  }
+
   #progressFacts(task: Task, source: SourceRef): string[] {
     if (!task.sources.some(item => inConversation(item, source))) return [JSON.stringify(taskIdentity(task))];
     const work = task.work, review = task.review;
@@ -3548,6 +3559,7 @@ export class CCApplication {
           inputs.some(entry => entry.message.channel === "web" && entry.message.senderId === "console-operator" &&
           entry.message.operatorTaskInput?.taskId === current.id);
         const carriedRequirements = [
+          ...this.#relatedAssignmentFacts(current,[original?.message.text??"",...priorUpdates.map(entry=>entry.message.text),...inputs.map(entry=>entry.message.text)]),
           ...(current.responsiblePerson ? ["Overall human owner: " + current.responsiblePerson.name + ". The task Lead remains the execution session."] : []),
           ...(current.responsibilityOwners?.length ? ["Task-specific owners (choose by the missing input, not by overall ownership): " + JSON.stringify(current.responsibilityOwners.map(({scope,name})=>({scope,name}))) + ". These are work assignments, not delivery permissions."] : []),
           ...(original && (inputs.length > 0 || priorUpdates.length > 0) && !activeSequences.has(original.sequence)
@@ -4685,7 +4697,7 @@ export class CCApplication {
         resume: isolatedReadback ? undefined : input.resume, forkSession: !isolatedReadback && input.forkSession, sessionName,
         relayOnly: !!input.relay || !!input.threadSend, threadSend: !!input.threadSend, readOnlyProgress: input.readOnlyProgress, readAttachments: input.readAttachments, replyReview: input.replyReview, nativeReplyPeer:input.nativeReplyPeer, liveVerification:input.liveVerification, reviewScope: input.reviewScope, resources: input.relay ? undefined : resources?.sdk,
         guidance: input.relay || input.threadSend ? undefined : formatRoleGuidance({ role, readOnlyProgress: input.readOnlyProgress,
-          guidance: [workTaskId && !input.readOnlyProgress && !input.liveVerification && leadTaskRecordGuide(join(workspace, leadTaskRecordName)), input.guidance].filter(Boolean).join("\n"),
+          guidance: [workTaskId && assignmentContinuityGuide, workTaskId && !input.readOnlyProgress && !input.liveVerification && leadTaskRecordGuide(join(workspace, leadTaskRecordName)), input.guidance].filter(Boolean).join("\n"),
           indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         agents: workTaskId ? { [workControlAgent]: {

@@ -2833,3 +2833,30 @@ test("Lead execution opens and updates one task record across a later scope chan
   assert.match(await readFile(recordPath!,"utf8"),/Owner: Cora/);
   assert.ok(!f.sent.some(s=>s.text.includes("TASK.md")));
 });
+
+test("handoff exposes existing issue work to a screening Lead without creating another assignment", {timeout:5000},async t=>{
+  let continued=false;
+  const f=await fixture(t,async(o,turn)=>{
+    if(o.role==="router") return result("router","",turn.message==="Riley already assigned #42. Record it, do not make another assignment."?
+      {action:"work",taskId:"screen",instruction:turn.message}:{action:"ignore"});
+    if(o.role==="review") return result("review","",{accepted:true,finalApproved:false,reason:"No new assignment requested."});
+    if(o.readOnlyProgress) return result("screen-lead","",{action:"close",instruction:"Screening already resolved; execution remains in the existing task."});
+    assert.match((turn.history??[]).join(" "),/Already recorded assignments.*implement.*Implement #42/);
+    continued=true;
+    return result("screen-lead","Riley already assigned the existing item; no new assignment is needed.");
+  });
+  const origin=message("screening","Screen the eligible requests.");
+  f.channels.receive(origin); await f.app.poll();
+  const ref={channel:origin.channel,conversationId:origin.conversationId,messageId:origin.messageId};
+  f.ledger.createTask({id:"screen",title:"Screen requests",source:ref});
+  f.ledger.record("screen",{kind:"link-session",role:"work",sessionId:"screen-lead"});
+  const source={...ref,messageId:"impl-source"};
+  f.ledger.createTask({id:"implement",title:"Implement #42",source});
+  f.ledger.record("implement",{kind:"start"});
+  f.channels.receive(message("assignment-known","Riley already assigned #42. Record it, do not make another assignment.","screening"));
+  await f.app.poll(); await f.app.waitForWork();
+  assert.equal(continued,true);
+  assert.equal(f.ledger.tasks().length,2);
+  assert.equal(f.ledger.task("implement")?.phase,"running");
+  assert.equal(f.sent.length,0);
+});
