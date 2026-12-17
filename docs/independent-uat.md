@@ -70,3 +70,7 @@ The task Lead starts an approved operation using the service’s official client
 使用 Node 24 和锁文件指定的 SDK。在持久化的实例目录中保留 tasks.sqlite、claude 和 knowledge，确保同一数据目录仅运行一个服务。首次启动会新增 learning 表和事件触发器，不扫描历史任务。升级前按常规流程留存一致的实例快照。不要复制业务会话或真实账号资料到测试目录。
 
 在已配置隔离模型访问的进程内运行 `node docs/acceptance/proactive-memory/scripts/native.ts`。脚本使用临时目录和随机规则，调用真实模型，未配置渠道。核对控制台进化页的复盘状态、重启恢复及模型用量。失败时按任务和错误分类检查会话文件、模型可用性或写入权限，禁止通过重放业务动作修复学习。
+
+### 送审时序核验
+
+无新增配置。用隔离账本与测试渠道运行一次延迟审核，核对原 Lead 的 peer 回信、后续动作和渠道回执。退稿后改稿应收到新标识的独立结论，缺字段的跟进计划须修正后落账。只看到入队或空闲通知不能判通过。

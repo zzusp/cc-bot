@@ -64,3 +64,7 @@ The default tests use local fixtures for channel transports and model responses.
 ## 主动记忆
 
 服务复用任务账本和 SDK 历史，按证据增量异步复盘。共享知识由实例目录统一维护。参见 [学习、纠正和验收](docs/knowledge.md#主动记忆) 和 [独立环境要求](docs/independent-uat.md)。
+
+## Lead 送审回信
+
+Lead 送审成功后，在 SDK 工具回调里等审核方发信或结束，最多 30 秒。只有原 Lead 收到匹配的原生回信才算消费。改稿沿用审核会话，使用新的回信标识。非最终结论需要跟进时，原 Lead 要给出类型、负责人、下一步和检查时间。
