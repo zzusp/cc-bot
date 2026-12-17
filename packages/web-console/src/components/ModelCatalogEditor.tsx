@@ -10,7 +10,7 @@ import {ProviderApiEditor} from './ProviderApiEditor';
 import {SecretEditor} from './SecretEditor';
 
 const pageSize=10;
-const referenceLabels:Record<string,string>={default:'默认模型','role:router':'Router','role:control':'Control','role:review':'临时审核','role:task':'任务执行','legacy:task':'任务默认配置','runtime:task':'当前任务默认配置','environment:router':'Router 环境变量','environment:task':'执行环境变量'};
+const referenceLabels:Record<string,string>={default:'默认模型','role:router':'Router','role:control':'Control','role:review':'Reviewer','role:task':'Lead','legacy:task':'任务默认配置','runtime:task':'当前任务默认配置','environment:router':'Router 环境变量','environment:task':'执行环境变量'};
 const referenceText=(values:string[])=>values.map(value=>referenceLabels[value]??'已有模型配置').join('、');
 const reasoningLevels=['low','medium','high','xhigh','max'] as const;
 const reasoningLabels:Record<string,string>={minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'};
