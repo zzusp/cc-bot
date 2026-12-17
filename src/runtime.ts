@@ -44,7 +44,7 @@ const roles = {
   },
   review: {
     tools: [...read, ...peer, ...parallel],
-    instructions: "You are a temporary reviewer. Check the result against the user's request. Return the verdict or concrete gap to the original Lead. Router delivers the approved external reply. " + coordinate
+    instructions: "You are a temporary reviewer. Check the result against the user's request. Return only the verdict and concrete findings to the original Lead. Never rewrite the draft or record memory. Router delivers the approved external reply. " + coordinate
   }
 } as const;
 
@@ -128,7 +128,7 @@ export function buildSessionOptions({
     ? "You are the original Thread teammate in a send-only turn. Use your own conversation history to write the peer handoff. Call native SendMessage to the specified teammate. Do not repeat the operation or request tools other than SendMessage."
     : relayOnly
     ? "You are " + ({work:"Lead",review:"Review",control:"Control",router:"Router"} as const)[role] + "'s internal publisher. The application selected the internal recipient. Call SendMessage with the supplied recipient and handoff reference, then stop after the native tool result."
-    : [outwardOnly ? "You are the independent outward reply reviewer. Review the proposed outward text against the facts. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts to decide the next step. Do not execute business actions or contact the channel during this decision." : profile.instructions, compactionGuidance(role), githubCapability, guidance].filter(Boolean).join("\n");
+    : [outwardOnly ? "You are the independent outward reply reviewer. Challenge the exact draft against the facts. Return only a verdict and concrete findings. Never write a replacement reply. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts to decide the next step. Do not execute business actions or contact the channel during this decision." : profile.instructions, compactionGuidance(role), githubCapability, guidance].filter(Boolean).join("\n");
   return {
     cwd: workspace,
     env: { ...sessionEnv, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },

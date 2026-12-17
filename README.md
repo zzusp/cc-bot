@@ -4,6 +4,12 @@ CC Bot is a new application that uses the official Claude Agent SDK as its only 
 
 原生交接时，Lead 随本轮消息收到任务上下文，Review 随送审稿收到原始要求与补充要求。协助到期后，Lead 可查询回复、续办或转请他人。文件只有在声明与审核通过的相对路径、类型都一致时才可交付。详见[模型请求规范](docs/MODEL-REQUEST-BODY.md)。这些变化不需要新的部署参数。
 
+## 回复起草和审核
+
+Router 负责直答，Lead 负责任务回复。原作者先写出能直接发送的完整草稿，单独提供证据。审核从最新要求、实际回执和收件人视角挑出有依据的问题，不改稿、不写记忆。通过后只能发送送审原文，拒绝时由原作者修订，新稿重新审核。
+
+默认测试外，可按下方真实模型测试的配置运行 `node --test test/live/reply-critique.ts`。测试固定一份夸大结果的错误初稿，真实模型负责审核、修订与复审，模拟渠道核对唯一发送的正文。会产生模型费用。
+
 ## Run locally
 
 Use Node.js 24.

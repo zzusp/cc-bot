@@ -101,7 +101,7 @@ function fixtureReplyReview(body: any): Record<string, any> {
     .replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&") : undefined);
   assert.ok(text);
   return {type:"tool_use",id:"toolu_reply_review",name:"StructuredOutput",
-    input:{accepted:true,text,reason:"Reply reviewed by its dedicated SDK session"}};
+    input:{accepted:true,reason:"Reply reviewed by its dedicated SDK session"}};
 }
 
 function fixtureThreadPeer(current: string): Record<string, any> {

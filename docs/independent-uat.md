@@ -47,6 +47,10 @@ The isolated image checks use synthetic responses and local transports. A live U
 
 The SDK retains and resumes the compacted transcript; Host does not add a compaction scheduler or replay the original history. Its [idle compaction setting](https://code.claude.com/docs/en/env-vars) is off; native foreground compaction remains enabled. Stable role guidance and knowledge paths are supplied as SDK system instructions, not copied into each turn. The loopback regression drives actual SDK compaction with simulated provider usage and a scripted summary, so it verifies the boundary, context continuity, and native file reads, not a particular live provider's threshold or summary quality.
 
+### 回复审核验证
+
+本次无需部署参数或数据迁移。独立环境按 README 运行真实模型回复回归，核实错误初稿被指出证据冲突、作者修订、独立复审、模拟渠道只收到通过的草稿。旧会话可能沿用旧提示，含不同替换正文的裁决不能授权发送，需由原作者重新提交审核。
+
 ### 真实模型压缩验证
 
 按 README 配置测试模型，运行 `node --test test/live/compact.ts`。使用官方 SDK、项目角色提示和隔离的合成输入，关闭工具。短用例执行原生 `/compact`，长用例仅在测试进程设置 100000 的自动压缩窗口并输入大量归档记录。必须收到对应的 `compact_boundary` 和 `PostCompact` 摘要，随后用相同会话 ID 重启 SDK，在不重发任务的情况下检查回答。模型计量或 SDK 版本不同可能使自动场景未达到触发条件，此时测试失败。不要用手动压缩或伪造用量替代。

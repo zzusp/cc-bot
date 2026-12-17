@@ -978,7 +978,7 @@ test("Lead uses linked request history to report the concrete blocker once via t
   assert.equal(f.ledger.task(taskId)?.delivery,undefined);
 });
 
-for(const finalApproved of [true,false]) test("an accepted independent finding saves one reusable lesson even before task completion: "+finalApproved, async t => {
+for(const finalApproved of [true,false]) test("only the Lead saves verified lessons, even before task completion: "+finalApproved, async t => {
   const first="Verify the source comparison", second="Check another source comparison";
   const lesson={entry:"comparison-source-key.md",text:"> Match both records by a stable ID before comparing fields.\n\nSummary: Match immutable IDs.\n\n**Why:** Names can repeat.\n\n**How to apply:** Join by stable ID."};
   const staged:unknown[]=[];
@@ -987,11 +987,11 @@ for(const finalApproved of [true,false]) test("an accepted independent finding s
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const knowledge=await (await import("../src/knowledge/index.ts")).openKnowledge(directory);
   let reviews=0, used=false;
-  const f=await fixture(t,async (options,turn)=>{
+  const f=await fixture(t,async (options,turn,observe)=>{
     if(options.role==="router")return result("router","",{action:"work",title:turn.message,instruction:turn.message});
     if(options.role==="review"){
       reviews++;
-      assert.match(options.guidance??"",/even if the task is still open/);
+      assert.doesNotMatch(options.guidance??"",/include memoryChanges/);
       return result("review","",{accepted:true,finalApproved:reviews===1?finalApproved:true,reason:"Confirmed the comparison method",...(reviews===1&&{memoryChanges:[lesson]})});
     }
     if(options.readOnlyProgress) return result("lead-follow-up","",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the planned export",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
@@ -1002,6 +1002,12 @@ for(const finalApproved of [true,false]) test("an accepted independent finding s
       assert.match(index,/comparison-source-key/);
       assert.ok(body.includes("Join by stable ID."));
       used=true;
+    }
+    if(turn.message===first){
+      const receiptId="verified-comparison";
+      observe?.({type:"assistant",message:{content:[{type:"tool_use",id:receiptId,name:"Read"}]}} as SDKMessage);
+      observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:receiptId,content:"Stable identifier observed."}]}} as SDKMessage);
+      return result("lead-"+turn.message,"Comparison verified.\n<round-memory>"+JSON.stringify({...lesson,receiptId})+"</round-memory>");
     }
     return result("lead-"+turn.message,"Comparison verified.");
   },undefined,undefined,undefined,undefined,undefined,false,{stageRouterMemory:async changes=>{
@@ -1501,26 +1507,26 @@ test("an interim verdict goes back to Lead decision and reuses this task's Contr
   assert.equal(router, 1);
 });
 
-for (const liveCheckRequested of [false,true]) test("outward review removes immaterial defensive disclaimers: " + liveCheckRequested, async t => {
+for (const liveCheckRequested of [false,true]) test("Router revises a rejected draft without hiding material limitations: " + liveCheckRequested, async t => {
   const draft="The repository says this is a task platform. I saved the platform entry and integration scope. I did not write to the platform. I could not check whether the current signed-in instance has webhooks.";
   const expected="The repository says this is a task platform. I saved the platform entry and integration scope." +
     (liveCheckRequested ? " I could not verify whether the current instance has webhooks because I could not access its integration settings." : "");
-  let reviewed=false;
-  const f=await fixture(t,async ({role})=>{
+  let reviewed=0;
+  const f=await fixture(t,async ({role}, turn)=>{
     assert.equal(role,"router");
-    return result("router","",{action:"reply",text:draft});
+    if(reviewed) assert.ok(turn.currentFacts?.some(x=>x.includes("unrelated negative")));
+    return result("router","",{action:"reply",text:reviewed?expected:draft});
   },undefined,undefined,undefined,async ({guidance},turn)=>{
     assert.match(guidance??"", /Omit defensive disclaimers/);
-    assert.match(guidance??"", /missing check actually limits the answer/);
-    assert.match(guidance??"", /remove the irrelevant sentence and approve/);
-    assert.match(guidance??"", /Rewrite report-like wording directly/);
+    assert.match(guidance??"", /adversarial critic/);
     assert.match(guidance??"", /routine readbacks/);
-    assert.equal(turn.message,draft); reviewed=true;
-    return result("reply-review","",{accepted:true,text:expected,reason:"Retained only limitations that answer the question."});
+    assert.equal(turn.message,reviewed?expected:draft);
+    reviewed++;
+    return result("reply-review","",{accepted:reviewed===2,reason:reviewed===1?"The unrelated negative hides the answer.":"Supported."});
   });
   f.channels.receive(message("scope-review",liveCheckRequested ? "Learn the platform and verify webhooks on this signed-in instance." : "Learn this platform and remember how to access it."));
   await f.app.poll();
-  assert.equal(reviewed,true);
+  assert.equal(reviewed,2);
   assert.deepEqual(f.sent.map(i=>i.text),[expected]);
 });
 
@@ -1927,7 +1933,7 @@ test("a quoted answer from an assistance recipient continues the original Lead, 
   assert.equal(f.ledger.receipt(f.sent[0]!.id)?.source.messageId,source.messageId);
 });
 
-test("Thread Review uses the result ownership specialist and can repair wording without rerunning Work", async t => {
+test("Lead writes the public result and Review checks ownership without rewriting", async t => {
   let executions=0, reviews=0;
   const f=await fixture(t,async (options,turn)=>{
     if(options.role==="router"){
@@ -1937,7 +1943,7 @@ test("Thread Review uses the result ownership specialist and can repair wording 
     if(options.role==="work"){
       assert.equal(options.agents?.["result-ownership-reviewer"],undefined);
       executions++;
-      return result("lead","原因无法确定。\n<review-evidence>Two fixture records match; the publish validation rejected the same missing field.</review-evidence>");
+      return result("lead","Two publish attempts failed validation because the same required field was missing.\n<review-evidence>Two fixture records match; the publish validation rejected the same missing field.</review-evidence>");
     }
     assert.equal(options.role,"review");
     reviews++;
@@ -1945,9 +1951,9 @@ test("Thread Review uses the result ownership specialist and can repair wording 
     assert.match(options.guidance ?? "",/invoke the native result-ownership-reviewer only if a concrete remaining question/i);
     assert.match(options.guidance ?? "",/Do not delegate merely because/);
     assert.match(options.guidance ?? "",/Optional unrelated findings do not block this result/);
-    assert.match(options.guidance ?? "",/fix requesterReply instead of reopening Work/);
+    assert.match(options.guidance ?? "",/adversarial critic/);
     assert.ok(turn.evidence?.some(x=>x.includes("Two fixture records match")));
-    return result("review","",{accepted:true,finalApproved:true,reason:"Recorded evidence supports a concrete reply.",requesterReply:"Two publish attempts failed validation because the same required field was missing."});
+    return result("review","",{accepted:true,finalApproved:true,reason:"Recorded evidence supports a concrete reply."});
   });
   f.channels.receive(message("ownership-source","Check the synthetic publish validation"));
   await f.app.poll();await f.app.waitForWork();
@@ -2158,7 +2164,7 @@ test("a quoted headless-login question carries the same requester's prior accoun
   assert.ok(f.sent.some(sent => sent.text === answer));
 });
 
-for (const mode of ["correct", "reject", "stale"] as const) test("a Lead self-check cannot send a task reply before independent text approval: " + mode, async t => {
+for (const mode of ["correct", "reject", "stale", "substitute"] as const) test("a Lead self-check cannot send a task reply before independent text approval: " + mode, async t => {
   const draft = "需要另找一个 Bot 账号。";
   const approved = "可以用你授权的账号。我还没发起登录，需要你本人确认。";
   let seen = 0;
@@ -2166,7 +2172,7 @@ for (const mode of ["correct", "reject", "stale"] as const) test("a Lead self-ch
   const f = await fixture(t, async (o,turn) => {
     if (o.role === "router") return result("router","",{action:"work",title:"说明登录方式",instruction:turn.message});
     assert.equal(o.role,"work","no independent task-result check needed for this example");
-    return result("lead",draft + "\n<lead-verified>Checked capabilities, no login started.</lead-verified>");
+    return result("lead",(mode==="correct"?approved:draft) + "\n<lead-verified>Checked capabilities, no login started.</lead-verified>");
   }, undefined, send => {
     if (send.id.endsWith(":delivery")) {
       assert.equal(seen,1);
@@ -2175,7 +2181,7 @@ for (const mode of ["correct", "reject", "stale"] as const) test("a Lead self-ch
     }
   }, undefined, async (o,turn) => {
     assert.equal(o.role,"review");
-    if (turn.message !== draft) return result("reply-review","",{accepted:true,text:turn.message,reason:"Initial acknowledgment"});
+    if (turn.message !== (mode==="correct"?approved:draft)) return result("reply-review","",{accepted:true,reason:"Initial acknowledgment"});
     assert.equal(o.resume,undefined,"reply review does not reuse Lead or its own result author");
     assert.equal(outbound,0);
     assert.match(turn.history?.join(" ") ?? "",/用我的账号/);
@@ -2183,7 +2189,7 @@ for (const mode of ["correct", "reject", "stale"] as const) test("a Lead self-ch
     if (mode === "stale") f.ledger.record(f.ledger.tasks()[0]!.id,{
       kind:"add-source", source:{...message("new-scope","",undefined)}, requirement:true
     });
-    return result("reply-review","",{accepted:mode!=="reject",text:mode==="reject"?"":approved,
+    return result("reply-review","",{accepted:mode!=="reject",...(mode==="substitute" && {text:approved}),
       reason:mode==="reject"?"Need the provider's supported account flow.":"Accounts and actual status checked"});
   });
   f.channels.receive(message("login-review-check","用我的账号，看看无头登录方式"));
@@ -2194,9 +2200,9 @@ for (const mode of ["correct", "reject", "stale"] as const) test("a Lead self-ch
   if (mode === "reject") assert.equal(f.ledger.tasks()[0]?.interruption?.reason,"reply-review-rejected");
 });
 
-for (const accept of [true,false]) test("Router direct answers use the same independent reply review without creating a task: " + accept, async t => {
-  const draft = "Bot 不能回答。";
-  const approved = "我能回答，今天可以用。";
+for (const accept of [true,false]) test("Router direct answers refuse reviewer substitution or rejection without creating a task: " + accept, async t => {
+  const draft = "今天可以用。";
+  const approved = "审核擅自替换的版本。";
   let reviewed=0;
   const f=await fixture(t,async(options)=>{
     assert.equal(options.role,"router");
@@ -2209,13 +2215,13 @@ for (const accept of [true,false]) test("Router direct answers use the same inde
     assert.equal(turn.message,draft);
     assert.match(options.guidance??"", /first person \(I or 我\)/);
     reviewed++;
-    return result("reply-review","",{accepted:accept,text:accept?approved:"",reason:accept?"Wording fixed":"Unsupported claim"});
+    return result("reply-review","",{accepted:accept,text:accept?approved:"",reason:accept?"Replacement":"Unsupported claim"});
   });
   f.channels.receive(message("direct-review","今天能用吗？"));
   await f.app.poll();
   assert.equal(reviewed,1);
   assert.equal(f.ledger.tasks().length,0);
-  assert.deepEqual(f.sent.map(s=>s.text),accept?[approved]:[]);
+  assert.deepEqual(f.sent,[],"neither a rejection nor an attempted replacement authorizes delivery");
 });
 
 for (const draftForFollowOn of [false,true]) test("acknowledges a meaningful outcome once and still answers a new question: " + draftForFollowOn, async t => {
@@ -2228,7 +2234,7 @@ for (const draftForFollowOn of [false,true]) test("acknowledges a meaningful out
       assert.ok(turn.history?.some(item => item.includes(outcome) && item.includes('"priorReplyConfirmed":true')));
     }
     if (turn.message === followOn && !draftForFollowOn) return result("router","",{action:"ignore"});
-    return result("router","",{action:"reply",text:turn.message === outcome ? "Thank you very much for your hard work."
+    return result("router","",{action:"reply",text:turn.message === outcome ? acknowledgment
       : turn.message === followOn ? "I will stop following it." : "Tomorrow."});
   },undefined,undefined,undefined,async (options,turn) => {
     reviews++;
@@ -2237,7 +2243,7 @@ for (const draftForFollowOn of [false,true]) test("acknowledges a meaningful out
       assert.ok(turn.history?.some(item => item.includes(outcome) && item.includes('"priorReplyConfirmed":true')));
       return result("reply-review","",{accepted:false,text:"",reason:"No new request or conclusion",noReplyNeeded:true});
     }
-    return result("reply-review","",{accepted:true,text:turn.message === "Tomorrow." ? turn.message : acknowledgment,reason:"Fits conversation"});
+    return result("reply-review","",{accepted:true,reason:"Fits conversation"});
   });
   for (const [id, text] of [["outcome",outcome],["follow-on",followOn],["question",question]]) {
     f.channels.receive(message(id!,text!));
@@ -2332,14 +2338,14 @@ for (const informational of [true,false]) test("reply review separates an enviro
     assert.match(o.guidance ?? "", /Do not ask the requester to run a command you can run/);
     observe?.(cast({type:"assistant",message:{content:[{type:"tool_use",id:"probe",name:"Bash",input:{command:"fixture-secret-probe"}}]}}));
     observe?.(cast({type:"user",message:{content:[{type:"tool_result",tool_use_id:"probe",content:"fixture-private-output",is_error:false}]}}));
-    return result("lead",draft+"\n<lead-verified>Only terminal availability was checked.</lead-verified>");
+    return result("lead",(informational?approved:draft)+"\n<lead-verified>Only terminal availability was checked.</lead-verified>");
   }, undefined, undefined, undefined, async (_,turn)=>{
-    if(turn.message!==draft)return result("reply-review","",{accepted:true,text:turn.message,reason:"Acknowledgment"});
+    if(turn.message!==(informational?approved:draft))return result("reply-review","",{accepted:true,reason:"Acknowledgment"});
     const facts=turn.currentFacts?.join("\n")??"";
     assert.match(facts,/Host-observed native tool receipts/);
     assert.match(facts,/"tool":"Bash","outcome":"tool-returned"/);
     assert.doesNotMatch(facts,/fixture-secret-probe|fixture-private-output|SDK-observed permission denials/);
-    return result("reply-review","",{accepted:informational,text:informational?approved:"",reason:informational?"A probe did not establish the provider refused":"The requested action was not started; check the supported confirmation surface before any new attempt"});
+    return result("reply-review","",{accepted:informational,reason:informational?"A probe did not establish the provider refused":"The requested action was not started; check the supported confirmation surface before any new attempt"});
   });
   f.channels.receive(message("official-login",informational?"查一下官方登录流程是怎么开始的":"发起官方登录，之后我来确认"));
   await f.app.poll(); await f.app.waitForWork();
@@ -2354,7 +2360,7 @@ for(const state of ["probe","waiting","verified"] as const)test("operation contr
   let outcomeReview=0;
   const f=await fixture(t,async(o,turn,observe)=>{
     if(o.role==="router")return result("router","",{action:"work",title:"Connect an external service",instruction:"Complete and verify the connection",operationGoal:"verified"});
-    if(o.role==="review"){outcomeReview++;return result("review","",{accepted:true,finalApproved:true,requesterReply:"Verified connection",reason:"Fixture verdict"});}
+    if(o.role==="review"){outcomeReview++;return result("review","",{accepted:true,finalApproved:true,reason:"Fixture verdict"});}
     if(o.readOnlyProgress){
       assert.match((turn.currentFacts??[]).join(" "),/Do not choose final delivery/);
       return result("original-lead","",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the named provider confirmation",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
@@ -2365,7 +2371,7 @@ for(const state of ["probe","waiting","verified"] as const)test("operation contr
     const operation=state==="probe"?{stage:"verified",nextOwner:"none",nextStep:"Treated a probe as completion",receiptId:"not-observed"}
       :state==="waiting"?{stage:"started",nextOwner:"requester",nextStep:"Confirm the provider prompt",receiptId:"observed-call"}
       :{stage:"verified",nextOwner:"none",nextStep:"Read back the resulting connection",receiptId:"observed-call"};
-    return result("original-lead","An outward result\n<operation-checkpoint>"+JSON.stringify(operation)+"</operation-checkpoint>\n<lead-verified>Not an independent check.</lead-verified>");
+    return result("original-lead","Verified connection\n<operation-checkpoint>"+JSON.stringify(operation)+"</operation-checkpoint>\n<lead-verified>Not an independent check.</lead-verified>");
   });
   f.channels.receive(message("operation-"+state,"Connect and verify this service."));
   await f.app.poll();await f.app.waitForWork();
@@ -2636,7 +2642,7 @@ test("recovery settles a repeated blocker without rerunning the unchanged operat
   assert.equal(f.ledger.tasks()[0]?.phase,"closed");
 });
 
-test("a verified client workflow is learned even if Lead omitted the marker and the task result is rejected",async t=>{
+test("verified Lead learning survives rejection without a reviewer writing memory",async t=>{
   const {openKnowledge}=await import("../src/knowledge/index.ts");
   const dir=await mkdtemp(join(tmpdir(),"cc-verify-learn-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -2649,7 +2655,7 @@ test("a verified client workflow is learned even if Lead omitted the marker and 
     if(o.role==="review"){
       if(turn.message==="Use the recorded client workflow.")return result("review","",{accepted:true,finalApproved:true});
       ++reviews;
-      assert.match(o.guidance??"",/preserve a new reusable lesson even if the task is still open and even if you reject the overall outcome/);
+      assert.doesNotMatch(o.guidance??"",/include memoryChanges/);
       return result("review","",{accepted:false,reason:"This specific account is not established, but the installed client's documented workflow is independently verified.",
         ...(reviews===1 && {memoryChanges:[lesson]})});
     }
@@ -2662,7 +2668,7 @@ test("a verified client workflow is learned even if Lead omitted the marker and 
     const receiptId="fixture-source-workflow";
     observe?.({type:"assistant",message:{content:[{type:"tool_use",id:receiptId,name:"Read"}]}} as SDKMessage);
     observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:receiptId,content:"The installed client source defines CONFIG = $HOME/.config/fixture/config.json."}]}} as SDKMessage);
-    return result("lead","The method and configuration directory are known, but the current account was not returned.");
+    return result("lead","The method and configuration directory are known, but the current account was not returned." + (reviews===0?"\n<round-memory>"+JSON.stringify({...lesson,receiptId})+"</round-memory>":""));
   },undefined,undefined,undefined,undefined,undefined,false,{stageRouterMemory:async changes=>{
     await knowledge.stageRouterMemory(changes);saved.resolve();
   }});

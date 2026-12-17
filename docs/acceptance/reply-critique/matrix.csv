@@ -1,0 +1,6 @@
+case,round-1,round-2
+application-assistance-turn,FAIL,PASS
+sdk-peer-windows-local,FAIL,NOT_RUN
+sdk-peer-linux-focused,NOT_RUN,PASS
+linux-full,NOT_RUN,PASS
+live-rejection-revision,NOT_RUN,PASS
