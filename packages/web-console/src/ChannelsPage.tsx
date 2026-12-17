@@ -410,7 +410,7 @@ export default function ChannelsPage({ id, onConversationRenamed }: { id?: strin
             <span className="channel-card-heading">
               <span aria-hidden="true" className="channel-symbol dingtalk"><RiGlobalLine size={21} /></span>
               <span className="channel-card-identity"><strong>{room.name || '未命名会话'}</strong><span>{channelTypeLabel(row)}</span></span>
-              <ChannelCardTag item={row} />{isFallback(item.channelId,room.id) && <Badge tone="info">兜底</Badge>}
+              <ChannelCardTag item={row} />{isFallback(item.channelId,room.id) && <Badge className="channel-card-tag" tone="info">兜底</Badge>}
             </span>
             <span className="channel-card-bottom"><ChannelCardHealth item={row} /></span>
           </button>
@@ -429,7 +429,7 @@ export default function ChannelsPage({ id, onConversationRenamed }: { id?: strin
         <span className="sr-only">查看渠道会话：</span>
         <span className="channel-card-heading"><span aria-hidden="true" className={`channel-symbol ${item.type === 'dingtalk-dws' ? 'dingtalk' : ''}`}><RiGlobalLine size={21} /></span>
           <span className="channel-card-identity"><strong>{name}</strong><span>{channelTypeLabel(item)}</span></span>
-          <ChannelCardTag item={item} />{isFallback(item.channelId) && <Badge tone="info">兜底</Badge>}
+          <ChannelCardTag item={item} />{isFallback(item.channelId) && <Badge className="channel-card-tag" tone="info">兜底</Badge>}
         </span>
         <span className="channel-card-bottom"><ChannelCardHealth item={item} /></span>
         {channelRecoveryError(item.runningErrorCode ?? item.errorCode) && <span className="channel-card-error">{channelRecoveryError(item.runningErrorCode ?? item.errorCode)}</span>}
