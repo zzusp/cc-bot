@@ -11,8 +11,19 @@ RUN mkdir -p /etc/ssl/certs \
     && node -p 'require("node:tls").getCACertificates("bundled").join("\n")' > /etc/ssl/certs/ca-certificates.crt
 WORKDIR /opt/cc-bot
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --include=optional \
+ARG NPM_REGISTRY=https://registry.npmjs.org
+RUN npm ci --omit=dev --include=optional --registry="$NPM_REGISTRY" --replace-registry-host=always \
     && ./node_modules/@anthropic-ai/claude-agent-sdk-linux-$(node -p process.arch)/claude --version
+ARG DEBIAN_MIRROR=https://deb.debian.org
+RUN sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends git gh \
+    && git --version && rm -rf /var/lib/apt/lists/*
+# Keep the default headless Chromium and its system libraries in the image.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
+    && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
+    && ln -s /opt/cc-bot/node_modules/playwright/cli.js /usr/local/bin/playwright \
+    && rm -rf /var/lib/apt/lists/*
 COPY src ./src
 COPY --from=web /opt/web/dist ./packages/web-console/dist
 COPY packages/web-console/licenses ./packages/web-console/licenses
@@ -20,5 +31,8 @@ RUN mkdir -p data && chown node:node data
 RUN test -f /usr/share/zoneinfo/Asia/Shanghai && ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
 ENV CC_BOT_DATA_DIR=/opt/cc-bot/data TZ=Asia/Shanghai
 USER node
+# Exercise the browser as the actual runtime user, without network access.
+COPY scripts/check-runtime-browser.mjs ./scripts/check-runtime-browser.mjs
+RUN git --version && gh --version && playwright --version && node scripts/check-runtime-browser.mjs
 EXPOSE 8040
 CMD ["node", "src/main.ts"]
