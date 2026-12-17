@@ -1,7 +1,7 @@
 import { withReplyReview } from "./fixtures/reply-review.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -193,9 +193,13 @@ test("the shared Bot profile is passed to the Router and its independent reply r
   const {openOperatorPrinciples} = await import("../src/knowledge/operator-principles.ts");
   const store = openOperatorPrinciples(dataDir);
   const profile = "The outward speaker is Fixture Agent.";
-  for (const [role, text] of [["bot", profile], ["router", "Private Router assignment policy."]] as const)
-    await store.save(role, { text, expectedVersion: (await store.read(role)).version });
-  const seen = new Map<string, { profile?: string; routerOnly?: string }>();
+  await store.save("bot", { text:profile, expectedVersion:(await store.read("bot")).version });
+  for (const role of ["router", "execution"]) {
+    const dir = join(dataDir, "config", role);
+    await mkdir(dir, {recursive:true});
+    await writeFile(join(dir,"AGENTS.md"), "Retired setting must not reach the model.");
+  }
+  const seen = new Map<string, string | undefined>();
   const outbound: string[] = [];
   const service = await startService({
     dataDir, workspace: dataDir,
@@ -204,7 +208,8 @@ test("the shared Bot profile is passed to the Router and its independent reply r
       return { ...intent, state: "sent", messageId: "confirmed-reply" };
     } }],
     async run(options, turn) {
-      seen.set(options.role, { profile: turn.botProfile, routerOnly: turn.operatorPrinciples });
+      seen.set(options.role, turn.botProfile);
+      assert.doesNotMatch(JSON.stringify(turn) + options.guidance, /Retired setting must not reach the model/);
       const text = "I'm back!";
       return { sessionId: options.role, text: "", durationMs: 1, usage: {inputTokens:0,outputTokens:0},
         output: options.role === "review" ? {accepted:true,text,reason:"The Bot is the subject"} : {action:"reply",text} };
@@ -214,8 +219,8 @@ test("the shared Bot profile is passed to the Router and its independent reply r
     service.channels.receive({ ...incoming("return"), text: "Fixture Agent is back!" });
     await reached(() => outbound.length === 1);
     assert.deepEqual(outbound, ["I'm back!"]);
-    assert.deepEqual(seen.get("router"), {profile,routerOnly:"Private Router assignment policy."});
-    assert.deepEqual(seen.get("review"), {profile,routerOnly:undefined});
+    assert.equal(seen.get("router"), profile);
+    assert.equal(seen.get("review"), profile);
   } finally {
     await service.close();
     await rm(dataDir, { recursive: true, force: true });

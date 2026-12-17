@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export type OperatorPrincipleRole = "router" | "bot";
+export type OperatorPrincipleRole = "bot";
 const limit = 65_536;
 
 export class OperatorPrinciplesError extends Error {
