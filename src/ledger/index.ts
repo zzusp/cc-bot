@@ -799,7 +799,7 @@ export class TaskLedger {
       case "created":
         return;
       case "add-source":
-        if (event.requirement || event.resultDelivery) task.requirementEventId = event.id;
+        if (event.requirement || event.resultDelivery || event.responsiblePerson || event.responsibilityOwners?.length) task.requirementEventId = event.id;
         if (!task.sources.some(source => sameSource(source, event.source))) {
           task.sources.push(event.source);
           task.source ??= event.source;
@@ -808,6 +808,13 @@ export class TaskLedger {
           (task.requirementSources ??= []).push(event.source);
         }
         if (event.resultDelivery) task.resultDelivery = event.resultDelivery;
+        if (event.responsiblePerson) task.responsiblePerson = event.responsiblePerson;
+        if (event.responsibilityOwners?.length) {
+          const key = (scope: string) => scope.normalize("NFKC").trim().toLowerCase();
+          const owners = new Map((task.responsibilityOwners ?? []).map(owner => [key(owner.scope), owner]));
+          for (const owner of event.responsibilityOwners) owners.set(key(owner.scope), owner);
+          task.responsibilityOwners = [...owners.values()];
+        }
         if (event.requirement && event.updatedTitle) task.title = event.updatedTitle;
         return;
       case "link-session":

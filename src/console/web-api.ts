@@ -103,6 +103,8 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
     : task.phase === "running" && !waiting ? task.candidateEventId && !owned ? "recovering" : "executing" : undefined;
   return {
     taskId: task.id, title: task.title, state: status, lifecycleStage, createdAt: task.createdAt, updatedAt: task.updatedAt,
+    responsiblePerson: task.responsiblePerson?.name,
+    responsibilityOwners: task.responsibilityOwners?.map(({scope,name})=>({scope,name})),
     pendingFollowUp: !!waiting,
     recoveryCheckAt: status !== "closed" && status !== "delivered" ? task.expectedAt ?? task.checkInAt : undefined,
     followUpPlan: waiting && { action: waiting.nextStep, owner: assistance?.recipientName ?? waiting.assignee, expectedAt: waiting.checkAt,

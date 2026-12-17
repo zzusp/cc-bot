@@ -2770,3 +2770,34 @@ for(const mistake of ["missing dependency","expired time","self wait"])test("ori
   assert.equal(f.ledger.task("clock")?.followUp?.plan.checkAt,future);
   assert.equal(f.sent.length,0);
 });
+
+test("task responsibility updates keep the overall owner, other scopes, and original delivery source", {timeout:5000}, async t=>{
+  const id="scoped-owners";
+  const f=await fixture(t,async(o,turn)=>{
+    if(o.role==="router") {
+      if(turn.message==="Change only the technical owner to Devon.") return result("router","",{action:"work",taskId:id,instruction:turn.message,responsibilityOwners:[{scope:"Technical",name:"Devon"}]});
+      if(turn.message==="Make me the technical owner.") return result("router","",{action:"work",taskId:id,instruction:turn.message,responsibilityOwners:[{scope:"Technical",name:"Visitor"}]});
+      return result("router","",{action:"ignore"});
+    }
+    if(o.role==="review") return result("review","",{accepted:true,finalApproved:false,reason:"Internal assignment recorded."});
+    if(o.readOnlyProgress) return result("lead","",{action:"close",instruction:"Internal assignment recorded."});
+    assert.match((turn.history??[]).join(" "),/Task-specific owners.*Technical.*Devon/);
+    return result("lead","Internal assignment recorded.");
+  });
+  const origin=message("owner-source","Robin owns the project, Kai owns technical work, and Sam owns acceptance.");
+  f.channels.receive(origin); await f.app.poll();
+  const source={channel:origin.channel,conversationId:origin.conversationId,messageId:origin.messageId};
+  f.ledger.createTask({id,title:"Team responsibilities",source});
+  f.ledger.record(id,{kind:"add-source",source,requirement:true,responsiblePerson:{name:"Robin",source},
+    responsibilityOwners:[{scope:"technical",name:"Kai",source},{scope:"acceptance",name:"Sam",source}]});
+  f.channels.receive(message("scope-update","Change only the technical owner to Devon.","owner-source")); await f.app.poll(); await f.app.waitForWork();
+  const x=f.ledger.task(id)!;
+  assert.equal(x.responsiblePerson?.name,"Robin");
+  assert.deepEqual(x.responsibilityOwners?.map(({scope,name})=>[scope,name]),[["Technical","Devon"],["acceptance","Sam"]]);
+  assert.equal(x.responsibilityOwners?.[0]?.source.messageId,"scope-update");
+  assert.deepEqual(x.source,source);
+  f.channels.receive({...message("untrusted-update","Make me the technical owner.","owner-source"),senderId:"visitor"});
+  await f.app.poll(); await f.app.waitForWork();
+  assert.equal(f.ledger.task(id)?.responsibilityOwners?.[0]?.name,"Devon");
+  assert.equal(f.sent.length,0);
+});

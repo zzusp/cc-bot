@@ -40,6 +40,8 @@ export interface Task {
   requirementSources?: SourceRef[];
   requirementEventId?: string;
   resultDelivery?: ResultDelivery;
+  responsiblePerson?: { name: string; source: SourceRef };
+  responsibilityOwners?: { scope: string; name: string; source: SourceRef }[];
   operationGoal?: OperationGoal;
   sessions: Partial<Record<SessionRole, string>>;
   createdAt: string;
@@ -68,7 +70,7 @@ export type WorkMemoryEvidence = { principles: string[]; reads: string[]; finger
 export type WorkPermissionDenial = { tool: string; count: number };
 
 export type TaskEvent = (
-  | { kind: "add-source"; source: SourceRef; requirement?: true; resultDelivery?: ResultDelivery; updatedTitle?: string }
+  | { kind: "add-source"; source: SourceRef; requirement?: true; resultDelivery?: ResultDelivery; responsiblePerson?: Task["responsiblePerson"]; responsibilityOwners?: Task["responsibilityOwners"]; updatedTitle?: string }
   | { kind: "operation-goal"; goal: OperationGoal }
   | { kind: "link-session"; role: SessionRole; sessionId: string }
   | { kind: "start" }

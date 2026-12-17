@@ -82,6 +82,8 @@ export type Decision = {
   correction?: { receiptId: string; replacement?: string };
   artifact?: WorkArtifact;
   resultDelivery?: ResultDelivery["kind"];
+  responsiblePerson?: string;
+  responsibilityOwners?: { scope: string; name: string }[];
   followUp?: FollowUp;
   assistance?: Assistance;
   controlAction?: ControlTaskOperation["action"];
@@ -144,6 +146,8 @@ const decisionSchema = {
       properties: { receiptId: { type: "string" }, replacement: { type: "string" } }, additionalProperties: false
     },
     artifact: artifactSchema,
+    responsiblePerson: { type: "string", description: "On an existing task, the named human explicitly appointed to own this work going forward. Record an explicit change here, not just in instruction. Never infer ownership from a mention or a request to ask someone for help." },
+    responsibilityOwners: { type: "array", description: "Explicit task-specific owners by responsibility, such as requirements, implementation, or acceptance. Use the requester’s scope labels. Changing one scope does not change the overall owner or reply recipient.", items: { type: "object", required: ["scope","name"], additionalProperties: false, properties: { scope:{type:"string"}, name:{type:"string"} } } },
     resultDelivery: { enum: ["artifact", "text"], description: "Current original requester explicitly requests an attachment back here or changes delivery to text only. Omit if unchanged." },
     followUp: {
       type: "object", required: ["kind", "nextStep", "assignee", "checkAt"],
@@ -342,7 +346,7 @@ function formatBlockedReply(decision: Decision | undefined): string | undefined 
 
 const assistanceContentGuide = "First check available sources. Ask for the smallest specific record, field, value or yes/no confirmation that resolves the gap. Identify the case and say what its answer will distinguish. This is not an ask for a general method: ask for an exact usable route only when access is the blocker. Keep the rest of the investigation with the Lead.";
 
-const externalAssistanceGuide = assistanceContentGuide + " External help requires an identified, reachable person. Use assist with the observed recipientRef or exact recipientName, concrete ask and deadline. Wait for a person only after confirmed delivery. Use follow_up only for an automatic event or agreed appointment after a confirmed report. "+assistGuide+" If no next action or reachable helper remains, choose close with blockedSummary; the host reports to the known owner or original requester without claiming the issue was fixed.";
+const externalAssistanceGuide = assistanceContentGuide + " Choose the person responsible for the specific missing input using the task assignments and verified contacts. The overall owner coordinates if no scoped owner is known. Ownership does not change who may receive the result. External help requires an identified, reachable person. Use assist with the observed recipientRef or exact recipientName, concrete ask and deadline. Wait for a person only after confirmed delivery. Use follow_up only for an automatic event or agreed appointment after a confirmed report. "+assistGuide+" If no next action or reachable helper remains, choose close with blockedSummary; the host reports to the known owner or original requester without claiming the issue was fixed.";
 
 const replyJudgment = "Read the current message, cited context and prior outcomes together. Answer a direct question, request, needed confirmation or undelivered result. A new request or material change needs handling; a follow-on with nothing new generally needs no reply.";
 const dispatchGuide = [
@@ -350,6 +354,7 @@ const dispatchGuide = [
   "Use authorized history when an older missing part of the conversation matters. Resolve references across recent messages or attachments. Ask one focused question only when the target remains unclear.",
   "Assign one whole matter to its original Lead. For an explicit request to execute now, select work with taskId and a concrete outcome. Recording, updating, or correcting reusable memory is an action, not a progress inquiry; assign the original Lead to read back and verify the saved entry and report what it records. If it is already correctly saved, verify it without writing a duplicate. Do not rerun the operation being remembered. Use task_verify when a matched task needs actual evidence to answer whether something succeeded or is true now, including a pointed follow-up asking why you have not checked it. For platform or repository research, assign the Lead to check documentation and authenticated sources. Do not answer directly from missing evidence or merely acknowledge a requester-supplied claim; the original Lead should verify before replying. A query-only check may use task_verify even if the previous task is closed; it does not reopen or repeat the original action. When someone follows up asking for a verification result, use task_progress only if a reliable completed check already answers that question. Otherwise use task_verify, even if the earlier task was closed. Use task_message for ambiguous updates. Do not send a direct Router reply as a substitute for the Lead checking the facts of an identified task. This distinction depends on the question and facts, not keywords. When new context resolves an earlier blocker, continue the original task. A changed goal can include updatedTitle for the same task; an update without a changed goal keeps its title.",
   "When the current input provides a native inquiry route for task_progress or task_verify, use it in this routing turn for that decision. Otherwise return a structured routing decision first; do not guess a Lead address. Use the supplied task and channel facts directly. If a matched task needs checks or history, assign its Lead; it may use its own Control. If there is no matching task and a concrete investigation is needed, assign one whole task, not a temporary Router Control.",
+  "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
   "When asked to stop existing work, close the matching tasks without claiming delivery. For correction or recall use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
   "For new tasks give a short, natural acceptance. Supply any supported completion estimate in expectedAt or estimateMinutes, not as prose in text; the service adds the local time. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
   "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record durable user corrections even without a remember request. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
@@ -415,6 +420,7 @@ const taskSummary = (task: Task) => ({
   id: task.id, title: task.title, status: task.phase, updatedAt: task.updatedAt,
   result: task.work?.result.slice(0, 2400), review: task.review,
   runtimePermissionDenials: task.work?.permissionDenials,
+  responsiblePerson: task.responsiblePerson?.name, responsibilityOwners: task.responsibilityOwners,
   closure: task.closure, followUp: task.followUp?.plan, interruption: task.interruption, resultDelivery: task.resultDelivery?.kind
 });
 const describe = (task: Task) => JSON.stringify(taskSummary(task));
@@ -2245,6 +2251,7 @@ export class CCApplication {
     } else if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: concreteTaskTitle(decision.title) ?? text.slice(0, 120), source });
+      task = this.#recordTaskAssignments(task, entry, decision);
       const resultDelivery = this.#requestedDelivery(task, entry, decision.resultDelivery);
       if (!isNew || resultDelivery) task = this.ledger.record(task.id, { id: operation + ":requirements",
         kind: "add-source", source, ...(!isNew && { requirement: true, updatedTitle: concreteTaskTitle(decision.updatedTitle) }), resultDelivery });
@@ -2339,6 +2346,36 @@ export class CCApplication {
       throw new Error("Router has not decided how to use the Control result");
     } else return false;
     return true;
+  }
+
+  #canRecordTaskOwnership(task: Task, entry: InboxEntry): boolean {
+    const source = sourceOf(entry), { message } = entry, original = task.source;
+    if (message.kind !== "message" || message.own || !message.senderId ||
+        !task.sources.some(ref => inConversation(ref, source)) ||
+        !this.channels.store.currentControlSource(entry.sequence)) return false;
+    const self = (this.#options.env ?? process.env).CC_DINGTALK_SELF_ID;
+    return (original?.channel === source.channel && this.#observedRecipient(original)?.senderId === message.senderId) ||
+      (source.channel === "dingtalk" && !!self && message.fromChannelAccount === true && message.senderId === self) ||
+      (source.channel === "web" && message.senderId === "console-operator" && message.operatorTaskInput?.taskId === task.id);
+  }
+
+  #recordTaskAssignments(task: Task, entry: InboxEntry, decision: Decision): Task {
+    const clean = (value?: string) => {
+      const name = value?.normalize("NFKC").trim();
+      return name && name.length <= 100 ? name : undefined;
+    };
+    const responsible = clean(decision.responsiblePerson), source = sourceOf(entry);
+    const responsibilityOwners = Array.isArray(decision.responsibilityOwners) ? decision.responsibilityOwners.flatMap(owner => {
+      const scope = typeof owner?.scope === "string" ? clean(owner.scope) : undefined;
+      const name = typeof owner?.name === "string" ? clean(owner.name) : undefined;
+      return scope && name ? [{ scope, name, source }] : [];
+    }) : [];
+    if ((!responsible && !responsibilityOwners.length) || !this.#canRecordTaskOwnership(task, entry)) return task;
+    const id = operationOf(entry) + ":task-assignment";
+    if (this.ledger.event(id)) return this.ledger.task(task.id) ?? task;
+    return this.ledger.record(task.id, { id, kind: "add-source", source, requirement: true,
+      ...(responsible && { responsiblePerson: { name: responsible, source } }),
+      ...(responsibilityOwners.length && { responsibilityOwners }) });
   }
 
   #requestedDelivery(task: Task, entry: InboxEntry, kind: Decision["resultDelivery"]): ResultDelivery | undefined {
@@ -2686,6 +2723,7 @@ export class CCApplication {
     const work = task.work, review = task.review;
     const observation = task.phase === "running" && !task.interruption ? this.#workObservations.get(task.id) : undefined;
     return [JSON.stringify({ ...taskIdentity(task), expectedAt: task.expectedAt, workRecordedAt: work?.at,
+      responsiblePerson: task.responsiblePerson?.name, responsibilityOwners: task.responsibilityOwners?.map(({scope,name})=>({scope,name})),
       report: work?.result.slice(0, 3200),
       nativeWorkObservation: observation?.sessionId === task.sessions.work ? observation : undefined,
       review: review && { accepted: review.accepted, finalApproved: review.finalApproved },
@@ -3502,6 +3540,8 @@ export class CCApplication {
           inputs.some(entry => entry.message.channel === "web" && entry.message.senderId === "console-operator" &&
           entry.message.operatorTaskInput?.taskId === current.id);
         const carriedRequirements = [
+          ...(current.responsiblePerson ? ["Overall human owner: " + current.responsiblePerson.name + ". The task Lead remains the execution session."] : []),
+          ...(current.responsibilityOwners?.length ? ["Task-specific owners (choose by the missing input, not by overall ownership): " + JSON.stringify(current.responsibilityOwners.map(({scope,name})=>({scope,name}))) + ". These are work assignments, not delivery permissions."] : []),
           ...(original && (inputs.length > 0 || priorUpdates.length > 0) && !activeSequences.has(original.sequence)
             ? ["Original task request: " + original.message.text] : []),
           ...priorUpdates.map(entry => (priorAttempt === "expired" && entry.message.occurredAt < Date.parse(previousChallenge!.expiresAt)
