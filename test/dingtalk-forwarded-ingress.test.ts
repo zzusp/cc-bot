@@ -60,6 +60,7 @@ test("a card missing from native push enters the inbox from its own history with
       async *events() {},
     } });
     const gateway = new ChannelGateway({ store, adapters: [adapter], onInboxAdded: () => { wake++; } });
+    store.reserve({...target,id:"sent-card",state:"sent",messageId:"bot-card"});
     const from = moment - 1000, through = moment + 1000;
     await assert.rejects(gateway.recoverForwarded(target, from, through), /history was not returned completely/);
     assert.equal(gateway.nextBatch(20).length, 0);

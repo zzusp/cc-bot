@@ -33,6 +33,8 @@ export interface InboundMessage extends Destination {
   reaction?: { name: string; operation: string };
   own?: true;
   fromChannelAccount?: true;
+  verifiedInbound?: true;
+  sharedDws?: true;
 }
 
 export interface InboxEntry {
@@ -97,6 +99,8 @@ export interface DeliveryReceipt extends Destination {
   replySourceId?: string;
   sentText?: string;
   echoCheckUntil?: number;
+  submittedAt?: number;
+  returnedAt?: number;
   originalReplyTo?: string;
   providerId?: string;
   reason?: string;
@@ -139,7 +143,7 @@ export interface ChannelAdapter {
   resolveDirectAssistanceRecipient?(name: string, signal?: AbortSignal): Promise<AssistanceRecipient | undefined>;
   privateRecipient?(recipientId: string, preferredConversationId: string): AssistanceRecipient | undefined;
   history?(conversationId: string, from: number, to: number, signal?: AbortSignal): Promise<InboundMessage[]>;
-  verifyOwnMessage?(message: InboundMessage, signal?: AbortSignal): Promise<boolean>;
+  verifyOwnMessage?(message: InboundMessage, signal?: AbortSignal): Promise<InboundMessage | undefined>;
   discoverResources?(source: Omit<ReceiveResource, "attachment">): Promise<Attachment[]>;
   receiveResource?(resource: ReceiveResource): Promise<Uint8Array>;
 }
