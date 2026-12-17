@@ -82,7 +82,9 @@ test("missing review goes to the same Lead read-only, then Review uses the exist
     if (options.role === "work") {
       assert.equal(options.resume,"original-lead");
       assert.equal(options.readOnlyProgress,true);
-      assert.match(turn.objective,/existing Work result/);
+      assert.equal(turn.objective,"Continue the original task.");
+      assert.equal(JSON.parse(turn.message).reason,"unreviewed-result");
+      assert.ok(turn.evidence?.includes("Latest Work findings: Saved and verified"));
       return {sessionId:"original-lead",text:"",durationMs:1,output:{action:"review"}};
     }
     assert.equal(options.role,"review");
@@ -122,7 +124,8 @@ test("an untracked running task stays unresolved even if the audit model asks to
     assert.equal(options.role,"work");
     assert.equal(options.resume,"original-task");
     assert.equal(options.readOnlyProgress,true);
-    assert.match(turn.objective,/Do not start Work on this audit notice/);
+    assert.equal(turn.objective,"Continue the original task.");
+    assert.equal(JSON.parse(turn.message).reason,"unknown-effect");
     inspections++;
     return {sessionId:"original-task",text:"",durationMs:1,output:{action:"work",instruction:"Retry the prior step"}};
   })});
