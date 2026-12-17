@@ -70,6 +70,20 @@ export function createWebChannel(store: ChannelStore, dataDir: string): ChannelA
 const taskFilter = (task: Task, recovering: boolean) => task.phase === "closed" || task.phase === "delivered" ? "finished"
   : task.followUp || task.interruption && !recovering ? "follow-up" : "progressing";
 
+function projectTaskResult(task: Task) {
+  const { work, review, reviewDisposition } = task;
+  if (!work) return;
+  // Display the text adopted by Lead for this candidate, not its pre-review draft.
+  const adopted = (task.phase === "closed" || task.phase === "delivered") &&
+    !work.operation?.authorization && review?.accepted &&
+    review.requirementEventId === task.requirementEventId &&
+    reviewDisposition?.workEventId === work.eventId &&
+    reviewDisposition.reviewId === (review.eventId ?? work.eventId + ":legacy-review:" + review.at)
+    ? reviewDisposition.nativeReviewedText : undefined;
+  const summary = adopted || work.result;
+  return { summary, transcriptEntryId: summary === work.result ? work.transcriptEntryId : undefined };
+}
+
 function projectTask(task: Task, executionMilliseconds: number | null, ledger: TaskLedger, owned: boolean, recovering: boolean) {
   const waiting = task.followUp?.plan;
   const assistance=waiting?.kind==="person" ? ledger.receipt(waiting.receiptId)?.assistance : undefined;
@@ -95,7 +109,7 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
       ...(typeof condition==="string" && condition.trim() && {waitingFor:condition.trim()}),
       ...(waiting.kind === "prerequisite" && { waitKind: "prerequisite", waitingFor: waiting.taskId }) },
     closeReason: closeReason && closeReason + reportStatus, closedAt: task.closure?.at,
-    result: task.work && { summary: task.work.result, transcriptEntryId: task.work.transcriptEntryId },
+    result: projectTaskResult(task),
     session: task.sessions.work && { sessionId: task.sessions.work, role: "execution", status: recovering || task.phase === "running" && !waiting && !task.interruption ? "running" : "idle" },
     durations: {
       observedAt: new Date().toISOString(),
@@ -556,10 +570,10 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const kind = query.get("kind");
       const { files, categories } = await inventory(knowledge.memoryIndexPath, knowledge.skillsDir,
         kind === "contact" ? knowledge.contactsIndexPath : undefined);
-      const withUsage=(row:(typeof files)[number])=>{
-        const memoryUse=row.memoryPath ? knowledge.readMemoryEntryUsage?.(row.memoryPath) : undefined;
-        return {...row.data,...(memoryUse && {memoryUse})};
-      };
+      const entryUsage = (row: (typeof files)[number]) =>
+        row.memoryPath ? knowledge.readMemoryEntryUsage?.(row.memoryPath) : undefined;
+      const withUsage = (row: (typeof files)[number], memoryUse = entryUsage(row)) =>
+        ({ ...row.data, ...(memoryUse && { memoryUse }) });
       if (path !== "/evolution") {
         const row = files.find(x => x.data.id === path.split("/").at(-1) && (kind !== "contact" || x.data.kind === "contact"));
         if (!row) return webError(404, "EVOLUTION_CONTENT_UNAVAILABLE");
@@ -579,9 +593,19 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const memories = files.filter(x => x.data.kind === "memory");
       const usage = knowledge.readMemoryUsage();
       const skills = files.filter(x => x.data.kind === "skill").length;
-      const pageRows=page(rows,offset,limit);
-      const byId=new Map(files.map(x=>[x.data.id,x]));
-      return ok({ ...pageRows, items:pageRows.items.map(row=>withUsage(byId.get(row.id)!)), limit, status: "ready", coverage: "bot-shared-current-state",
+      const byId = new Map(files.map(x => [x.data.id, x]));
+      const memoryOrder = kind === "memory" && query.get("sort") === "usage";
+      const usageById = new Map(memoryOrder ? rows.map(row => [row.id, entryUsage(byId.get(row.id)!)] as const) : []);
+      if (memoryOrder) {
+        const direction = query.get("direction") === "asc" ? 1 : -1;
+        rows.sort((a, b) => {
+          const x = usageById.get(a.id)?.readCount, y = usageById.get(b.id)?.readCount;
+          if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined) || a.id.localeCompare(b.id);
+          return direction * (x - y) || a.id.localeCompare(b.id);
+        });
+      }
+      const pageRows = page(rows, offset, limit);
+      return ok({ ...pageRows, items: pageRows.items.map(row => withUsage(byId.get(row.id)!, usageById.get(row.id))), limit, status: "ready", coverage: "bot-shared-current-state",
         memory: { categories, learning:ledger?.learning?.snapshot(), acceptedCount: memories.length, candidateCount: 0,
           todayUpdatedCount: countMemoryUpdatesToday(memories.map(x => x.data.updatedAt)),
           readCount: usage?.readCount ?? null, searchCount: usage?.searchCount ?? null,
