@@ -236,11 +236,12 @@ for (const timely of [false, true]) test("assistance deadline " + (timely ? "con
     checked++;
     assert.equal(role,"work");
     assert.equal(resume,"original-work");
-    assert.match(turn.objective,/one assistance deadline has arrived/);
+    assert.equal(turn.objective,"Continue the original task.");
+    assert.equal(JSON.parse(turn.message).kind,"follow-up");
     if(checked===1) {
       assert.equal(reads,0,"patrol wakes original Lead without reading provider evidence");
       assert.match(JSON.stringify(turn.history),/Alice owns database questions/);
-      assert.match(turn.objective,/current task and linked messages for a named person/);
+      assert.ok(turn.currentFacts?.some(x=>x.includes("Recorded request and deadline")));
       assert.ok(!(turn.currentFacts??[]).some(x=>x.includes("Verified fixture evidence")));
       return decision({action:"control",instruction:"Check the bound recipient conversation for a new result."});
     }
@@ -254,7 +255,7 @@ for (const timely of [false, true]) test("assistance deadline " + (timely ? "con
     assert.match(evidence,/示例同事/);
     assert.match(evidence,/迁移前的角色.*当前报表权限/);
     assert.match(evidence,/只读入口登录未完成/);
-    assert.match(turn.objective,/tell the task owner what kind of person and specific information are needed/);
+    assert.doesNotMatch(turn.objective,/tell the task owner|choose close|Use assist/i);
     assert.match(guidance ?? "", /first person \(I or 我\)/);
     return decision({action:"close",blockedSummary:{blocker:"我请示例同事 18:30 前核对，到点还没收到迁移前的角色和当前报表权限。",ask:""}});
   })});
@@ -412,7 +413,8 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume},turn)=>{
     assert.equal(role,assigned ? "work" : "router");
     if (assigned) assert.equal(resume,"the-original-lead");
-    assert.match(turn.objective,/minute ledger audit/);
+    assert.equal(turn.objective,"Continue the original task.");
+    assert.equal(JSON.parse(turn.message).kind,"interruption");
     assert.ok(turn.evidence?.some(line=>line.includes("No confirmed delivery")));
     assert.ok(turn.evidence?.some(line=>line.includes("unknown-audit-help")));
     if(++pass===1) return decision({action:"reply",text:"I checked"});
@@ -503,7 +505,8 @@ test("original Lead replaces an unconfirmed timer with reviewed assistance to a 
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async(options,turn)=>{
     assert.equal(options.resume,"original-lead");
     if(++calls===1)return decision({action:"follow_up",followUp:{kind:"time",assignee:"Lead",nextStep:"Check permissions",checkAt:"2090-01-01T00:00:00Z"}});
-    assert.match(turn.objective,/Use assist/);
+    assert.equal(turn.objective,"Continue the original task.");
+    assert.ok(turn.currentFacts?.some(x=>x.includes("The proposed follow-up was not recorded")));
     return decision({action:"assist",assistance:{recipientName:"Alice",text:"Please confirm the service access grant.",checkAt:"2090-01-01T00:00:00Z",nextStep:"Verify access"}});
   })});
   t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});

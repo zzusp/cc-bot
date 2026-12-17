@@ -1005,9 +1005,8 @@ export class CCApplication {
         const schema = { ...reviewDispositionSchema, properties:{...reviewDispositionSchema.properties,
           action:{enum:[savedResultNeedsReview ? "review" : "work", "close", "follow_up", "assist",
             ...(lookupCompleted ? [] : ["control"])]}}};
-        const guidance="This is the original ledger breakpoint reminder. Use the original request, subsequent task messages, and the verified results. Choose an available action in the decision schema. Use control-facts for recorded task facts. If a saved result needs review, preserve it without executing it again. If notifying the requester, draft the exact accurate status in text and send it to the reviewer address provided for this turn before returning the decision. Do not use a previous reviewer address. Ask your existing evidence tool for recorded facts if needed. Do not wait simply because you checked. " + blockedReplyGuide;
         const checked = !this.#options.run && current.source ? await this.#leadWithOutwardReview(current,current.source,traceId,{...turn,task:task.id},{
-          purpose:"task-reply",schema,guidance,ledgerReminder:true,
+          purpose:"task-reply",schema,ledgerReminder:true,
           extract:lead=>{
             const proposed=singleRouterDecision(lead.output);
             const text=proposed?.text?.trim() || formatBlockedReply(proposed);
@@ -1015,7 +1014,7 @@ export class CCApplication {
           }
         }) : undefined;
         const result=checked?.lead ?? await this.#role("work",{...turn,task:task.id},{
-          taskId:task.id,traceId,resume:current.sessions.work,ledgerReminder:true,readOnlyProgress:true,schema,guidance
+          taskId:task.id,traceId,resume:current.sessions.work,ledgerReminder:true,readOnlyProgress:true,schema
         });
         if (!this.ledger.task(task.id)?.sessions.work) this.ledger.record(task.id,{kind:"link-session",role:"work",sessionId:result.sessionId});
         const output=result.output;
@@ -1301,25 +1300,9 @@ export class CCApplication {
     const verifiedRequesterReply = lastRequesterReceipt && lastRequesterReceipt.state === "sent" && lastRequesterReceipt.messageId &&
       lastRequesterReceipt.channel === lastRequesterReply?.source.channel && lastRequesterReceipt.conversationId === lastRequesterReply.source.conversationId
       ? lastRequesterReceipt : undefined;
-    const ownerClock=task?.sessions.work && planGuide(at);
     const turn: Turn = {
-      ...(ownerClock && {currentFacts:[ownerClock]}),
-      objective: notice.kind==="interruption" && notice.reason==="review-decision-missing" && task?.reviewDisposition?.decision.action==="follow_up" &&
-        !validFollowUp(task.reviewDisposition.decision.followUp)
-        ? "The reviewed status is retained but its follow-up plan was incomplete. Resume only the remaining dependency. Do not resend the status, repeat verified actions or redeploy. Check only outstanding facts if due. Prior proposed step: "+JSON.stringify(task.reviewDisposition.decision.followUp)
-        : savedResultNeedsReview
-        ? "There is an existing Work result with no independent Review verdict. Choose review to give that exact result to Review. Do not rerun Work, repeat prior effects, or deliver it on your own. If evidence is missing, ask Control, record a real dependency, or close with a truthful reason."
-        : assistanceGap
-        ? "The minute ledger audit found an assistance breakpoint. Verify both a successful channel receipt addressed to the named person and an actual deadline. Pending or unknown is not sent; do not resend an unconfirmed request, say the person was notified, or start a person wait without both facts. Read the existing receipt with Control if needed. Resolve the breakpoint: if confirmed and a deadline exists, use the recorded state; if it cannot be delivered or the deadline cannot be established, return close with blockedSummary to notify the original requester and settle. A reply saying checked, ignore, or setting another timer does not resolve the breakpoint."
-        : notice.kind === "interruption" && notice.reason === "reply-review-rejected"
-        ? "The independent reply reviewer did not approve the wording or facts of the proposed reply. Address the cited gap in the original Lead. Revise the reply using existing findings first; do not repeat the task or replay side effects. If a concrete fact is actually missing, arrange only that check. Never send the rejected draft."
-        : notice.kind === "interruption" && notice.reason === "review-requirements-changed"
-        ? "The request changed after the prior result or review. Read the latest task input and choose only the work still needed. The previous verdict does not authorize delivery. " + externalAssistanceGuide
-        : untrackedEffect
-        ? "The prior Work may already have had an effect. Verify its read-only evidence before deciding anything further; ask Control if needed. Do not start Work on this audit notice. Record a real dependency or a truthful closure when supported, otherwise leave the interruption visible. " + externalAssistanceGuide
-        : notice.kind === "interruption" && notice.reason === "refused"
-        ? "Keep this task and its verified results. Do not retry, resume, or delegate the refused step. Choose Work only for a specifically identified, independently authorized step unrelated to the refusal. If no independently authorized work remains, follow the external-assistance disposition: " + externalAssistanceGuide
-        : "Act on this due item. If any step can be executed or checked now, delegate it to Work or Control now. Wait only for a concrete future event that can change the evidence or enable an action. A missing historical record, unchanged facts, or a later clock time alone does not justify another check. " + externalAssistanceGuide,
+      currentFacts: ["Current time: " + (at ?? new Date().toISOString())],
+      objective: notice.kind === "schedule" ? notice.instruction : "Continue the original task.",
       message: JSON.stringify(notice),
       history: taskHistory,
       evidence: [...(notice.kind === "interruption" && notice.reason === "review-requirements-changed" && task
@@ -1336,8 +1319,7 @@ export class CCApplication {
         ...(assistanceGap?.detail ? ["Assistance audit finding: " + assistanceGap.detail] : []),
         ...(assistanceReceipt ? ["Recorded assistance receipt: " + JSON.stringify(this.#receiptEvidence(assistanceReceipt))] : []),
         ...(verifiedRequesterReply ? ["The latest requester follow-up already received its confirmed, reviewed reply: " +
-          JSON.stringify({question:lastRequesterMessage?.message.text,reply:verifiedRequesterReply.sentText}) +
-          ". Do not send this reply again. It only settles that follow-up, not unrelated work or the original operation. If no concrete remaining action or wait can advance this task and the requester has already been told the outcome, close with an internal instruction, not another reply."] : []),
+          JSON.stringify({question:lastRequesterMessage?.message.text,reply:verifiedRequesterReply.sentText})] : []),
         ...(task?.work ? ["Latest Work findings: " + task.work.result] : []),
         ...(task?.review?.reason ? [task.review.verifiedBy === "lead" ? "Lead verification: " + task.review.reason : "Latest Review scope: " + task.review.reason] : []),
         ...(prerequisite ? ["Prerequisite: " + describe(prerequisite)] : [])]
@@ -1354,8 +1336,8 @@ export class CCApplication {
       if (owner && notice.kind!=="schedule" && decision?.action==="follow_up" && (!this.ledger.canScheduleFollowUp(decision.followUp,at) ||
           decision.followUp?.kind==="time" && !this.ledger.allowsTimer(owner,decision.followUp)) &&
           this.ledger.currentDueTask(notice)) {
-        decision=await ask({...turn,objective:"Correct the invalid follow-up plan. "+planGuide(at)+
-          " A timer cannot replace a help request. Use assist for human action and check the actual channel receipt. If due choose work for a scoped check. Only use time after a confirmed status report, with trigger automatic or agreed and a concrete condition. Do not replay actions or messages. Invalid plan: "+JSON.stringify(decision.followUp)});
+        decision=await ask({...turn,currentFacts:[...turn.currentFacts ?? [],
+          "The proposed follow-up was not recorded: " + JSON.stringify(decision.followUp)]});
       }
       if (!this.#available()) return notice;
       if (task && decision?.action === "control") {
@@ -1377,10 +1359,8 @@ export class CCApplication {
         dueControlFacts = facts.text;
         decision = await ask({
           ...turn,
-          objective: "Use the completed Control lookup to decide the next action for this same due item. This is a continuation, not a new reminder. Apply the original due-item instructions.",
-          message: "Decide the next action from Control's recorded findings.",
-          evidence: [...(turn.evidence ?? []), "Original due-item instruction: " + turn.objective,
-            "Original due item: " + turn.message, "Control findings: " + facts.text]
+          message: "Control lookup completed.",
+          evidence: [...(turn.evidence ?? []), "Due item: " + turn.message, "Control findings: " + facts.text]
         }, {taskId:task.id,sessionId:facts.sessionId,from:"control"});
       }
     } catch (error) {
@@ -1594,11 +1574,9 @@ export class CCApplication {
     const request = receipt?.assistance;
     const holder = request?.authorizationRequester ?? (receipt && this.ledger.events(task.id).some(event =>
       event.kind === "work-complete" && event.id + ":assistance" === receipt.id && event.operation?.authorization) ? receipt.source : undefined);
-    const objective = "Judge actual assistance, not acknowledgments or promises. Then choose work for a concrete step, close with blockedSummary if you cannot continue, or follow_up only for a new actionable condition. When you need help, first check the current task and linked messages for a named person responsible for that subject. Use the contact index to verify identity and reachability, or to find a person by responsibility when the task did not name one. Prefer the current applicable assignment over older general roles; do not guess when they conflict. Return assist for the verified person and specify exactly what to ask and by when. If nobody suitable can be found, tell the task owner what kind of person and specific information are needed. Describe the real blocker and any remaining evidence gap, not a generic status. " +
-        (holder ? "For this existing authorization, check only the original client or the bound reply; never start a new login from this reminder. Do not treat sending the earlier message as proof of success." : "");
     const turn: Turn = {
       task:task.id,
-      objective: "The one assistance deadline has arrived. The ledger is only notifying you; it did not check whether the blocker changed. Choose control if you need to check the original assistance conversation and recent replies. " + objective,
+      objective: "Continue the original task.",
       message:JSON.stringify(notice),
       history:this.#linkedTaskHistory(task),
       currentFacts:[
@@ -1619,7 +1597,7 @@ export class CCApplication {
       const current = this.ledger.currentDueTask(notice);
       if (!current) return;
       selected = await this.#askTaskLead(current,{
-        ...turn, objective: "The one assistance deadline has arrived. The requested lookup is complete. Decide from these facts. " + objective,
+        ...turn,
         currentFacts:[...turn.currentFacts ?? [],...facts]
       },notice.id,false,true);
     }

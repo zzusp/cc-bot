@@ -126,8 +126,8 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
     if(options.role==="router") return result("router","",turn.message===start ? {
       action:"work",title:"Verify official login",instruction:staleApproach,operationGoal:"verified"
     } : {action:"work",taskId,instruction:"Check the existing authenticated client; do not initiate login.",operationGoal:"verified"});
-    if(options.readOnlyProgress && turn.objective.includes("one assistance deadline has arrived")) {
-      assert.match(turn.objective,/ledger is only notifying you/);
+    if(options.readOnlyProgress && turn.message.includes('"kind":"follow-up"') && turn.message.includes('"kind":"person"')) {
+      assert.equal(turn.objective,"Continue the original task.");
       assert.equal(verifyCalls,0);
       return result("lead","",{action:"close",blockedSummary:{blocker:"这轮确认的等待时间到了，我还没验到登录成功。",ask:""}});
     }
@@ -519,7 +519,7 @@ test("quota stops queued review and patrol, then resumes results and stored mess
       deliveries++;
       return result("router", "", { action: "reply", text: "Delivered after recovery" });
     }
-    if (turn.objective.includes("this due item")) {
+    if (turn.message.includes('"kind":"schedule"')) {
       patrols++;
       return result("router", "", { action: "ignore" });
     }
@@ -625,7 +625,7 @@ test("review failure preserves the task and notifies the original Lead without d
       reviewRuns++;
       throw new RoleRunError("peer-not-received");
     }
-    if (turn.objective.includes("this due item")) {
+    if (turn.message.includes('"kind":"interruption"')) {
       assert.equal(options.role, "work");
       assert.equal(options.resume, "original-work");
       notices.push(turn.message);
@@ -701,7 +701,7 @@ test("due work starts without another request and can schedule a check without a
   const f=await fixture(t,async (options,turn)=>{
     if(options.role==="work"){workStarts++;assert.match(turn.objective,/Verify current evidence/);return result("work-self-plan","Evidence is still missing.");}
     if(options.role==="review")return result("review-self-plan","",{accepted:true,reason:"Evidence was checked"});
-    if(turn.objective.startsWith("Act on this due item"))return result("router-self-plan","",{action:"work",instruction:"Verify current evidence"});
+    if(turn.message.includes('"kind":"follow-up"'))return result("router-self-plan","",{action:"work",instruction:"Verify current evidence"});
     if(turn.objective.includes("passed temporary review"))return result("router-self-plan","",{action:"follow_up",followUp:{
       kind:"time",nextStep:"Check external release evidence",assignee:"CC Bot",checkAt:next
     }});
@@ -770,10 +770,10 @@ test("patrol sends one due message and applies the decision after Control report
   const f = await fixture(t, async (options, turn) => {
     if (options.role === "control") return result("control", "The original receipt is still missing.");
     turns.push(turn.message);
-    if (turn.objective.startsWith("Act on this due item")) return result("router", "", {action:"control",instruction:"Check original receipt"});
-    assert.match(turn.objective,/^Use the completed Control lookup/);
+    if (!turn.evidence?.some(line=>line.startsWith("Control findings:"))) return result("router", "", {action:"control",instruction:"Check original receipt"});
+    assert.equal(turn.objective,"Continue the original task.");
     assert.ok(turn.evidence?.includes("Control findings: The original receipt is still missing."));
-    assert.ok(turn.evidence?.some(line=>line.startsWith("Original due item: ") && line.includes("due-fixture")));
+    assert.ok(turn.evidence?.some(line=>line.startsWith("Due item: ")&&line.includes("due-fixture")));
     return result("router", "", {action:"follow_up",followUp:{kind:"time",checkAt:"2030-01-02T06:00:00Z",nextStep:"Verify receipt",assignee:"Bot"}});
   });
   const task=f.ledger.createTask({id:"due-fixture",title:"Check initial receipt"});
@@ -948,7 +948,8 @@ test("Lead uses linked request history to report the concrete blocker once via t
   const f=await fixture(t,async (options,turn)=>{
     assert.equal(options.role,"work");
     assert.equal(options.resume,"task-lead");
-    assert.match(options.guidance??"",/original request, subsequent task messages, and the verified results/);
+    assert.equal(turn.objective,"Continue the original task.");
+    assert.doesNotMatch(options.guidance??"",/this is the original ledger breakpoint reminder/i);
     assert.match(turn.history?.join(" ")??"",/Verify the connection.*I approved it in the portal/);
     assert.ok(turn.evidence?.includes("Latest Work findings: The client reported no usable session."));
     assert.ok(turn.evidence?.includes("Observed interruption: The original client stopped."));
@@ -1072,7 +1073,8 @@ test("ledger stops waking the same unresolved interruption without progress: "+v
   const f = await fixture(t, async (options, turn) => {
     assert.equal(options.role,"work");
     assert.equal(options.resume,"original-loop-lead");
-    assert.match(turn.objective,/Act on this due item/);
+    assert.equal(turn.objective,"Continue the original task.");
+    assert.equal(JSON.parse(turn.message).kind,"interruption");
     checks++;
     return result("original-loop-lead","No response requested.",verdict==="empty"?undefined:{action:"reply",text:"No response requested."});
   }, undefined, undefined, undefined, async () => {
@@ -1392,9 +1394,9 @@ for (const knownOwner of [false, true]) test("patrol reports and closes when no 
   const phases: (string | undefined)[] = [];
   const f = await fixture(t, async (options, turn) => {
     if (options.role === "control") return result("control", "No new evidence source or reachable helper.");
-    if (turn.objective.startsWith("Act on this due item")) {
-      assert.match(turn.objective, /unchanged facts.*does not justify another check/);
-      assert.match(turn.objective, /choose close with blockedSummary/);
+    if (!turn.evidence?.some(line=>line.startsWith("Control findings:"))) {
+      assert.equal(turn.objective,"Continue the original task.");
+      assert.doesNotMatch(turn.objective, /choose|delegate|blockedSummary/i);
       assert.ok(turn.evidence?.includes("Latest Work findings: Partial findings verified."));
       assert.ok(turn.evidence?.includes("Latest Review scope: Partial findings only."));
       return result("router", "", {action:"control",instruction:"Check whether a source for the missing record exists."});
@@ -2756,7 +2758,7 @@ for(const mistake of ["missing dependency","expired time","self wait"])test("ori
       if(mistake==="missing dependency") plan.kind="prerequisite";
       else if(mistake==="self wait") plan.condition=plan.assignee;
       else plan.checkAt="2030-01-01T08:00:00+08:00";
-    }else assert.match(turn.objective,/Correct the invalid follow-up plan/);
+    }else assert.ok(turn.currentFacts?.some(line=>line.startsWith("The proposed follow-up was not recorded:")));
     return result("lead","",{action:"follow_up",followUp:plan});
   });
   f.ledger.createTask({id:"clock",title:"Verify permission"});
