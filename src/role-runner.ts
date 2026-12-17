@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import type { SDKControlGetContextUsageResponse, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { openConversation } from "./conversation.ts";
 import type { SessionOptions } from "./runtime.ts";
@@ -88,10 +91,32 @@ interface Pending {
   reject(error: unknown): void;
 }
 
+// SDK 0.3.341 的 initialize 可能早于 --name 生效。只核对本进程启动的接收方，
+// 名字尚未注册时不发布地址，消息仍由 SDK 原生 SendMessage 发送。
+async function namedPeerReady(session: ReturnType<typeof openConversation>["session"],
+  options: RoleRunOptions, name: string) {
+  const init = await session.initializationResult();
+  if (!("pid" in init) || typeof init.pid !== "number" || !Number.isSafeInteger(init.pid))
+    throw new RoleRunError("peer-pid-unavailable");
+  const path = join(options.dataDir, "claude", "sessions", init.pid + ".json");
+  const deadline = performance.now() + nativePeerWaitMs;
+  do {
+    options.abortController?.signal.throwIfAborted();
+    try {
+      const entry = JSON.parse(await readFile(path, "utf8"));
+      if (entry.pid === init.pid && entry.name === name && entry.messagingSocketPath) return init;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    await pause(25, undefined, {signal:options.abortController?.signal});
+  } while (performance.now() < deadline);
+  throw new RoleRunError("peer-name-not-ready");
+}
+
 export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SDKUserMessage) => void) {
   const members: ReturnType<typeof openConversation>[] = [];
   const assigned = new Map<string, string>();
-  const memberNames = new Set<string>();
+  const memberStarts = new Map<string, Promise<void>>();
   const activeMembers = new Set<string>();
   const replyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   function expectReceipt(name: string) {
@@ -105,10 +130,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
   const drains: Promise<void>[] = [];
   const lead = options.teamLead && options.sessionName;
   if (lead) {
-    const prefix = "cc-member-" + randomUUID().slice(0, 12);
-    const names = [prefix + "-1", prefix + "-2"];
-    for (const name of names) memberNames.add(name);
-    let ready: Promise<void[]> | undefined;
+    const prefix = "cc-member-" + randomUUID().slice(0, 12) + "-";
     const prepare = async (sessionName: string) => {
       const { workspace, dataDir, model, effort, env, abortController, resources } = options;
       const member = openConversation({
@@ -134,15 +156,26 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         if (!closed && !abortController?.signal.aborted) end(error instanceof RoleRunError ? error : new RoleRunError("team-member-failed", undefined, sessionId));
         member.close();
       }));
-      await member.session.initializationResult();
+      await namedPeerReady(member.session, options, sessionName);
     };
     options = { ...options, guidance: [options.guidance,
-      "Your own address is " + lead + ". ListAgents prepares two independent sessions on first use. Only enlist " +
-      names.join(" and ") + " after discovery. If a member is still starting, rediscover it before use. Send one assignment per member at a time and wait for evidence before submitting a draft. These sessions close with this turn."
+      "Your own address is " + lead + ". Choose how many independent members you need, including none. " +
+      "To enlist one, use SendMessage with a new name starting with " + prefix +
+      " followed by a short role label (1-32 lowercase letters, digits or hyphens). The first assignment starts that session. " +
+      "ListAgents only discovers sessions. Reuse the same name for follow-ups and add members as needed. " +
+      "If a send explicitly failed, confirm availability with ListAgents before retrying. Never replay an uncertain assignment. " +
+      "Wait for each member's evidence before assigning it more work. Sessions close with this turn."
     ].join("\n"), hooks:{ ...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
-      { matcher:"^ListAgents$", hooks:[async event => {
+      { matcher:"^SendMessage$", hooks:[async event => {
         if (event.hook_event_name !== "PreToolUse" || event.agent_id || closed) return {};
-        await (ready ??= Promise.all(names.map(prepare)));
+        const {to} = event.tool_input as {to?:unknown};
+        if (typeof to !== "string" || !to.startsWith(prefix)) return {};
+        const name = to.split(" ")[0]!;
+        if (!/^[a-z0-9-]{1,32}$/.test(name.slice(prefix.length)))
+          return {decision:"block",reason:"Use a short lowercase role label after your team prefix."};
+        if (!memberStarts.has(name)) memberStarts.set(name, prepare(name));
+        await memberStarts.get(name);
+        assigned.set(event.tool_use_id, name);
         return {};
       }] }
     ] } };
@@ -211,19 +244,14 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           }
         }
         if (!turn) continue;
-        if (members.length && (event.type === "assistant" || event.type === "user") && !event.parent_tool_use_id) {
-          if (event.type === "assistant") for (const block of event.message.content) {
-            if (block.type !== "tool_use" || block.name !== "SendMessage") continue;
-            const to = (block.input as {to?:string}).to?.split(" ")[0];
-            if (to && memberNames.has(to)) assigned.set(block.id,to);
-          }
-          if (event.type === "user") {
-            if (Array.isArray(event.message.content)) for (const block of event.message.content)
-              if (block.type === "tool_result" && block.is_error) assigned.delete(block.tool_use_id);
-            if (event.origin?.kind === "peer") for (const [id,name] of assigned)
-              if (event.origin.name === name) assigned.delete(id);
-            for (const name of replyTimers.keys()) if (![...assigned.values()].includes(name)) clearReceipt(name);
-          }
+        if (assigned.size && event.type === "user" && !event.parent_tool_use_id) {
+          const receipt = event.tool_use_result;
+          const failed = receipt && typeof receipt === "object" && "success" in receipt && receipt.success === false;
+          if (Array.isArray(event.message.content)) for (const block of event.message.content)
+            if (block.type === "tool_result" && (block.is_error || failed)) assigned.delete(block.tool_use_id);
+          if (event.origin?.kind === "peer") for (const [id,name] of assigned)
+            if (event.origin.name === name) assigned.delete(id);
+          for (const name of replyTimers.keys()) if (![...assigned.values()].includes(name)) clearReceipt(name);
         }
         // The resident Router may still be finishing an unsolicited native Lead
         // message when the next channel input is queued. Match the SDK result to
@@ -450,7 +478,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           if (waitMs > 0) peer.timer = setTimeout(() => fail(new RoleRunError("peer-not-received", undefined, sessionId)), waitMs);
         };
         if (!readyFirst) waitFor();
-        peer.sending = handle.session.initializationResult().then(() => {
+        const ready = options.sessionName ? namedPeerReady(handle.session, options, options.sessionName) : handle.session.initializationResult();
+        peer.sending = ready.then(() => {
           if (pending !== turn) return;
           stage = "publisher";
           if (!readyFirst) waitFor();

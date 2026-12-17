@@ -365,37 +365,37 @@ test("a verified Lead round updates existing memory and a separate native sessio
   } finally {await app.close();ledger.close();store.close();}
 });
 
-test("Lead discovers independent team sessions and receives a member's evidence", {timeout:40000}, async t => {
+test("Lead sizes its team on demand, reuses a member and grows beyond two", {timeout:60000}, async t => {
   const { openRoleRunner } = await import("../src/role-runner.ts");
   const lead = "cc-test-lead-" + process.pid;
-  let member = "", received = false;
+  const roles = ["source","source","logs","checks"];
+  const sizes: number[] = [];
   const f = await fixture(t, body => {
     const system = JSON.stringify(body.system), history = JSON.stringify(body.messages);
     if (system.includes("independent team member")) {
-      assert.ok(history.includes("fixture-assignment"));
-      if (history.includes("toolu_member_reply")) return {type:"text",text:"Sent"};
-      return {type:"tool_use",id:"toolu_member_reply",name:"SendMessage",input:{to:lead,message:"fixture-evidence",summary:"Return test evidence"}};
+      const n = history.match(/fixture-assignment-(\d)/g)?.at(-1)?.at(-1);
+      assert.ok(n);
+      if (n==="1") assert.ok(history.includes("fixture-assignment-0"), "follow-up retains the original member context");
+      if (history.includes("toolu_reply_"+n)) return {type:"text",text:"Sent"};
+      return {type:"tool_use",id:"toolu_reply_"+n,name:"SendMessage",input:{to:lead,message:"fixture-evidence-"+n,summary:"Return test evidence"}};
     }
-    if (!history.includes("toolu_member_list")) return {type:"tool_use",id:"toolu_member_list",name:"ListAgents",input:{}};
-    const names = system.match(/cc-member-[a-f0-9-]+/g)!;
-    assert.equal(names.length,2);
-    if (!names.every(name => history.includes(name))) {
-      if (history.includes("toolu_rediscover")) return {type:"text",text:"Missing member"};
-      return {type:"tool_use",id:"toolu_rediscover",name:"ListAgents",input:{}};
-    }
-    member = names[0]!;
-    if (!history.includes("toolu_delegate")) return {type:"tool_use",id:"toolu_delegate",name:"SendMessage",
-      input:{to:member,message:"fixture-assignment",summary:"Check assigned evidence"}};
-    if (history.includes("fixture-evidence")) {
-      received = true;
-      return {type:"text",text:"Verified"};
-    }
-    return {type:"text",text:"Waiting"};
+    const prefix = system.match(/cc-member-[a-f0-9-]+-/)![0];
+    const i = roles.findIndex((_,n)=>!history.includes("fixture-evidence-"+n));
+    const step = i===-1 ? roles.length : i;
+    if (!history.includes("toolu_list_"+step))
+      return {type:"tool_use",id:"toolu_list_"+step,name:"ListAgents",input:{}};
+    const listing = body.messages.flatMap(m=>m.content).find(c=>c.tool_use_id==="toolu_list_"+step);
+    if (sizes.length===step) sizes.push(JSON.stringify(listing).split(prefix).length-1);
+    if (i===-1) return {type:"text",text:"Verified"};
+    const id = "toolu_delegate_"+i;
+    if (history.includes(id)) return {type:"text",text:"Waiting"};
+    return {type:"tool_use",id,name:"SendMessage",
+      input:{to:prefix+roles[i],message:"fixture-assignment-"+i,summary:"Check assigned evidence"}};
   });
   const runner = openRoleRunner({...f, role:"work", teamLead:true, sessionName:lead});
   const result = await runner.run({objective:"Use your team",message:"Check the fixture"}).finally(() => runner.close());
-  assert.ok(member && received);
-  assert.equal(result.text,"Verified");
+  assert.equal(result.text,"Verified",JSON.stringify(f.requests.at(-1)?.messages.at(-1)).slice(0,650));
+  assert.deepEqual(sizes,[0,1,1,2,3]);
 });
 
 test("native peer messaging connects two live SDK sessions in both directions", { timeout: 40000 }, async (t) => {
