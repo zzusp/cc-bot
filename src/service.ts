@@ -78,7 +78,7 @@ export async function startService(options: ServiceOptions) {
       return {
         sdk, indexes: [guidance, ...indexPaths.filter(path => path !== knowledge.contactsIndexPath).map(path => "Use SDK Read when needed for this index: " + path),
           ...(contactIndex ? ["Current private contacts index, one lookup entry per person. Use it directly; do not reread the index or quote it in a reply. Resolve profile links under " + knowledge.contactsDir + " and open only the relevant profile if needed.\n" + contactIndex] : [])],
-        ...(contactIndex && role === "router" && { contactFacts: (message: string) => contactFactsForTurn(contactIndex, message) }),
+        ...(contactIndex && (role === "router" || role === "work") && { contactFacts: (message: string) => contactFactsForTurn(contactIndex, message) }),
         hooks, memoryDirectory: knowledge.memoryDir, botProfile: bot.text, principles
       };
     }

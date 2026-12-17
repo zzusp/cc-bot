@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { ChannelStore } from "../src/channels/store.ts";
 import type { InboundMessage } from "../src/channels/types.ts";
-import { openKnowledge } from "../src/knowledge/index.ts";
+import { contactFactsForTurn, openKnowledge } from "../src/knowledge/index.ts";
 import { startService } from "../src/service.ts";
 
 function incoming(messageId: string, overrides: Partial<InboundMessage> = {}): InboundMessage {
@@ -77,5 +77,29 @@ test("Bot backfills the contact behind 20 past messages and learns live senders 
   } finally {
     await service?.close();
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a Lead contact edit refreshes the same profile for ordinary later requests", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "cc-contact-update-"));
+  try {
+    const knowledge = await openKnowledge(dataDir);
+    const file = join(knowledge.contactsEntriesDir, "cora.md");
+    await writeFile(file, "# Cora\n\n> Editor product contact.\n\nSource: directory.\n");
+    await knowledge.refreshIndexes();
+    const prior = contactFactsForTurn(await knowledge.readContactsIndex(), "Cora handles Editor and prefers DingTalk DM.");
+    assert.match(prior[0]!, /people\/cora\.md/);
+    assert.doesNotMatch(prior[0]!, /DingTalk DM/);
+    const hook = knowledge.session("work").hooks.PostToolBatch![0]!.hooks[0]!;
+    await writeFile(file, "# Cora\n\n> Editor technical confirmations through DingTalk DM.\n\nSource: verified owner update.\n");
+    await hook({session_id:"contact-update", transcript_path:join(dataDir,"fixture.jsonl"), cwd:dataDir,
+      hook_event_name:"PostToolBatch", tool_calls:[{tool_name:"Edit", tool_use_id:"edit-contact", tool_input:{file_path:file}}]},
+      undefined, {signal:new AbortController().signal});
+    const current = contactFactsForTurn(await knowledge.readContactsIndex(), "Can Cora verify this Editor change?");
+    assert.equal(current.length, 1);
+    assert.match(current[0]!, /Editor technical confirmations through DingTalk DM/);
+    assert.equal((await readdir(knowledge.contactsEntriesDir)).length, 1);
+  } finally {
+    await rm(dataDir, {recursive:true, force:true});
   }
 });
