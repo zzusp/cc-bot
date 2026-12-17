@@ -1711,7 +1711,9 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   let originalReviewer:string|undefined;
   let requested=false,reviewed=false,verdictReceived=false,normalHandoff=false;
   const f=await fixture(t,request=>{
-    if((scenario==="deadline"||scenario==="assist") && request.tools.some(tool=>tool.name==="StructuredOutput") && JSON.stringify(request.system).includes("original ledger breakpoint reminder")){
+    const latest=JSON.stringify(request.messages.at(-1));
+    if((scenario==="deadline"||scenario==="assist") && request.tools.some(tool=>tool.name==="StructuredOutput") &&
+        latest.includes("<objective>Continue the original task.</objective>") && latest.includes("Recorded request and deadline:")){
 
       if(!actions.length)actions=request.tools.find(t=>t.name==="StructuredOutput")?.input_schema.properties.action.enum ?? [];
       const checked=JSON.stringify(request.messages).includes("verified helper answer");
