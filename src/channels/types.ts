@@ -34,6 +34,7 @@ export interface InboundMessage extends Destination {
   own?: true;
   fromChannelAccount?: true;
   verifiedInbound?: true;
+  sharedDws?: true;
 }
 
 export interface InboxEntry {
@@ -98,6 +99,8 @@ export interface DeliveryReceipt extends Destination {
   replySourceId?: string;
   sentText?: string;
   echoCheckUntil?: number;
+  submittedAt?: number;
+  returnedAt?: number;
   originalReplyTo?: string;
   providerId?: string;
   reason?: string;

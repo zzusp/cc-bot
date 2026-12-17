@@ -46,6 +46,7 @@ function currentMessageSequence(row: string): string {
 function unverified(row: string): string {
   return `${row}.kind = 'message' AND (
     coalesce(json_extract(${row}.body, '$.fromChannelAccount'),0) = 1
+    OR coalesce(json_extract(${row}.body, '$.sharedDws'),0) = 1
     OR (${row}.channel='dingtalk' AND coalesce(json_extract(${row}.body,'$.senderId'),'')='')
   ) AND json_extract(${row}.body, '$.verifiedInbound') IS NULL
     AND json_extract(${row}.body, '$.own') IS NULL`;
@@ -207,7 +208,7 @@ export class ChannelStore {
   observedContactSenders(after: number, limit = 200): { sequence: number; channel: string; id: string; name: string }[] {
     return this.#db.prepare(`SELECT sequence, channel, json_extract(body, '$.senderId') id, json_extract(body, '$.senderName') name
       FROM channel_inbox WHERE sequence > ? AND kind = 'message' AND channel <> 'web'
-        AND coalesce(json_extract(body, '$.own'), 0) = 0 AND coalesce(json_extract(body, '$.fromChannelAccount'), 0) = 0
+        AND coalesce(json_extract(body, '$.own'), 0) = 0 AND coalesce(json_extract(body, '$.fromChannelAccount'), 0) = 0 AND coalesce(json_extract(body,'$.sharedDws'),0)=0
         AND json_type(body, '$.senderId') = 'text' AND json_type(body, '$.senderName') = 'text'
       ORDER BY sequence LIMIT ?`).all(after, limit) as
       { sequence: number; channel: string; id: string; name: string }[];
@@ -289,26 +290,59 @@ export class ChannelStore {
       ORDER BY sequence LIMIT ?`).all(Date.now(), JSON.stringify(channels), JSON.stringify(active), limit) as Row[]).map(entry);
   }
 
-  finishEchoCheck(sequence: number, verified?: InboundMessage): void {
+  // DWS identifies a client, not an agent. Only this installation's outbound
+  // ledger can establish ownership. Use provider creation time for late history.
+  resolveSharedSend(message: InboundMessage, receivedAt?: number): InboundMessage | undefined {
+    if (!message.sharedDws) return message;
+    if (this.ownMessage(message)) return { ...message, own: true };
+    const rows = this.#db.prepare(`SELECT body FROM channel_receipt WHERE
+      json_extract(body,'$.channel')=? AND json_extract(body,'$.conversationId')=?
+      AND json_extract(body,'$.state') IN ('pending','unknown') AND json_extract(body,'$.messageId') IS NULL`)
+      .all(message.channel, message.conversationId) as Pick<Row, "body">[];
+    const candidates = rows.map(row => JSON.parse(row.body) as DeliveryReceipt).filter(r => {
+      const start = r.submittedAt ?? (r.echoCheckUntil && r.echoCheckUntil - echoReceiptWindowMs);
+      if (!start) return !!r.originalReplyTo && r.originalReplyTo === message.replyTo;
+      if (r.submittedAt && !r.returnedAt && message.occurredAt >= start - 999) return true;
+      const near = (at: number) => at >= start - 999 && (r.state === "pending" || at <= Math.max(start + echoReceiptWindowMs, r.returnedAt ?? 0));
+      if (r.originalReplyTo && message.replyTo && r.originalReplyTo !== message.replyTo) return false;
+      if (message.occurredAt >= start - 999 && r.sentText && matchesDingTalkReply(r.sentText, message.text) &&
+          r.originalReplyTo && r.originalReplyTo === message.replyTo) return true;
+      return near(message.occurredAt) || (message.origin === "live" && receivedAt && near(receivedAt));
+    });
+    if (!candidates.length) return message;
+    const [one] = candidates;
+    if (candidates.length === 1 && one && !one.providerId && (!one.submittedAt || one.returnedAt) && one.sentText && one.originalReplyTo &&
+        one.originalReplyTo === message.replyTo && (!message.replyToConversationId || message.replyToConversationId === message.conversationId)
+        && one.echoCheckUntil && (message.occurredAt <= one.echoCheckUntil || (message.origin === "live" && receivedAt && receivedAt <= one.echoCheckUntil))
+        && matchesDingTalkReply(one.sentText, message.text))
+      return { ...message, own: true };
+    // A conflicting send may still produce a different ID. Never infer ownership
+    // from text, or release an ambiguous DWS event merely because time passed.
+    return;
+  }
+
+  finishEchoCheck(sequence: number, checked?: InboundMessage): void {
+    const source = this.#db.prepare(`SELECT body, received_at FROM channel_inbox WHERE sequence=? AND acknowledged=0`)
+      .get(sequence) as Pick<Row, "body" | "received_at"> | undefined;
+    if (!source) return;
+    const original = JSON.parse(source.body) as InboundMessage;
+    if (checked && (checked.channel !== original.channel || checked.conversationId !== original.conversationId ||
+        checked.messageId !== original.messageId)) return;
+    const verified = checked && this.resolveSharedSend({...checked, origin: original.origin}, source.received_at);
     if (!verified || (!verified.own && !verified.senderId)) {
       this.#db.prepare(`UPDATE channel_inbox SET body=json_set(body,'$.echoRetryAt',?)
         WHERE sequence=? AND acknowledged=0`).run(Date.now()+10_000, sequence);
       return;
     }
     if (verified.own) {
-      const row = this.#db.prepare(`SELECT body, received_at FROM channel_inbox
-        WHERE sequence=? AND channel=? AND conversation_id=? AND message_id=?`)
-        .get(sequence, verified.channel, verified.conversationId, verified.messageId) as Pick<Row, "body" | "received_at"> | undefined;
-      if (row) {
-        this.markOwn(verified);
-        this.#bindObservedSend(JSON.parse(row.body) as InboundMessage, row.received_at);
-      }
+      this.markOwn(verified);
+      this.#bindObservedSend(original, source.received_at);
       return;
     }
-    this.#db.prepare(`UPDATE channel_inbox SET body=json_set(body,'$.verifiedInbound',json('true'),
-      '$.senderId',?, '$.fromChannelAccount',json(?))
+    this.#db.prepare(`UPDATE channel_inbox SET body=json_patch(body,?)
       WHERE sequence=? AND acknowledged=0 AND channel=? AND conversation_id=? AND message_id=?`)
-      .run(verified.senderId, verified.fromChannelAccount ? "true" : "null", sequence,
+      .run(JSON.stringify({ verifiedInbound: true, senderId: verified.senderId, echoRetryAt: null,
+        fromChannelAccount: verified.fromChannelAccount ?? null, sharedDws: verified.sharedDws ?? null }), sequence,
         verified.channel, verified.conversationId, verified.messageId);
   }
 

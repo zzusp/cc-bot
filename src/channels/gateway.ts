@@ -37,7 +37,7 @@ export class ChannelGateway {
   receive(message: InboundMessage, receivedAt?: number): boolean {
     const added = this.store.receive(message, receivedAt);
     if (added) {
-      if (message.origin && message.kind === "message" && (message.fromChannelAccount || !message.senderId)) this.#verifyPendingEchoes();
+      if (message.origin && message.kind === "message" && (message.fromChannelAccount || message.sharedDws || !message.senderId)) this.#verifyPendingEchoes();
       this.#onInboxAdded?.();
     }
     return added;
@@ -67,7 +67,7 @@ export class ChannelGateway {
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const adapter = this.#adapter(intent.channel);
     const { id, channel, conversationId, replySourceId } = intent;
-    const source = { replySourceId, originalReplyTo: intent.replyTo };
+    const source = { replySourceId, originalReplyTo: intent.replyTo, ...(channel === "dingtalk" && { submittedAt: Date.now() }) };
     const echoCheckUntil = channel === "dingtalk" && intent.text.trim() && !intent.file ? Date.now() + echoReceiptWindowMs : undefined;
     const uncertain: DeliveryReceipt = { id, channel, conversationId, state: "unknown", ...source };
     if (!this.store.reserve({ ...uncertain, ...(echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) })) {
@@ -83,7 +83,7 @@ export class ChannelGateway {
     const current = this.store.receipt(id);
     if (current?.messageId && !observed.messageId) return current;
     const awaitingId = !observed.messageId && (observed.state === "unknown" || observed.state === "pending");
-    const receipt = { ...observed, ...source,
+    const receipt = { ...observed, ...source, ...(source.submittedAt && { returnedAt: Date.now() }),
       ...(awaitingId && echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) };
     this.store.record(receipt);
     return receipt;
@@ -142,10 +142,11 @@ export class ChannelGateway {
     }
     if (this.store.ownMessage(row)) return { ...row, own: true };
     const adapter = this.#adapters.get(row.channel);
-    if (!row.fromChannelAccount && (row.senderId || row.channel !== "dingtalk")) return row;
+    if (!row.sharedDws && !row.fromChannelAccount && (row.senderId || row.channel !== "dingtalk")) return row;
     const stored = this.store.message(row.channel, row.conversationId, row.messageId)?.message;
-    if (stored?.verifiedInbound && stored.senderId === row.senderId) return row;
-    const verified = await adapter?.verifyOwnMessage?.(row, this.#signal);
+    if (stored?.verifiedInbound && stored.senderId === row.senderId) return { ...row, sharedDws: stored.sharedDws, fromChannelAccount: stored.fromChannelAccount };
+    const checked = await adapter?.verifyOwnMessage?.(row, this.#signal);
+    const verified = checked && this.store.resolveSharedSend(checked);
     if (!verified) return;
     if (verified.own) this.store.markOwn(verified);
     return verified.own || this.store.ownMessage(row) ? { ...row, own: true } : verified;

@@ -128,15 +128,16 @@ test("DingTalk reuses the send receipt, reads a file and distinguishes human tra
   };
   const intent = { id: "out-1", channel: adapter.id, conversationId: "chat-a", text: "hello" };
   assert.equal((await gateway.send(intent)).state, "pending");
-  assert.equal(gateway.receive(adapter.message(event)!), false);
-  assert.equal(store.message(adapter.id, "chat-a", "server-message")?.message.own, true);
+  assert.equal(gateway.receive(adapter.message(event)!), true);
+  assert.deepEqual(gateway.nextBatch(10), []);
   assert.equal(gateway.receive(adapter.message({ ...event, message_id: "human-message", payload: {}, content: "human" })!), true);
   assert.equal((await gateway.refresh(intent.id))?.messageId, "server-message");
+  assert.equal(store.message(adapter.id, "chat-a", "server-message")?.message.own,true);
   assert.equal((await gateway.recall(intent.id))?.state, "recalled");
   assert.deepEqual(await gateway.receiveResource({ channel: adapter.id, conversationId: "chat-a", messageId: "human-message",
     attachment: { id: "asset-a", kind: "image", resourceType: "mediaId" } }), Buffer.from([1, 2, 3]));
-  assert.ok(calls[1]?.includes("pending-task"));
-  assert.ok(calls[2]?.includes("server-message"));
+  assert.ok(calls.some(c=>c.includes("pending-task")));
+  assert.ok(calls.some(c=>c.includes("+messages-recall")&&c.includes("server-message")));
   const reaction = adapter.message({ type: "user_im_message_reaction_group_all", conversation_id: "chat-a",
     message_id: "human-message", reaction_name: "OK", operation_type: "add", event_id: "reaction-1" });
   assert.equal(reaction?.kind, "reaction");
@@ -503,6 +504,9 @@ test("shared account: incomplete lookups stay pending through history, retries a
   const channel=adapter.id, conversationId="chat-a";
   const live=(messageId:string)=>({...adapter.message({...base,messageId})!,origin:"live" as const});
   let gateway=new ChannelGateway({store,adapters:[adapter]});
+  for (const id of ["bot","file","formatted","legacy"]) {
+    store.reserve({id,channel,conversationId,state:"pending",providerId:id,submittedAt:moment});
+  }
   await gateway.catchUp(channel,conversationId,moment-1000,moment+1);
   gateway.receive(live("bot"));
   gateway.receive({...live("file"),text:"",attachments:[{kind:"image",id:"pic"}]});
@@ -530,8 +534,9 @@ test("shared account: incomplete lookups stay pending through history, retries a
     assert.deepEqual(gateway.nextBatch(10),[]);
     await flush();
     assert.deepEqual(gateway.nextBatch(10),[]);
-    assert.equal(store.pendingCount(),0);
+    assert.equal(store.pendingCount(),4);
     for (const id of ["bot","file","formatted","legacy"]) {
+      store.record({id,channel,conversationId,state:"sent",messageId:id});
       const row=store.message(channel,conversationId,id)!;
       assert.equal(row.message.own,true);
       assert.equal(row.handedOffAt,undefined);
@@ -555,7 +560,9 @@ test("ownership survives revisions, failed assignment, late receipt and missing 
     store.record(receipt);
     assert.equal(store.message(ref.channel,ref.conversationId,"id")?.message.own,true);
     assert.equal(gateway.receive({...msg("id"),...ref,revision:"edited"}),false);
-    assert.equal(gateway.receive(adapter.message({...ref,messageId:"flag",aiSend:"DWS"})!),false);
+    assert.equal(gateway.receive(adapter.message({...ref,messageId:"flag",aiSend:"DWS"})!),true);
+    store.reserve({...receipt,id:"flag",messageId:"flag"});
+    store.record({...receipt,id:"flag",messageId:"flag"});
     assert.equal(gateway.receive(adapter.message({...ref,messageId:"flag",revision:"edit",senderId:"self"})!),false);
     gateway.receive(adapter.message({...ref,messageId:"missing"})!);
     assert.deepEqual(gateway.nextBatch(10),[]);
@@ -563,5 +570,45 @@ test("ownership survives revisions, failed assignment, late receipt and missing 
     assert.deepEqual(gateway.nextBatch(10),[]);
     assert.equal(gateway.receive({...msg("id"),...ref,kind:"reaction",senderId:"peer"}),true);
     assert.deepEqual(gateway.nextBatch(10).map(x=>x.message.kind),["reaction"]);
+  } finally {store.close();}
+});
+
+test("DWS is shared: another agent and the human reach Router, even when their text matches our send",async()=>{
+  const store=new ChannelStore(":memory:");
+  try {
+    const conversationId="shared", channel="dingtalk";
+    const adapter=new DingTalkChannel({selfSenderId:"self",transport:{
+      async *events(){},
+      async run(args){
+        const messageId=args[args.indexOf("--msg-ids")+1]!;
+        return {contractVersion:"im.message-list.v1",messagesComplete:true,failedCount:0,messages:[
+          {messageId,conversationId,senderId:"self",text:"same",createTime:moment,
+            ...(messageId==="human"?{}:{messageAiSendFlag:"DWS"})}]};
+      }
+    }});
+    const gateway=new ChannelGateway({store,adapters:[adapter]});
+    const incoming=(messageId:string)=>({...adapter.message({messageId,conversationId,senderId:"self",text:"same",createTime:moment,
+      ...(messageId==="agent"?{messageAiSendFlag:"DWS"}:{})})!,origin:"live" as const});
+    const receipt={id:"xxp",channel,conversationId,state:"pending" as const,providerId:"tracking",submittedAt:moment};
+    store.reserve(receipt);
+    gateway.receive(incoming("xxp"),moment);
+    gateway.receive(incoming("agent"),moment);
+    gateway.receive(incoming("human"),moment);
+    await new Promise<void>(r=>setImmediate(r));
+    const first=gateway.nextBatch(10);
+    assert.deepEqual(first.map(x=>x.message.messageId),["human"]);
+    gateway.acknowledge(first.map(x=>x.sequence));
+    store.record({...receipt,state:"sent",messageId:"xxp"});
+    const now=Date.now;
+    try {
+      Date.now=()=>now()+11000;
+      gateway.nextBatch(10);
+      await new Promise<void>(r=>setImmediate(r));
+      const second=gateway.nextBatch(10);
+      assert.deepEqual(second.map(x=>x.message.messageId),["agent"]);
+      assert.equal(second[0]?.message.fromChannelAccount,undefined);
+      assert.equal(second[0]?.message.sharedDws,true);
+      assert.equal(store.message(channel,conversationId,"xxp")?.handedOffAt,undefined);
+    } finally {Date.now=now;}
   } finally {store.close();}
 });

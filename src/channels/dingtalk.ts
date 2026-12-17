@@ -398,7 +398,7 @@ export class DingTalkChannel implements ChannelAdapter {
       ...(kind === "reaction" ? { reaction: {
         name: text(m.reaction_name, m.reaction_text) ?? "", operation: text(m.operation_type) ?? ""
       } } : {}),
-      ...((senderId === this.#self || !senderId) && ai ? { own: true } :
+      ...(kind === "message" && (senderId === this.#self || !senderId) && ai ? { sharedDws: true } :
         kind === "message" && senderId === this.#self ? { fromChannelAccount: true } : {})
     };
   }
@@ -459,13 +459,15 @@ export class DingTalkChannel implements ChannelAdapter {
   async verifyOwnMessage(message: InboundMessage, signal?: AbortSignal): Promise<InboundMessage | undefined> {
     // DWS omits the AI flag on manual messages. Never infer that from a push,
     // a list projection or a failed lookup. Re-read unmarked single-message results.
+    if (message.sharedDws && message.senderId) return message;
     let manual: InboundMessage | undefined;
     for (let attempt = 0; attempt < 2 && !signal?.aborted; attempt++) {
       const row = await this.readMessage(message, signal).catch(() => undefined);
       if (!row || row.kind !== "message") return;
-      if (row.own) return row;
+      if (row.own || row.sharedDws && row.senderId) return row;
       if (!row.senderId || (message.senderId && row.senderId !== message.senderId)) return;
-      if (manual?.senderId === row.senderId) return row;
+      if (manual?.senderId === row.senderId) return message.sharedDws && row.senderId === this.#self
+        ? { ...row, sharedDws: true, fromChannelAccount: undefined } : row;
       manual = row;
     }
   }
