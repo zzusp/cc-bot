@@ -37,4 +37,10 @@ Use the [independent UAT runbook](docs/independent-uat.md) for setup, acceptance
 
 ## What is checked
 
-The tests use local fixtures for channel transports and model responses. They exercise the real SDK process, native peer messages, Workflow completion, ordered ingress, review and rework, and delivery receipt handling. They do not claim acceptance by a live DingTalk or Feishu tenant.
+The default tests use local fixtures for channel transports and model responses. They exercise the real SDK process, native peer messages, Workflow completion, ordered ingress, review and rework, and delivery receipt handling. They do not claim acceptance by a live DingTalk or Feishu tenant.
+
+### 真实模型压缩回归
+
+在独立测试环境设置 `CC_BOT_MODEL`、`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`（两种凭据任选其一），按需设置 `ANTHROPIC_BASE_URL`。用 `node --test test/live/compact.ts` 单独运行。此命令会产生真实模型费用，包含两次约 9 万输入 tokens 的长会话以及摘要和恢复请求。默认 `npm test` 和 CI 不调用付费模型。
+
+测试用合成任务和独立临时目录，不接业务渠道。Router 按事项保留来源、授权、承诺和送达状态，Lead 保留验收条件、证据、失败原因及仍有效的审核交接。两者都应省略无后续依赖的归档事项和过期地址。触发方式及验证范围见[独立验证说明](docs/independent-uat.md)。

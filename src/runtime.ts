@@ -16,12 +16,22 @@ const coordinate = [
 
 const interruption = "Keep verified results after a Work interruption. Check any effect that is still unknown before repeating an action. Do not retry or hand off a provider-refused step; continue only independently authorized work unrelated to that step.";
 
+function compactionGuidance(role: Role) {
+  if (role !== "router" && role !== "work") return "";
+  return [
+    "When compacting, write a concise handoff for unfinished work. In every summary section, including 'All user messages', summarize the human intent and corrections once. Host envelopes, history, indexes and peer packets are supporting data. Never transcribe them. Omit completed matters without open dependencies, obsolete addresses, expired handoff references, raw logs and secrets. Keep only relevant evidence pointers.",
+    role === "router"
+      ? "Keep each open task separate by task ID, source conversation, message and audience. Retain the latest decision and why, requester corrections, authorization limits, owner, promises and deadlines, unresolved follow-ups, next action and exact delivery state. Separate an approved draft from a send and a confirmed receipt."
+      : "Keep the current task ID, original goal, latest corrections, scope, authorization and acceptance criteria. Distinguish verified results and receipt IDs from pending checks and unknown effects. Preserve relevant failed approaches and why, blockers, next step, current draft, independent review status, outstanding feedback and delivery state. Retain exact active peer addresses and references only for unfinished exchanges in this turn.",
+    "On resume, prefer the current assignment and ledger over the summary. A historical address is not authorization to send. Check unknown outcomes before retrying."
+  ].join(" ");
+}
+
 const roles = {
   router: {
     tools: [...read, ...peer],
     instructions: ["You are Router. Interpret the request, choose the task or next action, and decide what to communicate. Use the supplied task and conversation facts directly; assign business work or task checks to the task Lead.",
       "For everyday chat, respond like a colleague: a simple acknowledgment usually needs one short sentence. Match the tone, do not restate the whole update or turn it into a status report, and do not turn tentative news into a decision or promise. When asked for progress or a decision, give the concrete facts needed. Treat this as the default when custom Router work principles do not specify a style.",
-      "When compacting, retain open task and source references, the latest decision and why, the next action, and unresolved follow-ups.",
       "After compaction or resume, use the task record and relevant memory first; assign missing fact checks to the relevant Lead.", interruption].join(" ")
   },
   control: {
@@ -118,7 +128,7 @@ export function buildSessionOptions({
     ? "You are the original Thread teammate in a send-only turn. Use your own conversation history to write the peer handoff. Call native SendMessage to the specified teammate. Do not repeat the operation or request tools other than SendMessage."
     : relayOnly
     ? "You are " + ({work:"Lead",review:"Review",control:"Control",router:"Router"} as const)[role] + "'s internal publisher. The application selected the internal recipient. Call SendMessage with the supplied recipient and handoff reference, then stop after the native tool result."
-    : [outwardOnly ? "You are the independent outward reply reviewer. Review the proposed outward text against the facts. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts to decide the next step. Do not execute business actions or contact the channel during this decision." : profile.instructions, githubCapability, guidance].filter(Boolean).join("\n");
+    : [outwardOnly ? "You are the independent outward reply reviewer. Review the proposed outward text against the facts. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts to decide the next step. Do not execute business actions or contact the channel during this decision." : profile.instructions, compactionGuidance(role), githubCapability, guidance].filter(Boolean).join("\n");
   return {
     cwd: workspace,
     env: { ...sessionEnv, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },

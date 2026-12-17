@@ -30,6 +30,24 @@ test("all four roles use native SDK bypass without widening their tool lists", (
   }
 });
 
+test("compaction guidance follows the active role, including read-only Lead turns", () => {
+  const common = { workspace: tmpdir(), dataDir: tmpdir(), env: {} };
+  const prompt = (options: Parameters<typeof buildSessionOptions>[0]) =>
+    JSON.stringify(buildSessionOptions(options).systemPrompt);
+  const router = prompt({ ...common, role: "router" });
+  assert.match(router, /source conversation, message and audience/);
+  assert.doesNotMatch(router, /active peer addresses/);
+  for (const mode of [{}, {readOnlyProgress: true}, {readOnlyProgress: true, liveVerification: true}]) {
+    const lead = prompt({ ...common, role: "work", ...mode });
+    assert.match(lead, /receipt IDs from pending checks and unknown effects/);
+    assert.match(lead, /active peer addresses/);
+    assert.doesNotMatch(lead, /Keep each open task separate/);
+  }
+  for (const role of ["control", "review"] as const)
+    assert.doesNotMatch(prompt({ ...common, role }), /When compacting/);
+  assert.doesNotMatch(prompt({ ...common, role: "work", threadSend: true }), /When compacting/);
+});
+
 test("read-only verification knows the authenticated GitHub capability without exposing a credential", async t=>{
   const dir=await mkdtemp(join(tmpdir(),"cc-capability-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));

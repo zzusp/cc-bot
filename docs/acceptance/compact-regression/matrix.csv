@@ -1,0 +1,10 @@
+case,round-1,round-2
+Router 手动清除过期引用,FAIL,PASS
+Lead 手动清除过期引用,FAIL,PASS
+Router 双任务隔离与承诺授权,PASS,PASS
+Lead 验收条件与最新纠正,PASS,PASS
+Lead 操作回执及未知结果,PASS,PASS
+Lead 失败原因和后续检查,PASS,PASS
+Lead 审核退回与地址,PASS,PASS
+Router 自动压缩与恢复,未执行,PASS
+Lead 自动压缩与恢复,未执行,PASS
