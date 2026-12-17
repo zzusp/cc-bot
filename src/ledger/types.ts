@@ -12,8 +12,9 @@ type FollowUpDetails = { nextStep: string; assignee: string; checkAt: string };
 export type FollowUp = FollowUpDetails & (
   | { kind: "time" }
   | { kind: "person"; receiptId: string }
-  | { kind: "prerequisite"; taskId: string }
 );
+// 账本仍能读取升级前登记的前置任务，模型只生成上面的两类计划。
+export type RecordedFollowUp = FollowUp | (FollowUpDetails & {kind:"prerequisite"; taskId:string});
 export type InterruptionReason = "handoff-not-sent" | "disconnected" | "model-unavailable" | "model-quota" | "refused" | "unknown-effect" | "assistance-failed" | "assistance-unconfirmed" | "delivery-failed" | "review-decision-missing" | "unreviewed-result" | "review-requirements-changed" | "reply-review-rejected";
 
 export type UnsentLeadAssignment = { source: SourceRef; revision: string; instruction: string };
@@ -51,7 +52,7 @@ export interface Task {
   reviewDisposition?: { workEventId: string; reviewId: string; requirements: string; decision: ReviewDecision; nativeReviewedText?: string };
   delivery?: { eventId: string; receiptId: string; at: string };
   closure?: { eventId: string; reason: string; cancelled: boolean; at: string; reportReceiptId?: string };
-  followUp?: { eventId: string; plan: FollowUp };
+  followUp?: { eventId: string; plan: RecordedFollowUp };
   interruption?: {
     eventId: string;
     sessionId?: string;
@@ -82,7 +83,7 @@ export type TaskEvent = (
   | { kind: "delivered"; receiptId: string }
   | { kind: "close"; reason: string; reportReceiptId?: string }
   | { kind: "cancel"; reason: string }
-  | { kind: "follow-up"; plan: FollowUp | null }
+  | { kind: "follow-up"; plan: RecordedFollowUp | null }
 ) & { id?: string; at?: string };
 
 export type LedgerEvent = (TaskEvent | { kind: "created"; title: string; source?: SourceRef })
@@ -138,7 +139,7 @@ export type Schedule = Omit<ScheduleSpec, "enabled" | "taskId">
   & { taskId?: string; enabled: boolean; revision: string; updatedAt: string; acknowledgedAt?: string };
 
 export type DueNotice = { id: string; dueAt: string } & (
-  | ({ kind: "follow-up"; taskId: string; plan: FollowUp } & (
+  | ({ kind: "follow-up"; taskId: string; plan: RecordedFollowUp } & (
     | { trigger: "time" }
     | { trigger: "prerequisite"; prerequisite: Pick<Task, "id" | "phase" | "closure" | "delivery"> }
   ))

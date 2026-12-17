@@ -146,8 +146,8 @@ const decisionSchema = {
     followUp: {
       type: "object", required: ["kind", "nextStep", "assignee", "checkAt"],
       properties: {
-        kind: { enum: ["time", "person", "prerequisite"] }, nextStep: { type: "string" },
-        assignee: { type: "string" }, checkAt: { type: "string" }, receiptId: { type: "string" }, taskId: { type: "string" }
+        kind: { enum: ["time", "person"] }, nextStep: { type: "string" },
+        assignee: { type: "string" }, checkAt: { type: "string" }, receiptId: { type: "string" }
       }, additionalProperties: false
     },
     assistance: {
@@ -334,7 +334,7 @@ const dispatchGuide = [
   "When asked to stop existing work, close the matching tasks without claiming delivery. For correction or recall use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
   "For new tasks give a short, natural acceptance. Supply any supported completion estimate in expectedAt or estimateMinutes, not as prose in text; the service adds the local time. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
   "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record durable user corrections even without a remember request. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
-  "Start authorized work now when it can progress. A named request for help is an action: use assist. Use a real prerequisite, agreed time or confirmed help receipt for a follow-up.",
+  "Start authorized work now when it can progress. A named request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
 const leadReplyRouteGuide = "Choose where the reply belongs, separately from who owns the task. If the result belongs with the current requester, end with <reply-route>current</reply-route>; if it belongs in the original task conversation, use <reply-route>original</reply-route>. Use only observed request routes, never a guessed room or identity. Send each result on the chosen verified route. Do not add a second reply merely to say it went to another conversation; keep private results and account-holder confirmation on the verified route.";
@@ -912,7 +912,7 @@ export class CCApplication {
       if (action.action === "close" || action.action === "follow_up") {
         const updated = this.ledger.record(task.id, action.action === "close"
           ? { id: eventId, kind: "close", reason: action.reason ?? entry.message.text }
-          : { id: eventId, kind: "follow-up", plan: this.ledger.resolveFollowUp(task.id, action.plan) });
+          : { id: eventId, kind: "follow-up", plan: action.plan });
         return { outcome: "applied", task: readback(updated) };
       }
       if (action.action === "delivered") {
@@ -1087,7 +1087,7 @@ export class CCApplication {
         this.ledger.record(task.id,{kind:"link-session",role:"review",sessionId:reviewerSession});
         const disposition=singleRouterDecision(workCompletion(lead.text,false).leadDisposition);
         if (!verdict.finalApproved && approvedText && judged.review?.eventId && disposition &&
-            (disposition.action==="close" || disposition.action==="follow_up" && this.ledger.canScheduleFollowUp(task.id,disposition.followUp)))
+            (disposition.action==="close" || disposition.action==="follow_up" && this.ledger.canScheduleFollowUp(disposition.followUp)))
           this.ledger.record(task.id,{kind:"review-disposition",workEventId:work.eventId,reviewId:judged.review.eventId,
             requirements,decision:{...disposition,text:approvedText},nativeReviewedText:approvedText});
         await this.#finishWork(this.ledger.task(task.id) ?? judged,notice.id);
@@ -1329,10 +1329,10 @@ export class CCApplication {
       this.#event("patrol.handoff", owner ? "Ledger notice handed to the original task Lead" : "Ledger notice handed to Router",
         owner ? "work" : "router", task?.id, undefined, { traceId: notice.id });
       decision = await ask(turn);
-      if (owner && notice.kind==="interruption" && decision?.action==="follow_up" && !this.ledger.canScheduleFollowUp(owner.id,decision.followUp,at) &&
+      if (owner && notice.kind!=="schedule" && decision?.action==="follow_up" && !this.ledger.canScheduleFollowUp(decision.followUp,at) &&
           this.ledger.currentDueTask(notice)) {
         decision=await ask({...turn,objective:"Correct the invalid follow-up plan. "+planGuide(at)+
-          " Check the dependency ID and compare checkAt with now. If already due choose work for a scoped check, or time only for a real future change. Do not replay actions or messages. Invalid plan: "+JSON.stringify(decision.followUp)});
+          " Use time for an external condition and compare checkAt with now. If already due choose work for a scoped check, or time only for a real future change. Do not replay actions or messages. Invalid plan: "+JSON.stringify(decision.followUp)});
       }
       if (!this.#available()) return notice;
       if (task && decision?.action === "control") {
@@ -1442,7 +1442,7 @@ export class CCApplication {
     } else if (task && decision.action === "follow_up" && decision.followUp) {
       const event = { kind: "follow-up", plan: decision.followUp } as const;
       if (notice.kind === "schedule") {
-        this.ledger.applyScheduledTaskDecision(notice, {...event, plan: this.ledger.resolveFollowUp(task.id, event.plan)});
+        this.ledger.applyScheduledTaskDecision(notice, event);
         return notice;
       }
       this.ledger.applyDueTaskDecision(notice, event, at);
@@ -2271,7 +2271,7 @@ export class CCApplication {
         attachments, citations: [requestReference(entry)], history: this.#sourceHistory(entry)
       }, traceId, undefined, entry)) this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry]);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
-      this.ledger.record(task.id, {kind:"follow-up",plan:this.ledger.resolveFollowUp(task.id, decision.followUp)});
+      this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
       if (decision.text) await this.#reply(source, {text:decision.text, outline:decision.outline}, operation + ":reply", task, false, undefined, traceId);
     } else if (decision.action === "assist" && decision.assistance) {
       if (task) {
@@ -3591,7 +3591,7 @@ export class CCApplication {
                 requesterReply:approvedText || undefined});
               const disposition=singleRouterDecision(workCompletion(workResult.text,false).leadDisposition);
               if (verdict.finalApproved===false && updated.review?.eventId && disposition &&
-                  (disposition.action==="close" || disposition.action==="follow_up" && this.ledger.canScheduleFollowUp(task.id,disposition.followUp))) {
+                  (disposition.action==="close" || disposition.action==="follow_up" && this.ledger.canScheduleFollowUp(disposition.followUp))) {
                 const approved=approvedText;
                 if (approved) this.ledger.record(task.id,{
                   kind:"review-disposition", workEventId, reviewId:updated.review.eventId, requirements,
@@ -3849,7 +3849,7 @@ export class CCApplication {
         if (selected?.action === "follow_up" && selected.followUp && selected.text?.trim() && (work.resultRequest?.source ?? latest.source)) {
           const target=(work.resultRequest?.source ?? latest.source)!;
           await this.#reply(target,{text:selected.text,outline:selected.outline},work.eventId+":stalled-review-status",latest,false,undefined,traceId,undefined,undefined,false,false,["Latest Review gap: " + (verdict.reason ?? "")],false,latest,true);
-          if (currentResult(true)) this.ledger.record(task.id,{kind:"follow-up",plan:this.ledger.resolveFollowUp(task.id,selected.followUp)});
+          if (currentResult(true)) this.ledger.record(task.id,{kind:"follow-up",plan:selected.followUp});
           return;
         }
         // Rechecking the same candidate cannot create a fresh due notification.
@@ -4111,7 +4111,7 @@ export class CCApplication {
       if (blockedReport) await this.#reportAssistanceBlocker(latest, {text:blockedReport,outline:delivery.outline}, work.eventId, traceId, delivery.instruction, delivery.blockedOwnerRef, undefined, bound?.source, true, ["Current Lead result: " + work.result, "Independent outcome review: " + verdict.reason],nativeReviewedReply);
       else this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
     } else if (delivery.action === "follow_up" && delivery.followUp) {
-      const updated = this.ledger.record(task.id, {kind:"follow-up",plan:this.ledger.resolveFollowUp(task.id, delivery.followUp)});
+      const updated = this.ledger.record(task.id, {kind:"follow-up",plan:delivery.followUp});
       const requester = progressEntry(updated);
       if (requester && delivery.text?.trim()) {
         await this.#reply(sourceOf(requester), {text:delivery.text,outline:delivery.outline}, work.eventId + ":progress-reply", updated, false, undefined, traceId, undefined, undefined, false, nativeReviewedReply, undefined, false, updated);
@@ -4621,7 +4621,7 @@ export class CCApplication {
             const team=input.inTurnReview;
             if (event.hook_event_name!=="Stop" || event.stop_hook_active || !team) return {};
             const decision=singleRouterDecision(workCompletion(event.last_assistant_message ?? "",false).leadDisposition);
-            if (decision?.action==="follow_up" && input.taskId && !this.ledger.canScheduleFollowUp(input.taskId,decision.followUp))
+            if (decision?.action==="follow_up" && input.taskId && !this.ledger.canScheduleFollowUp(decision.followUp))
               return {decision:"block",reason:"Correct only the incomplete <lead-disposition> on a separate line after the unchanged reviewed text. "+planGuide()+" Do not repeat the operation or send another message."};
             if (input.dispatchIntent?.reviewedReply && !team.replyOnly && !dispatchToolUseId && !team.dispatchReminded) {
               const approved=reviewedWorkDraft(team);

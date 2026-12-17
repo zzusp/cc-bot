@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type {
-  DueNotice, FollowUp, LedgerEvent, ModelAvailability, Receipt, RecordedReceipt,
+  DueNotice, RecordedFollowUp, LedgerEvent, ModelAvailability, Receipt, RecordedReceipt,
   Schedule, ScheduleSpec, SourceRef, Task, TaskEvent
 } from "./types.ts";
 
@@ -32,15 +32,19 @@ const sameSource = (a: SourceRef, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId && a.messageId === b.messageId;
 const isTerminal = (task: Task) => task.phase === "delivered" || task.phase === "closed";
 
-export function validFollowUp(plan:FollowUp|undefined):boolean {
+export function validFollowUp(plan:RecordedFollowUp|undefined):boolean {
+  return !!plan && typeof plan==="object" && !("taskId" in plan) && validRecordedPlan(plan);
+}
+
+function validRecordedPlan(plan:RecordedFollowUp):boolean {
   const present=(value:unknown)=>typeof value==="string" && !!value.trim();
   return !!plan && present(plan.assignee) && present(plan.nextStep) &&
     typeof plan.checkAt==="string" && Number.isFinite(Date.parse(plan.checkAt)) &&
     (plan.kind==="time" || plan.kind==="person" && present(plan.receiptId) || plan.kind==="prerequisite" && present(plan.taskId));
 }
 
-function followUpDetails(plan: FollowUp): FollowUp {
-  if (!validFollowUp(plan)) {
+function followUpDetails(plan: RecordedFollowUp): RecordedFollowUp {
+  if (!validRecordedPlan(plan)) {
     throw new Error("Follow-up requires a valid kind, dependency, check time, next step and assignee");
   }
   return { ...plan, checkAt: timestamp(plan.checkAt) };
@@ -299,7 +303,7 @@ export class TaskLedger {
     return (rows as BodyRow[]).map(row => bodyOf<LedgerEvent>(row)!);
   }
 
-  latestFollowUpPlan(taskId: string): FollowUp | undefined {
+  latestFollowUpPlan(taskId: string): RecordedFollowUp | undefined {
     const row = this.#db.prepare(`SELECT body FROM task_events WHERE task_id=?
       AND json_extract(body, '$.kind')='follow-up' AND json_type(body, '$.plan')='object'
       ORDER BY seq DESC LIMIT 1`).get(taskId) as BodyRow | undefined;
@@ -428,18 +432,15 @@ export class TaskLedger {
     });
   }
 
-  canScheduleFollowUp(taskId:string, plan:FollowUp|undefined, at?:string):boolean {
-    if (!plan || !validFollowUp(plan) || Date.parse(plan.checkAt)<=Date.parse(timestamp(at))) return false;
-    if (plan.kind!=="prerequisite") return true;
-    const dependency=plan.taskId!==taskId && this.task(plan.taskId);
-    return !!dependency && !isTerminal(dependency);
+  canScheduleFollowUp(plan:RecordedFollowUp|undefined, at?:string):boolean {
+    return !!plan && validFollowUp(plan) && Date.parse(plan.checkAt)>Date.parse(timestamp(at));
   }
 
   applyDueTaskDecision(notice: TaskDue, event: Extract<TaskEvent, {kind:"close" | "follow-up"}>, at?: string): boolean {
     return this.#transaction(() => {
       const task = this.currentDueTask(notice);
       if (!task) return false;
-      if (event.kind==="follow-up" && event.plan && !this.canScheduleFollowUp(task.id,event.plan,at)) return false;
+      if (event.kind==="follow-up" && event.plan && !this.canScheduleFollowUp(event.plan,at)) return false;
       this.#record(task, event);
       this.#acknowledgeDue(notice.id, timestamp());
       return true;
@@ -472,12 +473,6 @@ export class TaskLedger {
     const schedule = this.#schedule(notice.scheduleId);
     return !!schedule?.enabled && notice.id === "schedule:" + schedule.revision && schedule.taskId === notice.taskId
       && !this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=?").get(notice.id);
-  }
-
-  resolveFollowUp(taskId: string, plan: FollowUp): FollowUp {
-    if (plan.kind !== "prerequisite" || (plan.taskId && plan.taskId !== taskId && this.task(plan.taskId))) return plan;
-    const { nextStep, assignee, checkAt } = plan;
-    return { kind: "time", nextStep, assignee, checkAt };
   }
 
   record(taskId: string, event: TaskEvent): Task {

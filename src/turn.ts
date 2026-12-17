@@ -88,8 +88,8 @@ export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes =
     replyDraftRole[role] && draftingGuide,
     replyDraftRole[role],
     role === "work" && "Lead follow-up checklist: Before choosing follow_up, identify the concrete change you need and why it cannot be checked now. " +
-      "Use prerequisite only for another active ledger task with its verified taskId. Use person only with a confirmed assistance receiptId for that assignee and deadline. Tool call IDs are neither. " +
-      "For an external permission change without either reference, use time only if there is a real future check. Include followUp.kind, assignee, nextStep and checkAt with timezone. " +
+      "Use person only with a confirmed assistance receiptId for that assignee and deadline. A tool call is not an assistance receipt. " +
+      "For an external permission change or other dependency, use time only if there is a real future check. Never include a task ID in followUp. Include followUp.kind, assignee, nextStep and checkAt with timezone. " +
       "Compare checkAt to the current time. Never copy an expired time. If due, arrange only the outstanding check now. Never repeat verified work or resend an earlier notification.",
     role === "work" && !readOnlyProgress && operationStageGuide,
     guidance,

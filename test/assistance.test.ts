@@ -345,7 +345,7 @@ for (const found of [false,true,"reject","disconnect"] as const) test("the origi
   }
 });
 
-test("patrol hands the original Lead the due predecessor facts and continues its task", async t => {
+test("patrol preserves the predecessor wake for a plan recorded before the ID was retired", async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-follow-up-"));
   const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
   const store = new ChannelStore(join(dir, "channels.sqlite"));
@@ -356,7 +356,7 @@ test("patrol hands the original Lead the due predecessor facts and continues its
   ledger.createTask({ id: "timed", title: "Record on schedule" });
   ledger.record("dependent", { kind: "link-session", role: "work", sessionId: "original-work" });
   const plan = { kind: "prerequisite", taskId: "prereq", assignee: "router",
-    nextStep: "Verify against the prerequisite outcome", checkAt: date(4) } as const;
+    nextStep: "Verify against the prerequisite outcome", checkAt: date(20) } as const;
   ledger.record("dependent", { kind: "follow-up", plan, at: date(0) });
   ledger.record("timed", { kind: "follow-up", plan: { kind: "time", assignee: "router",
     nextStep: "Check the scheduled delivery", checkAt: date(6) }, at: date(0) });
@@ -377,16 +377,12 @@ test("patrol hands the original Lead the due predecessor facts and continues its
     assert.equal(resume, "original-work");
     const predecessor = JSON.parse(turn.evidence!.find(line => line.startsWith("Prerequisite: "))!.slice(14));
     assert.equal(predecessor.id, "prereq");
-    if (notice.trigger === "time") {
-      assert.equal(predecessor.status, "queued");
-      return decision({ action: "follow_up", followUp: { ...plan, checkAt: date(20) } });
-    }
+    assert.equal(notice.trigger,"prerequisite");
     assert.equal(predecessor.status, "closed");
     assert.equal(predecessor.closure.reason, "Verified prerequisite");
     return decision({ action: "work", instruction: "Continue from the confirmed prerequisite" });
   }) });
-  assert.equal((await app.patrol(date(4)))?.taskId, "dependent");
-  assert.deepEqual(ledger.task("dependent")?.followUp?.plan, { ...plan, checkAt: date(20) });
+  assert.deepEqual(ledger.task("dependent")?.followUp?.plan,plan);
   assert.equal(await app.patrol(date(5)), undefined);
   ledger.record("prereq", { kind: "close", reason: "Verified prerequisite", at: date(7) });
   assert.equal((await app.patrol(date(8)))?.taskId, "timed");
@@ -395,7 +391,7 @@ test("patrol hands the original Lead the due predecessor facts and continues its
   assert.equal(resumed, "original-work");
   assert.equal(ledger.task("dependent")?.phase, "closed");
   assert.equal(ledger.nextDue(date(22))?.taskId, "timed", "A no-op must stay pending without starving other tasks");
-  assert.equal(observed, 3);
+  assert.equal(observed, 2);
 });
 
 for (const assigned of [true, false]) test("assistance audit goes directly to the existing Lead and requires a real result: " + assigned, async t => {

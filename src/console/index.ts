@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { script, page, style } from "./page.ts";
 import { consoleAssets, openLegacyConsole } from "./web.ts";
 import { projectTiming } from "./telemetry.ts";
-import type { FollowUp } from "../ledger/types.ts";
+import type { RecordedFollowUp } from "../ledger/types.ts";
 import type { TaskLedger } from "../ledger/index.ts";
 
 export { observeSdkEvents, summarizeSdkEvent } from "./sdk.ts";
@@ -53,7 +53,7 @@ export interface ConsoleSnapshot {
   inbox?: { queued: number; processing: number };
   tasks?: readonly {
     id: string; title: string; status: string; updatedAt?: string; createdAt?: string; endedAt?: string;
-    waiting?: FollowUp["kind"];
+    waiting?: RecordedFollowUp["kind"];
     interrupted?: boolean;
   }[];
   receipts?: readonly {

@@ -84,7 +84,7 @@ test("每条新回复都先起草，字段只取约定八项，空项不占位",
 test("Lead checks external dependencies and expiry before waiting, including read-only patrol",()=>{
   for(const readOnlyProgress of [true,false]){
     const work=formatRoleGuidance({role:"work",readOnlyProgress});
-    assert.match(work,/another active ledger task.*taskId/);
+    assert.doesNotMatch(work,/prerequisite.*taskId/);
     assert.match(work,/confirmed assistance receiptId/);
     assert.match(work,/external permission change.*use time/);
     assert.match(work,/Never copy an expired time/);

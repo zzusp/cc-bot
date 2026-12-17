@@ -694,7 +694,7 @@ test("missing old Bot quote is read in its original room, used to find the conti
   assert.equal(f.ledger.tasks().length, 1);
 });
 
-test("due work starts without another request and a self prerequisite remains on the ledger", async t => {
+test("due work starts without another request and can schedule a check without a task ID", async t => {
   const now = new Date().toISOString();
   const next = new Date(Date.now()+3600000).toISOString();
   let workStarts=0;
@@ -703,7 +703,7 @@ test("due work starts without another request and a self prerequisite remains on
     if(options.role==="review")return result("review-self-plan","",{accepted:true,reason:"Evidence was checked"});
     if(turn.objective.startsWith("Act on this due item"))return result("router-self-plan","",{action:"work",instruction:"Verify current evidence"});
     if(turn.objective.includes("passed temporary review"))return result("router-self-plan","",{action:"follow_up",followUp:{
-      kind:"prerequisite",taskId:"actionable-now",nextStep:"Check external release evidence",assignee:"CC Bot",checkAt:next
+      kind:"time",nextStep:"Check external release evidence",assignee:"CC Bot",checkAt:next
     }});
     return result("router-self-plan","",{action:"ignore"});
   });
@@ -2747,6 +2747,9 @@ for(const mistake of ["missing dependency","expired time"])test("original Lead c
   let calls=0;
   const f=await fixture(t,async(options,turn)=>{
     assert.equal(options.resume,"lead");
+    const schema=(options.outputFormat as {schema:{properties:{followUp:{properties:Record<string,unknown>}}}}).schema.properties.followUp.properties;
+    assert.equal("taskId" in schema,false);
+    assert.deepEqual(schema.kind,{enum:["time","person"]});
     assert.ok(turn.currentFacts?.some(fact=>fact.includes(now)));
     const plan={assignee:"Lead",nextStep:"Check permission",checkAt:future,kind:"time"};
     if(++calls===1){
