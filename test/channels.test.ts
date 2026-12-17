@@ -612,3 +612,56 @@ test("DWS is shared: another agent and the human reach Router, even when their t
     } finally {Date.now=now;}
   } finally {store.close();}
 });
+
+test("DingTalk sends named links as Markdown in the same conversation", async () => {
+  const calls: string[][] = [];
+  const channel = new DingTalkChannel({ selfSenderId: "self", transport: {
+    async run(args) {
+      calls.push([...args]);
+      return { outcome: "success", data: { sendStatus: "SUCCESS", openMessageId: "sent" } };
+    },
+    async *events() {}
+  } });
+  const link = "[Issue #1108](https://example.com/issues/1108)";
+  await channel.send({ id: "linked-quote", channel: channel.id, conversationId: "original-room",
+    replyTo: "original-message", text: link, mentions: ["person"] });
+  await channel.send({ id: "ordinary-quote", channel: channel.id, conversationId: "original-room",
+    replyTo: "original-message", text: "No link here." });
+  await channel.send({ id: "linked-no-quote", channel: channel.id, conversationId: "original-room", text: link });
+  assert.deepEqual(calls.map(args => args[1]), ["+messages-send", "+messages-reply", "+messages-send"]);
+  assert.deepEqual(calls.map(args => args[args.indexOf("--group") + 1]), Array(3).fill("original-room"));
+  assert.equal(calls[0]![calls[0]!.indexOf("--markdown") + 1], "<@person> " + link);
+  assert.equal(calls[0]![calls[0]!.indexOf("--at-open-dingtalk-ids") + 1], "person");
+  assert.equal(calls[1]![calls[1]!.indexOf("--message-id") + 1], "original-message");
+  assert.equal(calls[2]![calls[2]!.indexOf("--markdown") + 1], link);
+});
+
+test("verified DingTalk private send works without an inbound subscription",async()=>{
+  const calls:string[][]=[];
+  const a=new DingTalkChannel({selfSenderId:"current-user",transport:{
+    async run(args){
+      calls.push([...args]);
+      if(args.includes("+search-user"))return {outcome:"success",data:{count:1,users:[{name:"Exact name",openDingTalkId:"named-peer"}]}};
+      if(args.includes("+conversation-info"))return {outcome:"success",data:{conversationInfo:{openConversationId:"private-room",singleChat:true}}};
+      if(args.includes("+messages-send"))return {outcome:"success",data:{sendReceipt:{openTaskId:"pending"}}};
+      if(args.includes("+messages-query-send-status"))return {outcome:"success",data:{result:{sendStatus:"SUCCESS",openMessageId:"confirmed",openConversationId:"private-room"}}};
+      throw Error("unhandled call");
+    },
+    async *events(){throw Error("sending must not start a subscription");}
+  }});
+  const store=new ChannelStore(":memory:"), g=new ChannelGateway({store,adapters:[a]});
+  try{
+    const route=await g.resolveDirectAssistanceRecipient(a.id,"Exact name");
+    assert.deepEqual(route,{channel:"dingtalk",conversationId:"private-room",recipientId:"named-peer"});
+    const sent=await g.send({...route!,id:"direct-without-subscription",text:"Scoped private message."});
+    assert.equal(sent.state,"pending");
+    assert.equal((await g.refresh(sent.id))?.messageId,"confirmed");
+    const wire=calls.find(x=>x.includes("+messages-send"))!;
+    assert.ok(wire.includes("--open-dingtalk-id")&&wire.includes("named-peer"));
+    assert.equal(wire.includes("--group"),false);
+    a.setOutboundAuthorization("private-room",false);
+    assert.equal(await g.resolveDirectAssistanceRecipient(a.id,"Exact name","named-peer"),undefined);
+    assert.equal((await g.send({...route!,id:"paused-outbound",text:"Do not send."})).state,"failed");
+    assert.equal(calls.filter(x=>x.includes("+messages-send")).length,1);
+  }finally{store.close();}
+});

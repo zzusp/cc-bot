@@ -285,6 +285,7 @@ export class DingTalkChannel implements ChannelAdapter {
   readonly #peers: Map<string, string>;
   readonly #receiveOnly = new Set<string>();
   readonly #outboundDirectPeers: Set<string>;
+  readonly #resolvedDirectPeers = new Map<string,string>();
 
   constructor(options: DingTalkOptions) {
     this.id = options.id ?? "dingtalk";
@@ -310,18 +311,22 @@ export class DingTalkChannel implements ChannelAdapter {
   }
 
   privateRecipient(recipientId: string, preferredConversationId: string) {
-    const rooms = [...this.#outboundDirectPeers].filter(room => this.#peers.get(room) === recipientId && !this.#receiveOnly.has(room));
+    const rooms = [...new Set([...this.#outboundDirectPeers, ...this.#resolvedDirectPeers.keys()])]
+      .filter(room => (this.#peers.get(room) ?? this.#resolvedDirectPeers.get(room)) === recipientId && !this.#receiveOnly.has(room));
     const conversationId = rooms.includes(preferredConversationId) ? preferredConversationId : rooms.length === 1 ? rooms[0] : undefined;
     return conversationId ? { channel: this.id, conversationId, recipientId } : undefined;
   }
 
-  async resolveDirectAssistanceRecipient(name: string, signal?: AbortSignal) {
-    if (!this.#outboundDirectPeers.size) return;
-    const { subscription } = await this.resolveSubscription("chat", "name", name, signal);
+  async resolveDirectAssistanceRecipient(name: string, signal?: AbortSignal, observedPeerId?: string) {
+    const { subscription } = await this.resolveSubscription("chat",
+      observedPeerId ? "id" : "name", observedPeerId ?? name, signal);
     if (subscription.kind !== "direct") return;
     const { conversationId, peerId } = subscription;
-    if (!this.#outboundDirectPeers.has(conversationId) || this.#receiveOnly.has(conversationId) ||
-        this.#peers.get(conversationId) !== peerId || peerId === this.#self) return;
+    const configured = this.#peers.get(conversationId) ?? this.#resolvedDirectPeers.get(conversationId);
+    if (this.#receiveOnly.has(conversationId) || (configured && configured !== peerId) ||
+        peerId === this.#self || (observedPeerId && observedPeerId !== peerId)) return;
+    // Provider-confirmed addressing for outgoing direct messages does not subscribe to incoming traffic.
+    this.#resolvedDirectPeers.set(conversationId,peerId);
     return { channel: this.id, conversationId, recipientId: peerId };
   }
 
@@ -484,7 +489,7 @@ export class DingTalkChannel implements ChannelAdapter {
   }
 
   #recipient(conversationId: string): string[] {
-    const peer = this.#peers.get(conversationId);
+    const peer = this.#peers.get(conversationId) ?? this.#resolvedDirectPeers.get(conversationId);
     return peer ? ["--open-dingtalk-id", peer] : ["--group", conversationId];
   }
 
@@ -500,6 +505,9 @@ export class DingTalkChannel implements ChannelAdapter {
     const plain = (withContent: string[], cwd?: string) => this.#receiveOnly.has(intent.conversationId)
       ? Promise.resolve(undefined) : this.#transport.run(
         ["chat", "+messages-send", "--as", "user", ...target, ...withContent, ...mentions, "--idempotency-key", key, "--yes"], cwd);
+    // Ordinary DWS quotes are plain text even when the body contains Markdown.
+    // Send link-bearing text as Markdown to the same verified recipient instead.
+    const hasLink = /(?<!\\)\[[^\]\r\n]+\]\(https?:\/\/[^\s<>]+\)/iu.test(messageText);
     let output: unknown;
     if (intent.file) {
       const file = intent.file;
@@ -515,6 +523,8 @@ export class DingTalkChannel implements ChannelAdapter {
           return plain(["--file", name], cwd);
         });
       } catch { return base; }
+    } else if (hasLink) {
+      output = await plain(["--markdown", messageText]);
     } else if (intent.replyTo) {
       output = await this.#transport.run(["chat", "+messages-reply", ...target, "--message-id", intent.replyTo,
         "--content", messageText, ...mentions, "--idempotency-key", key, "--yes"]);
