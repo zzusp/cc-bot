@@ -2042,7 +2042,8 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
       return {type:"tool_use",name:"SendMessage",id:"toolu_saved_verdict",input:{to:lead,message:ref+"\n"+
         JSON.stringify({accepted,finalApproved:accepted,reason:verdictReason}),summary:"Send independent verdict"}};
     }
-    if(sys.includes("You are Work")){
+    if(sys.includes("You are the task Lead handling a task message or ledger reminder")){
+      assert.doesNotMatch(sys,/You are Work\. Execute/);
       assert.ok(!request.tools?.some(tool=>tool.name==="Bash"),"recovery cannot replay the original execution");
       if(last.includes(verdictReason)){leadReceived=true;return {type:"text",text:"Reviewed the recorded result."};}
       if(all.includes("toolu_review_saved"))return {type:"text",text:"Review requested."};
