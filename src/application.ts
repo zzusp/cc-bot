@@ -2773,6 +2773,16 @@ export class CCApplication {
       messageId: receipt.messageId, workEventId: receipt.workEventId, fileAttached: receipt.fileAttached, channelState };
   }
 
+  #assistanceDeliveryFact(taskId: string): string {
+    const attempts = this.ledger.recentAssistanceReceipts(taskId).map(receipt => {
+      const {outcome, channelState, at, messageId} = this.#receiptEvidence(receipt);
+      return {channel:receipt.assistance?.channel, outcome, channelState, at, confirmed:outcome==="sent" && !!messageId};
+    });
+    return attempts.length
+      ? "Recorded Router assistance delivery attempts: " + JSON.stringify(attempts)
+      : "Router assistance delivery ledger: no provider send attempt is recorded for this task. Router records an attempt before invoking the channel; an unsent internal draft is not a pending or unknown channel send.";
+  }
+
   #workControlFacts(taskId: string, requestedSource?: SourceRef) {
     const task = this.ledger.task(taskId);
     if (!task) return [];
@@ -2793,7 +2803,7 @@ export class CCApplication {
       receipts: active && source ? this.ledger.recentReceiptsInScope(taskId, source)
         .filter(receipt => inConversation(receipt.source, source) && currentSource(receipt.source))
         .map(receipt => this.#receiptEvidence(receipt)) : []
-    })];
+    }), ...(active ? [this.#assistanceDeliveryFact(taskId)] : [])];
   }
 
   #observedRecipient({ channel, conversationId, messageId }: SourceRef) {
@@ -3628,7 +3638,7 @@ export class CCApplication {
           history: freshAfterExpiry
             ? carriedRequirements.filter(item => !item.startsWith("History from an ended attempt;"))
             : [...carriedRequirements, ...new Set(sources.flatMap(entry => this.#sourceHistory(entry))), ...priorFacts],
-          currentFacts: [...assistanceFacts,
+          currentFacts: [...assistanceFacts, ...(previous ? [this.#assistanceDeliveryFact(task.id)] : []),
             ...(ledgerContinuation ? ["The decision turn is over. Execute the current authorized work as the original Lead. Use this turn's review and delivery references. " + workGuide] : []),
             ...(peerReview ? [
             "Your Thread Review is available at " + peerReview.receiver + ". You own the next step. Before returning any requester-facing result or status, send it to independent Review with native SendMessage during this turn, even if you have already verified the underlying result. Put " + peerReview.request +

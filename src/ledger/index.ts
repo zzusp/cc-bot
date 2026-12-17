@@ -539,6 +539,15 @@ export class TaskLedger {
     return bodyOf<RecordedReceipt>(this.#db.prepare("SELECT body FROM receipts WHERE id=?").get(id) as BodyRow | undefined);
   }
 
+  recentAssistanceReceipts(taskId: string): RecordedReceipt[] {
+    const rows = this.#db.prepare(`
+      SELECT body FROM receipts
+      WHERE json_extract(body, '$.taskId')=? AND json_type(body, '$.assistance')='object'
+      ORDER BY json_extract(body, '$.at') DESC, rowid DESC LIMIT 8
+    `).all(taskId) as BodyRow[];
+    return rows.map(row => bodyOf<RecordedReceipt>(row)!);
+  }
+
   recentReceiptsInScope(taskId: string, scope: Pick<SourceRef, "channel" | "conversationId">): RecordedReceipt[] {
     const rows = this.#db.prepare(`
       SELECT body FROM receipts

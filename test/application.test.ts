@@ -573,12 +573,21 @@ test("quota stops queued review and patrol, then resumes results and stored mess
   assert.equal(await f.app.poll(), 0);
   assert.equal(await f.app.patrol(), undefined);
 });
-test("Bot-wide discovery keeps status checks read-only and resumes the quoted original Work", async t => {
+for (const pending of [false,true]) test("quoted continuation sees true Router assistance attempts, pending="+pending, async t => {
   const resumed: (string | undefined)[] = [];
   let originalId = "";
   const f = await fixture(t, async (options, turn) => {
     if (options.role === "work") {
       resumed.push(options.resume);
+      if(options.resume==="helix-work") {
+        const facts=turn.currentFacts?.join("\n")??"";
+        if(pending) {
+          assert.match(facts,/Recorded Router assistance delivery attempts/);
+          assert.match(facts,/"channelState":"pending"/);
+          assert.match(facts,/"confirmed":false/);
+          assert.doesNotMatch(facts,/fixture-helper-private|fixture-room-private/);
+        } else assert.match(facts,/no provider send attempt is recorded for this task/);
+      }
       return result("helix-work", "PRIVATE_SOURCE_RESULT");
     }
     if (options.role === "review") return result("review", "", { accepted: true });
@@ -606,6 +615,12 @@ test("Bot-wide discovery keeps status checks read-only and resumes the quoted or
   assert.equal(f.ledger.task(originalId)?.phase, "delivered");
   assert.deepEqual(resumed, [undefined]);
   assert.equal(f.sent.at(-1)?.conversationId, "other-room");
+  if(pending){
+    const source={channel:original.channel,conversationId:original.conversationId,messageId:original.messageId};
+    f.ledger.recordReceipt({id:"first-ask",taskId:originalId,source,purpose:"assistance",outcome:"unknown",
+      assistance:{channel:"fixture",conversationId:"fixture-room-private",recipientName:"fixture-helper-private",nextStep:"Check reply",checkAt:"2090-01-01T00:00:00.000Z"}});
+    f.channels.store.reserve({id:"first-ask",channel:"fixture",conversationId:"fixture-room-private",state:"pending",providerId:"accepted"});
+  }
   f.channels.receive({ ...message("append-scenario", "Please check one more case", oldReply), senderId: "teammate" });
   await f.app.poll(); await f.app.waitForWork();
   assert.deepEqual(resumed, [undefined, "helix-work"]);
