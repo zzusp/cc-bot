@@ -1,8 +1,10 @@
-case,round-1,round-2
-到期查证续办与转请,PASS,PASS
-任务消息分类与审核要求,PASS,PASS
-审核退回与并发交付,PASS,PASS
-文件匹配与错配阻断,PASS,PASS
-八个审核子代理,PASS,PASS
-授权到期提醒与拒绝,FAIL,PASS
-全量测试,321/325,325/325
+case,round-1,round-2,round-3
+到期查证续办与转请,PASS,PASS,未重跑
+任务消息分类与审核要求,PASS,PASS,未重跑
+审核退回与并发交付,PASS,PASS,未重跑
+文件匹配与错配阻断,PASS,PASS,未重跑
+八个审核子代理,PASS,PASS,未重跑
+授权到期提醒与拒绝,FAIL,PASS,未重跑
+全量测试,321/325,325/325,未重跑
+即时与恢复图片读取,PASS,PASS,PASS
+Control 与 Host 重启,PASS,PASS,PASS

@@ -464,7 +464,7 @@ test("resident SDK runner serves two turns without reopening the process", { tim
 
 test("saved read-only Control result resumes on Router after restart without a second Control turn or mixed requests", { timeout: 65000 }, async t => {
   const { setTimeout: delay } = await import("node:timers/promises");
-  const releaseLookup = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
+  const releaseLookup = Promise.withResolvers<void>();
   const fact = "Original Control checked unique finding.";
   let lookups = 0, received = 0, ordinaryRequests = 0;
   const f = await fixture(t, request => {
@@ -486,7 +486,7 @@ test("saved read-only Control result resumes on Router after restart without a s
       assert.doesNotMatch(current, /control-handoff:|Original Control checked unique finding/);
       ordinaryRequests++;
       return { type: "tool_use", id: "toolu_ordinary_reply", name: "StructuredOutput",
-        input: { action: "reply", text: "Unrelated answer" }, ...(ordinaryRequests === 1 && { wait: releaseOrdinary.promise }) };
+        input: { action: "reply", text: "Unrelated answer" }, hold: ordinaryRequests === 1 };
     }
     assert.match(current,/Initialize the resident session/);
     return {type:"tool_use",id:"toolu_initialize",name:"StructuredOutput",input:{action:"ignore"}};
@@ -539,7 +539,6 @@ test("saved read-only Control result resumes on Router after restart without a s
     const originalRouterId = await readFile(routerSession, "utf8");
     originalController.abort();
     await original.close();
-    releaseOrdinary.resolve();
     await ordinary;
 
     restored = new CCApplication({ ...f, channels, ledger });
@@ -555,7 +554,6 @@ test("saved read-only Control result resumes on Router after restart without a s
   } finally {
     originalController.abort();
     releaseLookup.resolve();
-    releaseOrdinary.resolve();
     await ordinary;
     await original.close();
     await restored?.close();
@@ -1754,7 +1752,11 @@ for (const scenario of ["artifact","mismatch","deadline","assist","closing","sel
       }
       if (hasImage && !all.includes("toolu_read_exact_image")) {
         assert.match(all,/<cross-session-message.*attachmentInputs/s,"the live native message carries the input");
-        const image=all.match(/Use native Read on ([^"\\]+\.png)/)?.[1];
+        const texts=request.messages.flatMap(({content})=>typeof content==="string"?[content]:content.map(block=>block.text??""));
+        const packet=texts.map(text=>/(?:^|\n)router-(?:inquiry|scheduled):[^\n]+\n(\{[^\n]*\})/m.exec(text)?.[1]).find(Boolean);
+        assert.ok(packet,"the Lead received the native assignment");
+        const inputs:string[]=JSON.parse(packet).attachmentInputs;
+        const image=inputs.find(input=>input.endsWith(".png"))?.replace(/^Use native Read on /,"");
         assert.ok(image,"the packet points to the already materialized screenshot");
         return {type:"tool_use",id:"toolu_read_exact_image",name:"Read",input:{file_path:image}};
       }
