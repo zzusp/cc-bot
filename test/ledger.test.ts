@@ -372,8 +372,9 @@ test("a parked malformed interim plan gets one repair notice and cannot bind a m
   assert.ok(notice.kind==="interruption");
   assert.equal(db.applyDueTaskDecision(notice,{kind:"follow-up",plan:{...plan,kind:"prerequisite",assignee:"Lead",taskId:undefined!}},at(6)),false);
   db.suspendDue(notice,"no-progress");
+  db.suspendDue({id:notice.id+":repair-follow-up"},"no-progress");
   const repair=db.nextDue(at(7));
-  assert.ok(repair?.kind==="interruption" && repair.id===notice.id+":repair-follow-up");
+  assert.ok(repair?.kind==="interruption" && repair.id===notice.id+":repair-follow-up-clock");
   assert.equal(db.currentDueTask(notice),undefined);
   assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...plan,kind:"time",assignee:"Lead"}},at(7)),true);
   assert.equal(db.task("t")?.interruption,undefined);

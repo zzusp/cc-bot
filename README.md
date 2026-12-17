@@ -68,3 +68,5 @@ The default tests use local fixtures for channel transports and model responses.
 ## Lead 送审回信
 
 Lead 送审成功后，在 SDK 工具回调里等审核方发信或结束，最多 30 秒。只有原 Lead 收到匹配的原生回信才算消费。改稿沿用审核会话，使用新的回信标识。非最终结论需要跟进时，原 Lead 要给出类型、负责人、下一步和检查时间。
+
+Lead 在决定等待前先检查依赖和时间。另一个在办任务需要真实任务 ID，等待他人反馈需要已送达的协助回执和期限。外部授权条件有明确的未来复查点时可按时间跟进，已到期则只检查剩余事项。

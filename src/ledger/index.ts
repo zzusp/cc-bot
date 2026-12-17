@@ -397,7 +397,7 @@ export class TaskLedger {
         task.review.finalApproved===false && task.reviewDisposition?.reviewId===task.review.eventId &&
         task.reviewDisposition?.decision.action==="follow_up" && !validFollowUp(task.reviewDisposition.decision.followUp) &&
         this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=? AND reason='no-progress'").get(base))
-      return base + ":repair-follow-up";
+      return base + ":repair-follow-up-clock";
     return base;
   }
 
@@ -428,13 +428,18 @@ export class TaskLedger {
     });
   }
 
+  canScheduleFollowUp(taskId:string, plan:FollowUp|undefined, at?:string):boolean {
+    if (!plan || !validFollowUp(plan) || Date.parse(plan.checkAt)<=Date.parse(timestamp(at))) return false;
+    if (plan.kind!=="prerequisite") return true;
+    const dependency=plan.taskId!==taskId && this.task(plan.taskId);
+    return !!dependency && !isTerminal(dependency);
+  }
+
   applyDueTaskDecision(notice: TaskDue, event: Extract<TaskEvent, {kind:"close" | "follow-up"}>, at?: string): boolean {
     return this.#transaction(() => {
       const task = this.currentDueTask(notice);
       if (!task) return false;
-      if (event.kind === "follow-up" && event.plan && (!validFollowUp(event.plan) || !(Date.parse(event.plan.checkAt) > Date.parse(timestamp(at))) ||
-          event.plan.kind === "prerequisite" && (event.plan.taskId === task.id || !this.task(event.plan.taskId) ||
-            isTerminal(this.#requireTask(event.plan.taskId))))) return false;
+      if (event.kind==="follow-up" && event.plan && !this.canScheduleFollowUp(task.id,event.plan,at)) return false;
       this.#record(task, event);
       this.#acknowledgeDue(notice.id, timestamp());
       return true;

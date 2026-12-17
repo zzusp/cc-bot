@@ -80,3 +80,14 @@ test("每条新回复都先起草，字段只取约定八项，空项不占位",
   assert.ok(outlinedBeforeText({outline,candidate:"已合并。"},"candidate"));
   assert.ok(!outlinedBeforeText({candidate:"先拼正文",outline},"candidate"));
 });
+
+test("Lead checks external dependencies and expiry before waiting, including read-only patrol",()=>{
+  for(const readOnlyProgress of [true,false]){
+    const work=formatRoleGuidance({role:"work",readOnlyProgress});
+    assert.match(work,/another active ledger task.*taskId/);
+    assert.match(work,/confirmed assistance receiptId/);
+    assert.match(work,/external permission change.*use time/);
+    assert.match(work,/Never copy an expired time/);
+  }
+  assert.doesNotMatch(formatRoleGuidance({role:"review"}),/Lead follow-up checklist/);
+});
