@@ -244,3 +244,24 @@ test("Router history keeps native SendMessage but does not display its prepared 
   assert.deepEqual(bubbles,["incoming"]);
   assert.equal(rendered.find(turn=>turn.kind==="turn")?.toolCount,1);
 });
+
+test("a factual ledger wake does not display a Work execution instruction", async t => {
+  const {formatTurn}=await import("../src/turn.ts");
+  const dir=await mkdtemp(join(tmpdir(),"cc-work-wake-only-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const sessionId="23bbf8a1-3919-4563-b939-1e72f2fa678c";
+  const work=join(dir,"claude","projects","fixture");
+  await mkdir(work,{recursive:true});
+  const message=JSON.stringify({id:"interruption:one",kind:"interruption",taskId:"task",dueAt:"2026-12-17T16:11:45Z",reason:"review-decision-missing"});
+  const requests=[
+    formatTurn({role:"work",objective:"Continue the original task.",message}),
+    formatTurn({role:"work",objective:"Prepare the sample",message:"Original user request"})
+  ];
+  await writeFile(join(work,sessionId+".jsonl"),requests.map((content,i)=>JSON.stringify({
+    type:"user",uuid:"wake-"+i,sessionId,message:{content}
+  })).join("\n")+"\n");
+  const page=await nativeSessionPage({dataDir:dir,sessionId,query:new URLSearchParams(),active:false,role:"work"});
+  assert.equal(page?.items[0]?.text,message);
+  assert.doesNotMatch(page?.items[0]?.text??"",/本轮执行指令|Continue the original task/);
+  assert.match(page?.items[1]?.text??"",/Prepare the sample/);
+});

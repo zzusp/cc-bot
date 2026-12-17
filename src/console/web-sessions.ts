@@ -254,7 +254,8 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
       return [{id:row.uuid,role:"user",kind:"router-packet-boundary",text:"",createdAt,...nativeTurn}];
     if (role === "router" && /^(Communicate the recorded Control operation result|Use the completed Control lookup|The attached work passed temporary review|Deliver the already decided supplement)/.test(objective)) return [];
     const message = payload ? safeText(entity(payload)) : "";
-    const workInstruction = role === "work" && content.startsWith("<turn>\n<role>work</role>")
+    const wakeOnly = objective === "Continue the original task." && !!noticeOrigin(objective, entity(payload ?? ""));
+    const workInstruction = role === "work" && !wakeOnly && content.startsWith("<turn>\n<role>work</role>")
       ? safeText(visibleToolBody(entity(objective), secrets)) : "";
     const text = workInstruction && workInstruction !== message
       ? (message ? "本轮执行指令："+workInstruction+"\n\n关联消息："+message : "本轮执行指令："+workInstruction)
