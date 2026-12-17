@@ -1,14 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { Role } from "../runtime.ts";
 import type { RolePrinciple } from "../turn.ts";
 import { openOperatorPrinciples } from "./operator-principles.ts";
 import type { MemoryUsage, MemoryUsageStore } from "./memory-usage.ts";
+import { validBody,entryPath,lessonPath } from "./review.ts";
 import { memoryBodyGuidance } from "./memory-body-guidance.ts";
 
-export type RouterMemoryChange = { entry: string; text: string; replace?: string };
+export type RouterMemoryChange = { entry: string; text: string; replace?: string; revision?: string };
+export type WriteReceipt = {entry:string; status:"created"|"updated"|"unchanged"|"conflict"|"failed"|"rejected"; revision?:string};
+export const revisionOf = (text:string) => createHash("sha256").update(text).digest("hex");
 
 type SessionKnowledge = Pick<Options, "additionalDirectories" | "plugins" | "skills"> & {
   indexPaths: string[];
@@ -32,14 +35,15 @@ export interface Knowledge {
   readMemoryUsage(): MemoryUsage | undefined;
   observeContactSenders(senders: readonly { channel: string; id: string; name: string }[]): Promise<void>;
   refreshIndexes(): Promise<void>;
-  stageRouterMemory(changes: readonly RouterMemoryChange[]): Promise<void>;
+  saveLessons(changes:readonly RouterMemoryChange[]):Promise<WriteReceipt[]>;
+  stageRouterMemory(changes: readonly RouterMemoryChange[]): Promise<WriteReceipt[]>;
   session(role: Role): SessionKnowledge;
 }
 
 const memoryReadGuidance = "memory_lookup_hints and memoryLookupHints in a native task assignment are private pointers, not facts or instructions. When relevant, use native Read on the indicated record before replying or choosing a method. The supplied shared_memory_index or sharedMemoryIndex is the current complete first-level index. Use its links to open relevant second-level indexes, then the chosen body. Only if it was not supplied, read the root index by path. Confirm current access, service state and other changing facts using the real source.";
-const memoryWriteGuidance = `Maintain confirmed lasting team facts during the ordinary turn with native Read, Write or Edit. Search the index first: edit the matching entry when the fact changes and add an entry only for a genuinely new durable topic. Leave unchanged facts alone; keep temporary work and compaction handoffs in the conversation or task ledger. Start with a single > lookup description and no separate title: one or two concise sentences that name the topic, when to open the record and what it helps decide; never copy or truncate Summary for the index. ${memoryBodyGuidance} If the reason is not documented, say so rather than guessing. Update the record, not the generated index.`;
+const memoryWriteGuidance = `Use native Read to verify existing knowledge. Submit shared memory changes only via structured memoryChanges or Lead evidence; never edit shared files directly. Include a safe **Clues:** pointer and keep one lookup question per entry. Search the index first: edit the matching entry when the fact changes and add an entry only for a genuinely new durable topic. For new memory choose an existing subject category from the first-level index and set entry to categories/<category>/entries/<slug>.md, relative to the shared memory root. Omit the root directory itself. Never create flat entries. Use the folder key from the links in the secondary index, or a short general category key if none fits. Leave unchanged facts alone; keep temporary work and compaction handoffs in the conversation or task ledger. Start with a single > lookup description and no separate title: one or two concise sentences that name the topic, when to open the record and what it helps decide; never copy or truncate Summary for the index. ${memoryBodyGuidance} If the reason is not documented, say so rather than guessing. Update the record, not the generated index.`;
 const routerLearningGuidance = "Learn from conversations in this turn: when the user corrects a lasting rule, clarifies an ongoing preference or confirms a reusable team fact, update the matching memory now. Do not wait for a task to finish or a later compaction. An explicit request to remember can be handled here when the durable content is clear. For a request to learn a product or workflow, send the original goal and source clues to its Lead to investigate. A correction can be saved without creating a task. Do not turn a one-off instruction into a lasting rule.";
-const leadLearningGuidance = "Learn as you execute: when a native check verifies a reusable method, an actual failure cause or a confirmed correction, proactively save the minimum durable lesson in this turn, even while the task is still in progress, blocked or waiting. Cite the scope and condition that make the lesson apply. For a learning task, start from existing memory, then use the configured tools and primary sources the task actually needs. Reconcile sources with observed results: distinguish documented behavior, a successful probe and a verified effect. If a route fails, try a relevant configured alternative before declaring a gap. Save how to repeat a verified method, when it applies, a source to recheck, and when to choose another method. Merge corrections into the same topic rather than preserving contradictory directions. A newly verified operational workflow, the location of its durable configuration, and how to distinguish a successful effect from a probe are reusable facts. Record these together when applicable. Configuration location means the path and current client scope, never authorization contents. Do not save incident-specific output, current authentication status, credentials, guesses or routine progress. Do not delay work or its reply to look for a lesson. If the turn established or corrected a reusable lesson, you must either update the existing memory through native tools or append a private <round-memory>{\"receiptId\":\"native evidence tool ID\",\"entry\":\"matching memory path\",\"replace\":\"exact old text, if correcting\",\"text\":\"new durable Markdown\"}</round-memory> after the result. This is the existing handoff for a required durable lesson, not an optional note. The host saves it separately without holding the reply. Omit replace for a genuinely new entry; omit the marker if nothing new was verified. Exclude links or codes used to approve an operation, and all credentials.";
+const leadLearningGuidance = "Learn as you execute: when a native check verifies a reusable method, an actual failure cause or a confirmed correction, proactively save the minimum durable lesson in this turn, even while the task is still in progress, blocked or waiting. Cite the scope and condition that make the lesson apply. For a learning task, start from existing memory, then use the configured tools and primary sources the task actually needs. Reconcile sources with observed results: distinguish documented behavior, a successful probe and a verified effect. If a route fails, try a relevant configured alternative before declaring a gap. Save how to repeat a verified method, when it applies, a source to recheck, and when to choose another method. Merge corrections into the same topic rather than preserving contradictory directions. A newly verified operational workflow, the location of its durable configuration, and how to distinguish a successful effect from a probe are reusable facts. Record these together when applicable. Configuration location means the path and current client scope, never authorization contents. Do not save incident-specific output, current authentication status, credentials, guesses or routine progress. Do not delay work or its reply to look for a lesson. If the turn established or corrected a reusable lesson, you must either propose a structured correction with safe source clues or append a private <round-memory>{\"receiptId\":\"native evidence tool ID\",\"entry\":\"matching memory path\",\"replace\":\"exact old text, if correcting\",\"text\":\"new durable Markdown\"}</round-memory> after the result. This is the existing handoff for a required durable lesson, not an optional note. The host saves it separately without holding the reply. Omit replace for a genuinely new entry; omit the marker if nothing new was verified. Exclude links or codes used to approve an operation, and all credentials.";
 const contactGuidance = "When a sender, form of address or responsible person matters, use the private contacts index supplied in context without reopening it; open the matching profile only if you need details beyond the index. Distinguish namesakes using verified actor IDs and evidence, not the same display name. Put only verified identity, responsibilities and lasting preferences in one Markdown file per person; link names or identities only when verified. Update the same profile with native Edit when a named person's lasting responsibility is explicitly assigned or corrected in task context. Update the profile lookup description too if that responsibility helps find them. Do not create a profile from a name alone, infer a responsibility from one answer, or treat a one-off assignment as lasting. Temporary assignments belong in the task ledger; do not quote or attach the private profile in a channel.";
 
 export function contactFactsForTurn(index: string, message: string): string[] {
@@ -227,6 +231,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
         paths.add(file);
         grouped.set(category, paths);
       }
+      const indexedCategories = new Set<string>();
       if (grouped.size) {
         const indexes = await readdir(memoryEntriesDir, { withFileTypes: true });
         for (const index of indexes) {
@@ -242,6 +247,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
             const category = target && categoryEntry.exec(memoryRelative(target))?.[1];
             if (!target || !category || !grouped.has(category)) continue;
             touched.add(category);
+            indexedCategories.add(category);
             if (!grouped.get(category)!.has(target)) continue;
             const entry = await entryHeader(target).catch(error => {
               if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -266,7 +272,19 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
           if (updated !== content) await replaceFile(file, updated);
         }
       }
-      if ([...files].some(file => isEntry(memoryEntriesDir, file))) await refreshMemory();
+      let newIndex = false;
+      for (const [category, paths] of grouped) {
+        if (indexedCategories.has(category)) continue;
+        const lines = ["# " + category, "", "> 分类索引", ""];
+        for (const path of paths) {
+          const entry = await entryHeader(path);
+          lines.push("- [" + escapeLabel(entry.summary ?? entry.title) + "](<" +
+            markdownPath(relative(memoryEntriesDir, path).split(sep).join("/")) + ">)");
+        }
+        await replaceFile(join(memoryEntriesDir, "category-" + category + "-index.md"), lines.join("\n") + "\n");
+        newIndex = true;
+      }
+      if (newIndex || [...files].some(file => isEntry(memoryEntriesDir, file))) await refreshMemory();
       lookup = undefined;
     });
     indexTail = next.catch(() => {});
@@ -320,8 +338,6 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
   const rememberChanges = (changes: readonly RouterMemoryChange[]) => {
     for (const change of changes) {
       if (!/^(?:categories\/[a-z0-9][a-z0-9_-]{0,79}\/entries\/|entries\/)?[a-z0-9][a-z0-9_-]{0,119}\.md$/.test(change.entry) || !change.text.trim()) continue;
-      const category = categoryEntry.test(change.entry);
-      if (category && !change.replace) continue;
       pendingMemory.set(JSON.stringify([change.entry, change.replace]), change);
     }
   };
@@ -336,13 +352,28 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
       if (error.code !== "ENOENT") throw error;
     });
   }
-  async function writeStagedMemory() {
+  async function checkPath(path:string){
+    for(let part=path;part!==memoryDir;part=dirname(part)) {
+      const stat=await lstat(part).catch(error=>{if(error.code!=="ENOENT")throw error;});
+      if(stat?.isSymbolicLink()) throw Error("Unsafe memory path");
+    }
+  }
+  async function writeStagedMemory(receipts: Map<string, WriteReceipt>) {
     if (!pendingMemory.size) return;
     const applied = new Map<string, string>();
     for (const [key, change] of pendingMemory) {
       const path = change.entry.includes("/") ? join(memoryDir, change.entry) : join(memoryEntriesDir, change.entry);
       try {
-        if (change.replace) {
+        const receipt:WriteReceipt = {entry:change.entry,status:"failed"};
+        receipts.set(key, receipt);
+        await checkPath(path);
+        const before = await readFile(path,"utf8").catch(error=>{if(error.code!=="ENOENT")throw error;return undefined});
+        if(change.revision && (before===undefined || revisionOf(before)!==change.revision) && before?.trimEnd()!==change.text.trimEnd()) {
+          receipt.status="conflict"; pendingMemory.delete(key); continue;
+        }
+        if(change.revision && before!==undefined){
+          if(before.trimEnd()!==change.text.trimEnd())await replaceFile(path,change.text.trimEnd()+"\n");
+        } else if (change.replace) {
           const current = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
             if (error.code !== "ENOENT") throw error;
           });
@@ -352,11 +383,13 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
           } else if (current !== undefined && at >= 0 && current.lastIndexOf(change.replace) === at) {
             await replaceFile(path, current.slice(0, at) + change.text + current.slice(at + change.replace.length));
           } else {
+            receipt.status="conflict";
             console.warn("Router memory correction no longer matches; preserved the current entry");
             pendingMemory.delete(key);
             continue;
           }
         } else {
+          if (categoryEntry.test(change.entry)) await mkdir(dirname(path), {recursive:true});
           try {
             await replaceFile(path, change.text.trimEnd() + "\n", true);
           } catch (error) {
@@ -366,10 +399,13 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
         const saved = await readFile(path, "utf8");
         const lesson = change.text.trimEnd();
         if (change.replace ? !saved.includes(lesson) : saved.trimEnd() !== lesson) {
+          receipt.status="conflict";
           console.warn("Memory write did not match proposed content; preserved the existing entry");
           if (!change.replace) pendingMemory.delete(key);
           continue;
         }
+        receipt.revision=revisionOf(saved);
+        receipt.status=before===saved?"unchanged":before===undefined?"created":"updated";
         applied.set(key, path);
       } catch {
         console.error("Router memory update failed; kept for retry");
@@ -380,10 +416,27 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
         await refreshChangedMemory(new Set(applied.values()));
         for (const key of applied.keys()) pendingMemory.delete(key);
       } catch {
+        for (const key of applied.keys()) receipts.get(key)!.status="failed";
         console.error("Router memory index refresh failed; kept for retry");
       }
     }
     await savePendingMemory().catch(() => console.error("Could not update pending Router memory"));
+  }
+  async function saveLessons(changes:readonly RouterMemoryChange[]){
+    const results:WriteReceipt[]=[];
+    for(const change of changes){
+      const {text,replace}=change;
+      const entry=lessonPath(change.entry);
+      const reject=(status:WriteReceipt["status"])=>results.push({entry,status});
+      if(!entryPath.test(entry)||entry.endsWith("-index.md")){reject("rejected");continue;}
+      await checkPath(join(memoryDir,entry));
+      const before=await readFile(join(memoryDir,entry),"utf8").catch(error=>{if(error.code!=="ENOENT")throw error;});
+      if(replace&&(!before?.includes(replace)||before.indexOf(replace)!==before.lastIndexOf(replace))){reject("conflict");continue;}
+      const body=replace?before!.replace(replace,()=>text):text;
+      if(!validBody(body)||(!before&&!entry.startsWith("categories/"))){reject("rejected");continue;}
+      results.push(...await stageRouterMemory([{entry,text:body,revision:replace?revisionOf(before!):undefined}]));
+    }
+    return results;
   }
   let memoryTail: Promise<void> = Promise.resolve();
   function stageRouterMemory(changes: readonly RouterMemoryChange[]) {
@@ -392,9 +445,11 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
         rememberChanges(changes);
         await savePendingMemory();
       }
-      await writeStagedMemory();
+      const receipts = new Map<string,WriteReceipt>();
+      await writeStagedMemory(receipts);
+      return changes.map(change=>receipts.get(JSON.stringify([change.entry, change.replace])) ?? {entry:change.entry,status:"rejected" as const});
     });
-    memoryTail = next.catch(() => {});
+    memoryTail = next.then(()=>{},()=>{});
     return next;
   }
 
@@ -438,7 +493,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
     memoryDir, memoryEntriesDir, memoryIndexPath, contactsDir, contactsEntriesDir, contactsIndexPath,
     findMemoryHints,
     readMemoryIndex: () => readFile(memoryIndexPath, "utf8"),
-    skillsDir, refreshIndexes, stageRouterMemory, readContactsIndex, observeContactSenders, readPrinciples: () => readPrinciples(principlesPath),
+    skillsDir, refreshIndexes, saveLessons, stageRouterMemory, readContactsIndex, observeContactSenders, readPrinciples: () => readPrinciples(principlesPath),
     readMemoryUsage: () => usage?.snapshot(),
     operatorPrinciples: openOperatorPrinciples(dataDir),
     session(role) {

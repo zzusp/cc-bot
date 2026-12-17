@@ -1,3 +1,4 @@
+import { Learning } from "../knowledge/learning.ts";
 import { meetsOperationGoal, operationCheckpoint } from "../operation-evidence.ts";
 import { deliveryFulfillsRequest } from "./types.ts";
 import { randomUUID } from "node:crypto";
@@ -44,6 +45,8 @@ const assistanceDeadline = (at: unknown) => typeof at === "string" &&
 
 export class TaskLedger {
   readonly #db: DatabaseSync;
+  learning?:Learning;
+  enableLearning(){return this.learning??=new Learning(this.#db);}
   #untrackedCursor = "";
 
   constructor(path: string) {

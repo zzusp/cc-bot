@@ -54,3 +54,7 @@ The default tests use local fixtures for channel transports and model responses.
 钉钉共用账号的消息先核实归属。本人手发消息可正常进入 Router，查证不可用时会延迟。详见[渠道说明](docs/channels.md)。
 
 同账号的其他 DWS Agent 仍可发来消息。与本实例待确认发送无法区分的消息会留在收件箱待查。
+
+## 主动记忆
+
+服务复用任务账本和 SDK 历史，按证据增量异步复盘。共享知识由实例目录统一维护。参见 [学习、纠正和验收](docs/knowledge.md#主动记忆) 和 [独立环境要求](docs/independent-uat.md)。

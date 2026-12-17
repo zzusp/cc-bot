@@ -64,3 +64,9 @@ The task Lead starts an approved operation using the service’s official client
 升级共用账号渠道后，核对实际挂载的渠道源码和消息查询权限。用隔离账本回放已知 Bot 和本人消息，检查重启后 Bot 消息无交接时间、本人消息仅交接一次。不要重放真实发送操作或清空原账本。
 
 同账号的其他 DWS 客户端也需作为独立对照样本。区别依靠本实例自己的发送账本，请勿将多个 Agent 的发送记录混用。
+
+## 独立记忆验证
+
+使用 Node 24 和锁文件指定的 SDK。在持久化的实例目录中保留 tasks.sqlite、claude 和 knowledge，确保同一数据目录仅运行一个服务。首次启动会新增 learning 表和事件触发器，不扫描历史任务。升级前按常规流程留存一致的实例快照。不要复制业务会话或真实账号资料到测试目录。
+
+在已配置隔离模型访问的进程内运行 `node docs/acceptance/proactive-memory/scripts/native.ts`。脚本使用临时目录和随机规则，调用真实模型，未配置渠道。核对控制台进化页的复盘状态、重启恢复及模型用量。失败时按任务和错误分类检查会话文件、模型可用性或写入权限，禁止通过重放业务动作修复学习。

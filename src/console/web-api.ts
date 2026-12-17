@@ -555,7 +555,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const usage = knowledge.readMemoryUsage();
       const skills = files.filter(x => x.data.kind === "skill").length;
       return ok({ ...page(rows, offset, limit), limit, status: "ready", coverage: "bot-shared-current-state",
-        memory: { categories, acceptedCount: memories.length, candidateCount: 0,
+        memory: { categories, learning:ledger?.learning?.snapshot(), acceptedCount: memories.length, candidateCount: 0,
           todayUpdatedCount: countMemoryUpdatesToday(memories.map(x => x.data.updatedAt)),
           readCount: usage?.readCount ?? null, searchCount: usage?.searchCount ?? null,
           lastUsedAt: usage?.lastUsedAt ?? null, trackingSince: usage?.trackingSince ?? null },
