@@ -1695,6 +1695,8 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   const assistance={action:"assist",assistance:{recipientName:"Alice",text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
   let helpFlow:{deliver:{to:string;firstLine:string}}|undefined;
   const helpSends:string[]=[];
+  const routerSentHelp=Promise.withResolvers<void>();
+  t.after(()=>routerSentHelp.resolve());
   const finalReply=editedBlocker?"The signed fixture does not confirm the current status.":candidate;
   const recall = !!miss;
   const hasImage = miss==="structured" || miss==="durable" || recovery;
@@ -1859,7 +1861,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
       }
       if(closingNote&&last.includes("toolu_normal_approved_handoff"))return {type:"text",text:"复核通过。"};
       if(scenario==="revision" && !all.includes("toolu_initial_request")) return {type:"tool_use",id:"toolu_initial_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:"Unclear status."},candidate:"Unclear status.",evidence:"Fixture"}),summary:"First review"}};
-      if(help && last.includes("toolu_help_handoff")) return {type:"text",text:"The question was handed to Router."};
+      if(help && last.includes("toolu_help_handoff")) return {type:"text",text:"The question was handed to Router.",wait:routerSentHelp.promise};
       if(help && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
         assert.ok(helpFlow?.deliver);
@@ -1907,7 +1909,12 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
     if(i.file)sentFile=(await readFile(i.file.path,"utf8"))==="green";
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
   }},...(help ? [{id:"helper",async send(i:Parameters<import("../src/channels/types.ts").ChannelAdapter["send"]>[0]){
-    assert.equal(i.conversationId,"helper-room"); assert.deepEqual(i.mentions,["alice"]); helpSends.push(i.text);
+    assert.equal(i.conversationId,"helper-room"); assert.deepEqual(i.mentions,["alice"]);
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.work,undefined,"Router starts the outward send without waiting for a Lead result");
+    assert.equal(ledger.receipt(i.id)?.outcome,"unknown","the send has a durable reservation before the provider call");
+    helpSends.push(i.text);
+    routerSentHelp.resolve();
     return {id:i.id,channel:i.channel,conversationId:i.conversationId,
       ...(scenario==="help-pending" ? {state:"pending" as const,providerId:"provider-pending"} : {state:"sent" as const,messageId:"help-confirmed"})};
   }}] : [])]});

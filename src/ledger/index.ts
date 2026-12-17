@@ -869,7 +869,10 @@ export class TaskLedger {
           ...(event.reviewOwner && { reviewOwner:event.reviewOwner }),
           ...(event.transcriptEntryId && { transcriptEntryId: event.transcriptEntryId }), at };
         task.review = undefined;
-        task.interruption = undefined;
+        const assistanceId=event.id+":assistance";
+        if (task.interruption?.eventId !== "assistance-failure:"+assistanceId &&
+            task.interruption?.eventId !== assistanceBreakpointId(assistanceId))
+          task.interruption = undefined;
         return;
       }
       case "restore-review-candidate": {
