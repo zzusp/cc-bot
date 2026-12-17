@@ -108,30 +108,54 @@ test("named lookup never guesses between two actors with the same linked display
   assert.equal(f.ledger.tasks()[0]?.followUp,undefined);
 });
 
-test("DingTalk exact contact discovery cannot acquire a new outbound private route",async ()=>{
+test("DingTalk exact contact discovery enables only a provider-verified outbound DM",async ()=>{
   let matches=[{openDingTalkId:"actor-a",name:"Named Contact"},{openDingTalkId:"similar",name:"Named Contact Junior"}];
-  let conversationId="known-dm";
+  let conversationId="known-dm", singleChat=true;
   const calls:string[][]=[];
   const transport:DingTalkTransport={
     async run(args){
       calls.push([...args]);
       if(args[0]==="contact" && args[1]==="+search-user")return {success:true,data:{users:matches,count:matches.length}};
-      if(args[0]==="chat" && args[1]==="+conversation-info")return {success:true,data:{conversationInfo:{openConversationId:conversationId,singleChat:true}}};
+      if(args[0]==="chat" && args[1]==="+conversation-info")return {success:true,data:{conversationInfo:{openConversationId:conversationId,singleChat}}};
+      if(args[0]==="chat" && args[1]==="+messages-send")return {success:true,data:{sendStatus:"SUCCESS",openMessageId:"confirmed",openConversationId:conversationId}};
       assert.fail("Unexpected provider operation "+args.join(" "));
     },
-    async *events(){ /* No live connection in the fixture. */ }
+    async *events(){ assert.fail("Resolving and sending a DM must not start an inbound subscription."); }
   };
-  const channel=new DingTalkChannel({selfSenderId:"bot",directPeers:{"known-dm":"actor-a"},transport});
-  assert.deepEqual(await channel.resolveDirectAssistanceRecipient("Named Contact"),{channel:"dingtalk",conversationId:"known-dm",recipientId:"actor-a"});
+  const channel=new DingTalkChannel({selfSenderId:"bot",directPeers:{"known-dm":"actor-a","other-dm":"actor-b"},transport});
+  const target=(room:string)=>({channel:"dingtalk",conversationId:room,recipientId:"actor-a"});
+  assert.deepEqual(await channel.resolveDirectAssistanceRecipient("Named Contact"),target("known-dm"));
+
   conversationId="unconfigured-dm";
+  const unsubscribed=await channel.resolveDirectAssistanceRecipient("Named Contact");
+  assert.deepEqual(unsubscribed,target("unconfigured-dm"));
+  const sent=await channel.send({id:"verified-dm",...unsubscribed!,text:"Scoped request."});
+  assert.equal(sent.messageId,"confirmed");
+  const wires=()=>calls.filter(args=>args[1]==="+messages-send");
+  const [wire]=wires();
+  assert.equal(wire?.[wire.indexOf("--open-dingtalk-id")+1],"actor-a");
+  assert.ok(!wire?.includes("--group"));
+
+  channel.setOutboundAuthorization("unconfigured-dm",false);
   assert.equal(await channel.resolveDirectAssistanceRecipient("Named Contact"),undefined);
+  assert.equal((await channel.send({id:"blocked-dm",...unsubscribed!,text:"Must not send."})).state,"failed");
+
+  conversationId="other-dm";
+  assert.equal(await channel.resolveDirectAssistanceRecipient("Named Contact"),undefined,"another configured actor must not be overwritten");
+
+  conversationId="group-room";
+  singleChat=false;
+  await assert.rejects(channel.resolveDirectAssistanceRecipient("Named Contact"),/DINGTALK_TARGET_NOT_FOUND/);
+  assert.equal(channel.privateRecipient("actor-a","group-room")?.conversationId,"known-dm");
+  assert.equal(wires().length,1,"private lookup must not downgrade to a group send");
+
   conversationId="known-dm";
+  singleChat=true;
   matches=[...matches,{openDingTalkId:"actor-b",name:"Named Contact"}];
   await assert.rejects(channel.resolveDirectAssistanceRecipient("Named Contact"),/DINGTALK_TARGET_AMBIGUOUS/);
   matches=matches.slice(0,1);
   channel.setOutboundAuthorization("known-dm",false);
   assert.equal(await channel.resolveDirectAssistanceRecipient("Named Contact"),undefined);
-  assert.ok(calls.every(args=>args[1]==="+search-user"||args[1]==="+conversation-info"));
 });
 
 test("Lead asks the named person for specific missing evidence, not a general investigation method", async t=>{
