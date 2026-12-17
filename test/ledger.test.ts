@@ -356,3 +356,28 @@ test("legacy review-pending rows remain active and preserve the exact result", a
   ledger.record("legacy", {kind:"start"});
   assert.throws(() => ledger.record("legacy", {kind:"review", sessionId:"old-review", accepted:true, workEventId:"existing-result"}), /no matching work result/);
 });
+
+test("a parked malformed interim plan gets one repair notice and cannot bind a missing prerequisite", t=>{
+  const db=new TaskLedger(":memory:");
+  t.after(()=>db.close());
+  db.createTask({id:"t",title:"Verify signed result",source,at:at(0)});
+  db.record("t",{kind:"start",at:at(1)});
+  db.record("t",{kind:"work-complete",id:"w",sessionId:"lead",reviewOwner:"lead",result:"Pending permission",at:at(2)});
+  db.record("t",{kind:"review",id:"r",sessionId:"review",accepted:true,finalApproved:false,workEventId:"w",requirements:"v1",at:at(3)});
+  const plan={checkAt:at(10),nextStep:"Verify permission"};
+  db.record("t",{kind:"review-disposition",reviewId:"r",workEventId:"w",requirements:"v1",decision:{
+    action:"follow_up",followUp:plan as import("../src/ledger/index.ts").FollowUp},at:at(4)});
+  db.record("t",{kind:"interrupted",reason:"review-decision-missing",detail:"Incomplete plan",at:at(5)});
+  const notice=db.nextDue(at(6))!;
+  assert.ok(notice.kind==="interruption");
+  assert.equal(db.applyDueTaskDecision(notice,{kind:"follow-up",plan:{...plan,kind:"prerequisite",assignee:"Lead",taskId:undefined!}},at(6)),false);
+  db.suspendDue(notice,"no-progress");
+  const repair=db.nextDue(at(7));
+  assert.ok(repair?.kind==="interruption" && repair.id===notice.id+":repair-follow-up");
+  assert.equal(db.currentDueTask(notice),undefined);
+  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...plan,kind:"time",assignee:"Lead"}},at(7)),true);
+  assert.equal(db.task("t")?.interruption,undefined);
+  assert.equal(db.task("t")?.sessions.work,"lead");
+  assert.equal(db.nextDue(at(8)),undefined);
+  assert.equal(db.nextDue(at(11))?.kind,"follow-up");
+});

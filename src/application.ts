@@ -6,7 +6,7 @@ import { mkdir, lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AssistanceRecipient, ControlCheck, ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway, ReceivedAttachment, InboundMessage } from "./channels/index.ts";
 import { localReplyTo } from "./channels/values.ts";
-import { unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
+import { validFollowUp, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
 import type { DueNotice, EstimateDue, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact } from "./ledger/index.ts";
 import { deliveryFulfillsRequest, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, finishRoleRun, nativePeerWaitMs, openRoleRunner, runRole } from "./role-runner.ts";
@@ -230,13 +230,6 @@ function singleRouterDecision(output: unknown): Decision | undefined {
 }
 
 const planGuide="For follow_up include followUp with kind (time, person with receiptId, or prerequisite with taskId), assignee, nextStep and ISO checkAt.";
-function validFollowUp(plan:FollowUp|undefined):boolean {
-  const present=(value:unknown)=>typeof value==="string" && !!value.trim();
-  return !!plan && present(plan.assignee) && present(plan.nextStep) &&
-    typeof plan.checkAt==="string" && Number.isFinite(Date.parse(plan.checkAt)) &&
-    (plan.kind==="time" || plan.kind==="person" && present(plan.receiptId) || plan.kind==="prerequisite" && present(plan.taskId));
-}
-
 const { controlAction:_controlAction,controlChecks:_controlChecks,progressText:_progressText,
   outboundQuery:_outboundQuery,channelHistory:_channelHistory,runtimeAccess:_runtimeAccess,...residentFields }=decisionSchema.properties;
 const residentAction={enum:decisionSchema.properties.action.enum.filter(action=>action!=="control")};
@@ -1287,7 +1280,11 @@ export class CCApplication {
       lastRequesterReceipt.channel === lastRequesterReply?.source.channel && lastRequesterReceipt.conversationId === lastRequesterReply.source.conversationId
       ? lastRequesterReceipt : undefined;
     const turn: Turn = {
-      objective: savedResultNeedsReview
+      objective: notice.kind==="interruption" && notice.reason==="review-decision-missing" && task?.reviewDisposition?.decision.action==="follow_up" &&
+        !validFollowUp(task.reviewDisposition.decision.followUp)
+        ? "The reviewed status is retained but its follow-up plan was incomplete. Resume only the remaining dependency. Do not resend the status, repeat verified actions or redeploy. Check only outstanding facts if due. "+planGuide+
+          " For a real external change without another active ledger task or a confirmed assistance receipt, use time with a future check. Prior proposed step: "+JSON.stringify(task.reviewDisposition.decision.followUp)
+        : savedResultNeedsReview
         ? "There is an existing Work result with no independent Review verdict. Choose review to give that exact result to Review. Do not rerun Work, repeat prior effects, or deliver it on your own. If evidence is missing, ask Control, record a real dependency, or close with a truthful reason."
         : assistanceGap
         ? "The minute ledger audit found an assistance breakpoint. Verify both a successful channel receipt addressed to the named person and an actual deadline. Pending or unknown is not sent; do not resend an unconfirmed request, say the person was notified, or start a person wait without both facts. Read the existing receipt with Control if needed. Resolve the breakpoint: if confirmed and a deadline exists, use the recorded state; if it cannot be delivered or the deadline cannot be established, return close with blockedSummary to notify the original requester and settle. A reply saying checked, ignore, or setting another timer does not resolve the breakpoint."
@@ -1331,6 +1328,11 @@ export class CCApplication {
       this.#event("patrol.handoff", owner ? "Ledger notice handed to the original task Lead" : "Ledger notice handed to Router",
         owner ? "work" : "router", task?.id, undefined, { traceId: notice.id });
       decision = await ask(turn);
+      if (owner && notice.kind==="interruption" && decision?.action==="follow_up" && !validFollowUp(decision.followUp) &&
+          this.ledger.currentDueTask(notice)) {
+        decision=await ask({...turn,objective:"Correct the incomplete follow-up plan only. "+planGuide+
+          " A prerequisite needs another active ledger task ID, not a tool receipt. For an external change with no linked task or assistance receipt, choose time with a future check. Do not repeat work or send messages."});
+      }
       if (!this.#available()) return notice;
       if (task && decision?.action === "control") {
         const current = this.ledger.task(task.id) ?? task;

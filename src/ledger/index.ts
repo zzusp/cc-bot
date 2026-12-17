@@ -32,9 +32,16 @@ const sameSource = (a: SourceRef, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId && a.messageId === b.messageId;
 const isTerminal = (task: Task) => task.phase === "delivered" || task.phase === "closed";
 
+export function validFollowUp(plan:FollowUp|undefined):boolean {
+  const present=(value:unknown)=>typeof value==="string" && !!value.trim();
+  return !!plan && present(plan.assignee) && present(plan.nextStep) &&
+    typeof plan.checkAt==="string" && Number.isFinite(Date.parse(plan.checkAt)) &&
+    (plan.kind==="time" || plan.kind==="person" && present(plan.receiptId) || plan.kind==="prerequisite" && present(plan.taskId));
+}
+
 function followUpDetails(plan: FollowUp): FollowUp {
-  if (!plan.nextStep.trim() || !plan.assignee.trim()) {
-    throw new Error("Follow-up requires a next step and an assignee");
+  if (!validFollowUp(plan)) {
+    throw new Error("Follow-up requires a valid kind, dependency, check time, next step and assignee");
   }
   return { ...plan, checkAt: timestamp(plan.checkAt) };
 }
@@ -385,6 +392,12 @@ export class TaskLedger {
     if (task.interruption.reason === "review-decision-missing" && task.reviewDisposition?.decision.action === "reply" &&
         this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=? AND reason='no-progress'").get(base))
       return base + ":lead-next-step";
+    // 旧版将残缺的跟进计划停在原断点。只补一次决策提醒，不重放业务操作。
+    if (task.interruption.reason==="review-decision-missing" && !task.followUp && task.review?.accepted &&
+        task.review.finalApproved===false && task.reviewDisposition?.reviewId===task.review.eventId &&
+        task.reviewDisposition?.decision.action==="follow_up" && !validFollowUp(task.reviewDisposition.decision.followUp) &&
+        this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=? AND reason='no-progress'").get(base))
+      return base + ":repair-follow-up";
     return base;
   }
 
@@ -419,7 +432,7 @@ export class TaskLedger {
     return this.#transaction(() => {
       const task = this.currentDueTask(notice);
       if (!task) return false;
-      if (event.kind === "follow-up" && event.plan && (!(Date.parse(event.plan.checkAt) > Date.parse(timestamp(at))) ||
+      if (event.kind === "follow-up" && event.plan && (!validFollowUp(event.plan) || !(Date.parse(event.plan.checkAt) > Date.parse(timestamp(at))) ||
           event.plan.kind === "prerequisite" && (event.plan.taskId === task.id || !this.task(event.plan.taskId) ||
             isTerminal(this.#requireTask(event.plan.taskId))))) return false;
       this.#record(task, event);
@@ -457,7 +470,7 @@ export class TaskLedger {
   }
 
   resolveFollowUp(taskId: string, plan: FollowUp): FollowUp {
-    if (plan.kind !== "prerequisite" || (plan.taskId !== taskId && this.task(plan.taskId))) return plan;
+    if (plan.kind !== "prerequisite" || (plan.taskId && plan.taskId !== taskId && this.task(plan.taskId))) return plan;
     const { nextStep, assignee, checkAt } = plan;
     return { kind: "time", nextStep, assignee, checkAt };
   }
