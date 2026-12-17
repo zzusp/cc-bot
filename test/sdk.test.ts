@@ -365,6 +365,39 @@ test("a verified Lead round updates existing memory and a separate native sessio
   } finally {await app.close();ledger.close();store.close();}
 });
 
+test("Lead discovers independent team sessions and receives a member's evidence", {timeout:40000}, async t => {
+  const { openRoleRunner } = await import("../src/role-runner.ts");
+  const lead = "cc-test-lead-" + process.pid;
+  let member = "", received = false;
+  const f = await fixture(t, body => {
+    const system = JSON.stringify(body.system), history = JSON.stringify(body.messages);
+    if (system.includes("independent team member")) {
+      assert.ok(history.includes("fixture-assignment"));
+      if (history.includes("toolu_member_reply")) return {type:"text",text:"Sent"};
+      return {type:"tool_use",id:"toolu_member_reply",name:"SendMessage",input:{to:lead,message:"fixture-evidence",summary:"Return test evidence"}};
+    }
+    if (!history.includes("toolu_member_list")) return {type:"tool_use",id:"toolu_member_list",name:"ListAgents",input:{}};
+    const names = system.match(/cc-member-[a-f0-9-]+/g)!;
+    assert.equal(names.length,2);
+    if (!names.every(name => history.includes(name))) {
+      if (history.includes("toolu_rediscover")) return {type:"text",text:"Missing member"};
+      return {type:"tool_use",id:"toolu_rediscover",name:"ListAgents",input:{}};
+    }
+    member = names[0]!;
+    if (!history.includes("toolu_delegate")) return {type:"tool_use",id:"toolu_delegate",name:"SendMessage",
+      input:{to:member,message:"fixture-assignment",summary:"Check assigned evidence"}};
+    if (history.includes("fixture-evidence")) {
+      received = true;
+      return {type:"text",text:"Verified"};
+    }
+    return {type:"text",text:"Waiting"};
+  });
+  const runner = openRoleRunner({...f, role:"work", teamLead:true, sessionName:lead});
+  const result = await runner.run({objective:"Use your team",message:"Check the fixture"}).finally(() => runner.close());
+  assert.ok(member && received);
+  assert.equal(result.text,"Verified");
+});
+
 test("native peer messaging connects two live SDK sessions in both directions", { timeout: 40000 }, async (t) => {
   const routerName = "cc-router-" + process.pid;
   const controlName = "cc-control-" + process.pid;

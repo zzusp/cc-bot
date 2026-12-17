@@ -6,7 +6,7 @@ import type { InterruptionReason, WorkMemoryEvidence, WorkPermissionDenial, Work
 import { formatTurn } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 
-export type RoleRunOptions = Omit<SessionOptions, "input">;
+export type RoleRunOptions = Omit<SessionOptions, "input"> & { teamLead?: boolean };
 type Observer = (event: SDKMessage, readContext?: () => Promise<SDKControlGetContextUsageResponse>) => void;
 
 export type PeerPublisherProgress = { ready(): void; submitted(): void };
@@ -89,6 +89,64 @@ interface Pending {
 }
 
 export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SDKUserMessage) => void) {
+  const members: ReturnType<typeof openConversation>[] = [];
+  const assigned = new Map<string, string>();
+  const memberNames = new Set<string>();
+  const activeMembers = new Set<string>();
+  const replyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function expectReceipt(name: string) {
+    if (activeMembers.has(name) || replyTimers.has(name)) return;
+    replyTimers.set(name, setTimeout(() => end(new RoleRunError("team-reply-missing", undefined, sessionId)), nativePeerWaitMs));
+  }
+  function clearReceipt(name: string) {
+    clearTimeout(replyTimers.get(name));
+    replyTimers.delete(name);
+  }
+  const drains: Promise<void>[] = [];
+  const lead = options.teamLead && options.sessionName;
+  if (lead) {
+    const prefix = "cc-member-" + randomUUID().slice(0, 12);
+    const names = [prefix + "-1", prefix + "-2"];
+    for (const name of names) memberNames.add(name);
+    let ready: Promise<void[]> | undefined;
+    const prepare = async (sessionName: string) => {
+      const { workspace, dataDir, model, effort, env, abortController, resources } = options;
+      const member = openConversation({
+        role:"work", workspace, dataDir, model, effort, env, abortController, resources, sessionName,
+        guidance: "You are an independent team member assigned only to " + lead +
+          ". Accept only this Lead's scoped assignments. Return evidence or blockers to it via SendMessage. Do not contact other sessions, perform external actions, review outward replies or delegate further."
+      });
+      members.push(member);
+      drains.push((async () => {
+        for await (const event of member.session) {
+          if (event.type === "user" && event.origin?.kind === "peer") {
+            clearReceipt(sessionName);
+            activeMembers.add(sessionName);
+          }
+          if (event.type === "result") {
+            activeMembers.delete(sessionName);
+            if (event.subtype !== "success" || event.is_error)
+              throw new RoleRunError("team-member-failed", undefined, sessionId);
+            if ([...assigned.values()].includes(sessionName)) expectReceipt(sessionName);
+          }
+        }
+      })().catch(error => {
+        if (!closed && !abortController?.signal.aborted) end(error instanceof RoleRunError ? error : new RoleRunError("team-member-failed", undefined, sessionId));
+        member.close();
+      }));
+      await member.session.initializationResult();
+    };
+    options = { ...options, guidance: [options.guidance,
+      "Your own address is " + lead + ". ListAgents prepares two independent sessions on first use. Only enlist " +
+      names.join(" and ") + " after discovery. If a member is still starting, rediscover it before use. Send one assignment per member at a time and wait for evidence before submitting a draft. These sessions close with this turn."
+    ].join("\n"), hooks:{ ...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
+      { matcher:"^ListAgents$", hooks:[async event => {
+        if (event.hook_event_name !== "PreToolUse" || event.agent_id || closed) return {};
+        await (ready ??= Promise.all(names.map(prepare)));
+        return {};
+      }] }
+    ] } };
+  }
   const handle = openConversation(options);
   const readContext = () => handle.session.getContextUsage({ detail: "summary" });
   let pending: Pending | undefined;
@@ -153,6 +211,20 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           }
         }
         if (!turn) continue;
+        if (members.length && (event.type === "assistant" || event.type === "user") && !event.parent_tool_use_id) {
+          if (event.type === "assistant") for (const block of event.message.content) {
+            if (block.type !== "tool_use" || block.name !== "SendMessage") continue;
+            const to = (block.input as {to?:string}).to?.split(" ")[0];
+            if (to && memberNames.has(to)) assigned.set(block.id,to);
+          }
+          if (event.type === "user") {
+            if (Array.isArray(event.message.content)) for (const block of event.message.content)
+              if (block.type === "tool_result" && block.is_error) assigned.delete(block.tool_use_id);
+            if (event.origin?.kind === "peer") for (const [id,name] of assigned)
+              if (event.origin.name === name) assigned.delete(id);
+            for (const name of replyTimers.keys()) if (![...assigned.values()].includes(name)) clearReceipt(name);
+          }
+        }
         // The resident Router may still be finishing an unsolicited native Lead
         // message when the next channel input is queued. Match the SDK result to
         // this input; the earlier peer receipt still reaches observePeer above.
@@ -270,6 +342,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         }
         if (event.num_turns === 0 && !event.result && event.structured_output === undefined &&
           (options.resume || event.origin?.kind === "task-notification")) continue;
+        if (assigned.size) {
+          for (const name of assigned.values()) expectReceipt(name);
+          continue;
+        }
         if (turn.dependencies.size || turn.nativeWakePending?.size) continue;
         const deniedTools = new Map<string, number>();
         for (const tool of turn.permissionDenials?.values() ?? []) deniedTools.set(tool, (deniedTools.get(tool) ?? 0) + 1);
@@ -303,6 +379,9 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         options.abortController?.signal.aborted ? undefined : providerAvailability(pending?.error), sessionId
       ));
     } finally {
+      for (const name of replyTimers.keys()) clearReceipt(name);
+      for (const member of members) member.close();
+      await Promise.all(drains);
       clearTimeout(standaloneDrain);
     }
   };

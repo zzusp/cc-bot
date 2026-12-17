@@ -341,7 +341,10 @@ const imagePlaceholder = /\[(?:图片消息|图片|image)\]/iu;
 const scopedSamples = "When the request explicitly supplies sample data for a bounded test, use those inputs as the test evidence. For real work, verify against the sources the task requires.";
 const diagnosisGuide = "Trace an observed error upstream when asked for cause. Reuse evidence and pursue different available checks. If a gap remains, say what input is missing, why it matters, and whether the check was unattempted, empty or unavailable.";
 const workGuide = [
-  "As task Lead, own the assignment. Execute directly or use native Agent or Workflow for independent parts. Decide yourself what verification this task needs. Resume the original task with its linked requirements and recorded evidence.",
+  "As task Lead, own the assignment. Use the latest requirements and recorded evidence. Decide yourself what verification this task needs.",
+  "Handle simple tasks directly. Before multi-step work, make a brief internal plan for the outcome, dependencies, independent checks that can run in parallel, and evidence of completion. Start work in the same turn.",
+  "For sustained collaboration you may form your own team of independent sessions. Use ListAgents to discover your assigned members and SendMessage to delegate distinct work with scope and expected evidence. Follow up in the same sessions. Verify returned evidence yourself before concluding. A send or idle status is not a result.",
+  "On continuation, update only the remaining steps. Reuse unchanged findings. If a check yields no new information, advance another step, try a different source, or wait for a specific dependency. Recheck when freshness matters or a change is expected.",
   "Verify the result yourself first and keep the smallest supporting evidence. Give independent Review your exact outward candidate and redacted evidence. Your own verification is evidence, not approval to send. Put the requester-facing result above any private evidence markers.",
   "For a query, record scope, response status and useful fields as private evidence. Put only the facts that answer the requester in the outward result. An environment probe is not proof of execution. Distinguish an empty result from an unattempted check. Do not ask the requester to run a command you can run.",
   "Apply relevant memory and record the observed evidence. Keep independently verified lessons during execution, including before task completion.",
@@ -4473,7 +4476,8 @@ export class CCApplication {
       const isolatedReadback = !!owner && Date.parse(owner.expiresAt) > Date.now();
       input.passivePeer?.bindContext?.(turn);
       const options: RoleRunOptions = {
-        role, workspace, dataDir, model, env, effort, abortController:input.reuseInquiryReview ? this.#options.abortController : abortController,
+        role, workspace, dataDir, model, env, effort, teamLead: !!workTaskId && !input.readOnlyProgress && !!input.inTurnReview && !input.replyReview,
+        abortController:input.reuseInquiryReview ? this.#options.abortController : abortController,
         resume: isolatedReadback ? undefined : input.resume, forkSession: !isolatedReadback && input.forkSession, sessionName,
         relayOnly: !!input.relay || !!input.threadSend, threadSend: !!input.threadSend, readOnlyProgress: input.readOnlyProgress, readAttachments: input.readAttachments, replyReview: input.replyReview, nativeReplyPeer:input.nativeReplyPeer, liveVerification:input.liveVerification, reviewScope: input.reviewScope, resources: input.relay ? undefined : resources?.sdk,
         guidance: input.relay || input.threadSend ? undefined : formatRoleGuidance({ role, readOnlyProgress: input.readOnlyProgress,
