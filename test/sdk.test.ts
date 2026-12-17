@@ -699,13 +699,8 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     assert.equal(task!.phase, "delivered");
     assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
     assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
-    const dispatchEvents = app.snapshot().events ?? [];
-    const received = dispatchEvents.find(event => event.id === "lead-to-router:" + task!.delivery!.receiptId);
-    const sent = dispatchEvents.find(event => event.id === "send:" + task!.delivery!.receiptId);
-    assert.equal(received?.kind, "router.delivery.received");
     assert.equal(sentDuringExecution,true,"The active Lead emitted a SendMessage call");
     assert.ok(!f.requests.some(request=>JSON.stringify(request.system).includes("Lead's internal publisher")));
-    assert.ok(sent && received.at <= sent.at, "Router must receive the exact delivery before external send");
     dashboard = await startConsole({ snapshot: () => app.snapshot(), history: (before, _, trace) => history.page(before, trace) });
     const snapshot = await (await fetch(dashboard.url + "/api/snapshot")).json() as ReturnType<typeof app.snapshot>;
     assert.ok((snapshot.events?.length ?? 0) <= eventPageSize);
@@ -720,6 +715,11 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       observed.push(...page.events);
       cursor = page.nextCursor;
     }
+    // 快照只含最近一页，接收和发送事件可能跨页。
+    const received = observed.find(event => event.id === "lead-to-router:" + task!.delivery!.receiptId);
+    const sent = observed.find(event => event.id === "send:" + task!.delivery!.receiptId);
+    assert.equal(received?.kind, "router.delivery.received");
+    assert.ok(sent && received.at <= sent.at, "Router must receive the exact delivery before external send");
     const deliveredStage = observed.find(event => event.kind === "channel.delivery");
     assert.ok(deliveredStage?.traceId && deliveredStage.state === "completed");
     const elapsedStages = (await import("../src/console/telemetry.ts")).projectTiming(observed).traces;
