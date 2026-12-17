@@ -2801,3 +2801,35 @@ test("task responsibility updates keep the overall owner, other scopes, and orig
   assert.equal(f.ledger.task(id)?.responsibilityOwners?.[0]?.name,"Devon");
   assert.equal(f.sent.length,0);
 });
+
+test("Lead execution opens and updates one task record across a later scope change", {timeout:6000}, async t => {
+  const {writeFile,readdir}=await import("node:fs/promises");
+  let taskId:string|undefined, recordPath:string|undefined, runs=0;
+  const f=await fixture(t,async(o,turn)=>{
+    if(o.role==="router")return result("router","",{action:"work",taskId,title:"Verify the Editor artifact",instruction:turn.message});
+    if(o.role==="review")return result("review","",{accepted:true,finalApproved:true});
+    assert.equal(o.role,"work");
+    assert.match(o.guidance??"",/Lead round opening: read the single private task continuity file/);
+    assert.match(o.guidance??"",/newest requester requirements and verify the actual current state/);
+    assert.match(o.guidance??"",/Maintain the same task TASK.md before stopping each execution round/);
+    const record=join(o.workspace,"TASK.md");
+    if (++runs===1) {
+      recordPath=record;
+      await writeFile(record,"# Goal: verify artifact A\nOwner: Alex\nStage: build checked\n");
+    } else {
+      assert.equal(record,recordPath);
+      assert.match(turn.objective,/artifact B/);
+      assert.match(await readFile(record,"utf8"),/Owner: Alex/);
+      await writeFile(record,"# Goal: verify artifact B\nOwner: Cora\nChange: owner and target updated by requester\nStage: B verified\n");
+      assert.deepEqual((await readdir(o.workspace)).filter(x=>x==="TASK.md"),["TASK.md"]);
+    }
+    return result("lead","Artifact check recorded.\n<lead-verified>Verified the synthetic outcome.</lead-verified>");
+  });
+  f.channels.receive(message("task-record-a","Verify artifact A with Alex.")); await f.app.poll(); await f.app.waitForWork();
+  taskId=f.ledger.tasks()[0]!.id;
+  f.channels.receive(message("task-record-b","Continue with artifact B and Cora.")); await f.app.poll(); await f.app.waitForWork();
+  assert.equal(runs,2);
+  assert.equal(f.ledger.tasks().length,1);
+  assert.match(await readFile(recordPath!,"utf8"),/Owner: Cora/);
+  assert.ok(!f.sent.some(s=>s.text.includes("TASK.md")));
+});

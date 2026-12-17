@@ -331,6 +331,14 @@ function requesterReadyText(text: string): string {
 
 const userAuthorizationGuide = "An explicit request to sign in or renew is an action: continue the same task and check the provider-supported flow; a non-actionable hypothetical question alone does not start authorization. Use the verified account holder's authorized account and prefer that identity; a separate Bot account or delegated grant is not a prerequisite. Have the account holder personally complete login and verification. Place only the official user-facing challenge in the structured checkpoint for private delivery to that holder; keep credentials, machine tokens and session state in the official client. Do not work around the provider's verification. Verify the original attempt through the client, not another login. If the holder explicitly authorizes retaining that login, do not force sign-out; retaining a login does not authorize additional operations. Use approved in-cluster production read access only: no local connections or retained production connection configuration. Do not invent a link, completed approval, or verified access.";
 
+const leadTaskRecordName = "TASK.md";
+function leadTaskRecordGuide(path: string) {
+  return "Lead round opening: read the single private task continuity file at " + JSON.stringify(path) +
+    " if it exists. Reconcile it with the newest requester requirements and verify the actual current state before action; this note is a clue, not proof. " +
+    "Maintain the same task TASK.md before stopping each execution round, including a wait or blocker. Record the goal and completion criterion, participants and responsibilities, meaningful changes, and current stage or next step with concise evidence pointers. " +
+    "Update facts in place only when they change; do not add a per-round log or store credentials. Keep it out of business commits and outward replies.";
+}
+
 const blockedReplyGuide = "Write blockedSummary in the recipient's language: give the verified finding and concrete blocker, the smallest input they can supply, and a useful next step. Keep internal handoffs and evidence in the task. If they cannot unblock it, report the facts rather than inventing an ask.";
 
 function formatBlockedReply(decision: Decision | undefined): string | undefined {
@@ -4477,9 +4485,9 @@ export class CCApplication {
     const resources = await this.#options.resources?.(role);
     if (resources?.botProfile !== undefined && !input.relay && !input.threadSend)
       turn = { ...turn, botProfile: resources.botProfile };
-    if (role === "router" && !input.relay) {
+    if ((role === "router" || role === "work") && !input.relay && !input.threadSend) {
       const contactFacts = resources?.contactFacts?.(turn.message) ?? [];
-      if (!turn.objective.startsWith(routerPublicationPrefix)) {
+      if (role === "router" && !turn.objective.startsWith(routerPublicationPrefix)) {
         const [memoryHints, sharedMemoryIndex] = await this.#memoryContext([turn.message]);
         if (memoryHints.length || sharedMemoryIndex) turn = { ...turn, memoryHints, sharedMemoryIndex };
       }
@@ -4677,7 +4685,8 @@ export class CCApplication {
         resume: isolatedReadback ? undefined : input.resume, forkSession: !isolatedReadback && input.forkSession, sessionName,
         relayOnly: !!input.relay || !!input.threadSend, threadSend: !!input.threadSend, readOnlyProgress: input.readOnlyProgress, readAttachments: input.readAttachments, replyReview: input.replyReview, nativeReplyPeer:input.nativeReplyPeer, liveVerification:input.liveVerification, reviewScope: input.reviewScope, resources: input.relay ? undefined : resources?.sdk,
         guidance: input.relay || input.threadSend ? undefined : formatRoleGuidance({ role, readOnlyProgress: input.readOnlyProgress,
-          guidance: input.guidance, indexes: resources?.indexes, principles: resources?.principles }),
+          guidance: [workTaskId && !input.readOnlyProgress && !input.liveVerification && leadTaskRecordGuide(join(workspace, leadTaskRecordName)), input.guidance].filter(Boolean).join("\n"),
+          indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         agents: workTaskId ? { [workControlAgent]: {
           description: "Get current read-only task status, source metadata, and confirmed or unconfirmed receipts for your assigned task.",
