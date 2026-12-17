@@ -72,6 +72,8 @@ const taskFilter = (task: Task, recovering: boolean) => task.phase === "closed" 
 
 function projectTask(task: Task, executionMilliseconds: number | null, ledger: TaskLedger, owned: boolean, recovering: boolean) {
   const waiting = task.followUp?.plan;
+  const assistance=waiting?.kind==="person" ? ledger.receipt(waiting.receiptId)?.assistance : undefined;
+  const condition=waiting?.kind==="time" ? waiting.condition : assistance?.expectedReply;
   const end = task.delivery?.at ?? task.closure?.at;
   const blockedClose = task.closure?.eventId;
   const reportId = task.closure?.reportReceiptId ?? (blockedClose?.endsWith(":blocked-close")
@@ -88,7 +90,8 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
   return {
     taskId: task.id, title: task.title, state: status, lifecycleStage, createdAt: task.createdAt, updatedAt: task.updatedAt,
     pendingFollowUp: !!waiting,
-    followUpPlan: waiting && { action: waiting.nextStep, owner: waiting.assignee, expectedAt: waiting.checkAt,
+    followUpPlan: waiting && { action: waiting.nextStep, owner: assistance?.recipientName ?? waiting.assignee, expectedAt: waiting.checkAt,
+      ...(typeof condition==="string" && condition.trim() && {waitingFor:condition.trim()}),
       ...(waiting.kind === "prerequisite" && { waitKind: "prerequisite", waitingFor: waiting.taskId }) },
     closeReason: closeReason && closeReason + reportStatus, closedAt: task.closure?.at,
     result: task.work && { summary: task.work.result, transcriptEntryId: task.work.transcriptEntryId },

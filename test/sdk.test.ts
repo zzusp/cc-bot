@@ -1852,7 +1852,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","closing","sel
       if(scenario==="revision" && !all.includes("toolu_initial_request")) return {type:"tool_use",id:"toolu_initial_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:"Unclear status."},candidate:"Unclear status.",evidence:"Fixture"}),summary:"First review"}};
       if(scenario==="plan" && (last.includes("Accepted: scope and evidence match.") || last.includes("Correct only the incomplete"))) {
         verdictReceived=true;
-        const followUp={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),...(last.includes("Correct only") && {kind:"time",assignee:"Lead"})};
+        const followUp={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),...(last.includes("Correct only") && {kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"})};
         return {type:"text",text:candidate+"\n<lead-disposition>"+JSON.stringify({action:"follow_up",followUp})+"</lead-disposition>"};
       }
       if(last.includes("Accepted: scope and evidence match.")){verdictReceived=true;return {type:"text",text:file?candidate+"\n<work-artifact>"+JSON.stringify(file)+"</work-artifact>":closingNote?"复核通过。":changedAfterReview ? "A new, unreviewed result." : blocked ? candidate+"\n<lead-disposition>"+JSON.stringify({action:"close",instruction:"No independent status record available."})+"</lead-disposition>" : candidate};}
@@ -1972,6 +1972,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","closing","sel
     }
     if(scenario==="plan"){
       assert.equal(task.followUp?.plan.assignee,"Lead");
+      assert.equal(sent.filter(text=>text===candidate).length,1);
       assert.equal(task.followUp?.plan.kind,"time");
       assert.equal(task.interruption,undefined);
       assert.equal(ledger.events(task.id).filter(e=>e.kind==="review-disposition").length,1);

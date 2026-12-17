@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type {
-  DueNotice, RecordedFollowUp, LedgerEvent, ModelAvailability, Receipt, RecordedReceipt,
+  DueNotice, FollowUp, RecordedFollowUp, LedgerEvent, ModelAvailability, Receipt, RecordedReceipt,
   Schedule, ScheduleSpec, SourceRef, Task, TaskEvent
 } from "./types.ts";
 
@@ -34,6 +34,13 @@ const isTerminal = (task: Task) => task.phase === "delivered" || task.phase === 
 
 export function validFollowUp(plan:RecordedFollowUp|undefined):boolean {
   return !!plan && typeof plan==="object" && !("taskId" in plan) && validRecordedPlan(plan);
+}
+
+export function validTimedCondition(plan:FollowUp) {
+  if (plan.kind!=="time") return false;
+  const condition=typeof plan.condition==="string" && plan.condition.trim();
+  return !!condition && condition!==plan.assignee.trim() && condition!==plan.nextStep.trim()
+    && (plan.trigger==="automatic" || plan.trigger==="agreed");
 }
 
 function validRecordedPlan(plan:RecordedFollowUp):boolean {
@@ -432,6 +439,20 @@ export class TaskLedger {
     });
   }
 
+  // 原生 Lead 对外任务不能用定时器绕开本轮消息确认。
+  confirmedRoundReport(task:Task) {
+    if (!task.source || task.work?.reviewOwner!=="lead") return true;
+    const receipt=this.receipt(task.work.eventId+":round-outcome");
+    return receipt?.taskId===task.id && receipt.purpose==="reply" && receipt.outcome==="sent" &&
+      !!receipt.messageId?.trim() && task.sources.some(source=>sameSource(source,receipt.source));
+  }
+
+  allowsTimer(task:Task,plan:Extract<FollowUp,{kind:"time"}>) {
+    if (plan.condition===plan.assignee) return false;
+    if (!task.source || task.work?.reviewOwner!=="lead") return true;
+    return task.followUp?.plan.kind!=="person" && this.confirmedRoundReport(task) && validTimedCondition(plan);
+  }
+
   canScheduleFollowUp(plan:RecordedFollowUp|undefined, at?:string):boolean {
     return !!plan && validFollowUp(plan) && Date.parse(plan.checkAt)>Date.parse(timestamp(at));
   }
@@ -440,7 +461,8 @@ export class TaskLedger {
     return this.#transaction(() => {
       const task = this.currentDueTask(notice);
       if (!task) return false;
-      if (event.kind==="follow-up" && event.plan && !this.canScheduleFollowUp(event.plan,at)) return false;
+      if (event.kind==="follow-up" && event.plan && (!this.canScheduleFollowUp(event.plan,at) ||
+          event.plan.kind==="time" && !this.allowsTimer(task,event.plan))) return false;
       this.#record(task, event);
       this.#acknowledgeDue(notice.id, timestamp());
       return true;
@@ -932,11 +954,14 @@ export class TaskLedger {
         }
         if (isTerminal(task)) throw new Error("Cannot follow up a closed task");
         const plan = followUpDetails(event.plan);
+        if (plan.kind==="time" && !this.allowsTimer(task,plan))
+          throw new Error("A Lead timer requires a confirmed round report and an independent timed event");
         if (plan.kind === "person") {
           const receipt = this.#sentReceipt(task, plan.receiptId, "assistance");
           if (receipt.recipientId !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
           if (!assistanceDeadline(receipt.assistance?.checkAt)) throw new Error("Assistance requires a recorded deadline");
-          plan.checkAt = timestamp(receipt.assistance!.checkAt);
+          // 首次等待沿用发送期限。原 Lead 根据后续回复决定的复核时间独立保留。
+          if (receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);
           delete task.expectedAt;
           delete task.checkInAt;
           if (task.interruption?.reason === "assistance-failed" || task.interruption?.eventId === assistanceBreakpointId(plan.receiptId)) task.interruption = undefined;

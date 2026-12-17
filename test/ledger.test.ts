@@ -376,7 +376,15 @@ test("a parked malformed interim plan gets one repair notice and cannot bind a m
   const repair=db.nextDue(at(7));
   assert.ok(repair?.kind==="interruption" && repair.id===notice.id+":repair-follow-up-clock");
   assert.equal(db.currentDueTask(notice),undefined);
-  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...plan,kind:"time",assignee:"Lead"}},at(7)),true);
+  const timer={...plan,kind:"time",assignee:"Lead",trigger:"automatic",condition:"Scheduled publication"} as const;
+  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:timer},at(7)),false);
+  assert.throws(()=>db.record("t",{kind:"follow-up",plan:timer}),/confirmed round report/);
+  const report={taskId:"t",id:"w:round-outcome",source,at:at(7)};
+  db.recordReceipt({...report,outcome:"unknown"});
+  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:timer},at(7)),false);
+  db.recordReceipt({...report,outcome:"sent",messageId:"verified-status"});
+  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...timer,condition:"Lead"}},at(7)),false);
+  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:timer},at(7)),true);
   assert.equal(db.task("t")?.interruption,undefined);
   assert.equal(db.task("t")?.sessions.work,"lead");
   assert.equal(db.nextDue(at(8)),undefined);

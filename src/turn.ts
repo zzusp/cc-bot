@@ -89,7 +89,7 @@ export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes =
     replyDraftRole[role],
     role === "work" && "Lead follow-up checklist: Before choosing follow_up, identify the concrete change you need and why it cannot be checked now. " +
       "Use person only with a confirmed assistance receiptId for that assignee and deadline. A tool call is not an assistance receipt. " +
-      "For an external permission change or other dependency, use time only if there is a real future check. Never include a task ID in followUp. Include followUp.kind, assignee, nextStep and checkAt with timezone. " +
+      "Permission changes and missing external input require assist. Find the responsible party, follow the configured escalation policy when unknown, and send a specific assistance request. Never replace it with a timer. For time, set trigger to automatic or agreed and condition to the automatic event or agreed appointment. Report the plan outward before waiting. The assignee performs the check. Never wait for yourself to continue: do available work now, otherwise report the blocker if no external change is expected. Never include a task ID in followUp. Include followUp.kind, assignee, nextStep and checkAt with timezone. " +
       "Compare checkAt to the current time. Never copy an expired time. If due, arrange only the outstanding check now. Never repeat verified work or resend an earlier notification.",
     role === "work" && !readOnlyProgress && operationStageGuide,
     guidance,

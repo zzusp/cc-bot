@@ -10,7 +10,7 @@ export interface SourceRef {
 
 type FollowUpDetails = { nextStep: string; assignee: string; checkAt: string };
 export type FollowUp = FollowUpDetails & (
-  | { kind: "time" }
+  | { kind: "time"; condition?: string; trigger?:"automatic"|"agreed" }
   | { kind: "person"; receiptId: string }
 );
 // 账本仍能读取升级前登记的前置任务，模型只生成上面的两类计划。

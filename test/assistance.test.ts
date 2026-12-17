@@ -490,3 +490,40 @@ for (const needsHelp of [true, false]) test("existing task gives the original Le
   await app.poll(); await app.waitForControl();
   assert.equal(sends.length,1);
 });
+
+test("original Lead replaces an unconfirmed timer with reviewed assistance to a linked private channel",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cc-linked-help-"));
+  const ledger=new TaskLedger(":memory:"),store=new ChannelStore(":memory:"),sent:SendIntent[]=[];
+  const peer={channel:"private",conversationId:"alice-room",messageId:"prior"};
+  const channels=new ChannelGateway({store,adapters:[{id:"private",
+    privateRecipient:(id,conversationId)=>id==="alice"&&conversationId===peer.conversationId?{...peer,recipientId:id}:undefined,
+    async send(intent){sent.push(intent);return {...intent,state:"sent",messageId:"confirmed-help"};}
+  }]});
+  let calls=0;
+  const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async(options,turn)=>{
+    assert.equal(options.resume,"original-lead");
+    if(++calls===1)return decision({action:"follow_up",followUp:{kind:"time",assignee:"Lead",nextStep:"Check permissions",checkAt:"2090-01-01T00:00:00Z"}});
+    assert.match(turn.objective,/Use assist/);
+    return decision({action:"assist",assistance:{recipientName:"Alice",text:"Please confirm the service access grant.",checkAt:"2090-01-01T00:00:00Z",nextStep:"Verify access"}});
+  })});
+  t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  channels.receive({...incoming("prior","I handle access."),...peer,senderId:"alice",senderName:"Alice"});
+  ledger.createTask({id:"case",source,title:"Verify access"});
+  ledger.record("case",{kind:"add-source",source:peer});
+  ledger.record("case",{kind:"start"});
+  ledger.record("case",{kind:"work-complete",id:"w",sessionId:"original-lead",reviewOwner:"lead",result:"Not yet authorized"});
+  ledger.record("case",{kind:"interrupted",reason:"disconnected",detail:"Resume decision"});
+  await app.patrol("2029-01-01T00:00:00Z");
+  assert.equal(calls,2);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0]?.conversationId,peer.conversationId);
+  const plan=ledger.task("case")?.followUp?.plan;
+  assert.ok(plan?.kind==="person");
+  assert.equal(plan.assignee,"alice");
+  assert.equal(ledger.receipt(plan.receiptId)?.messageId,"confirmed-help");
+  const agreed="2090-01-02T09:00:00.000Z";
+  ledger.record("case",{kind:"add-source",source:{...peer,messageId:"agreed-time"}});
+  ledger.record("case",{kind:"follow-up",plan:{...plan,checkAt:agreed}});
+  assert.equal(ledger.task("case")?.followUp?.plan.checkAt,agreed);
+  assert.equal(ledger.receipt(plan.receiptId)?.assistance?.checkAt,"2090-01-01T00:00:00.000Z");
+});

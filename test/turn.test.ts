@@ -86,7 +86,7 @@ test("Lead checks external dependencies and expiry before waiting, including rea
     const work=formatRoleGuidance({role:"work",readOnlyProgress});
     assert.doesNotMatch(work,/prerequisite.*taskId/);
     assert.match(work,/confirmed assistance receiptId/);
-    assert.match(work,/external permission change.*use time/);
+    assert.match(work,/Permission changes and missing external input require assist/);
     assert.match(work,/Never copy an expired time/);
   }
   assert.doesNotMatch(formatRoleGuidance({role:"review"}),/Lead follow-up checklist/);

@@ -2742,7 +2742,7 @@ test("Router receives the verified human turn only, even when a Bot echo arrives
   assert.deepEqual(turns,["my instruction"]);
 });
 
-for(const mistake of ["missing dependency","expired time"])test("original Lead corrects "+mistake+" before parking the reminder",async t=>{
+for(const mistake of ["missing dependency","expired time","self wait"])test("original Lead corrects "+mistake+" before parking the reminder",async t=>{
   const now="2030-01-01T00:10:00Z", future="2030-01-01T00:20:00.000Z";
   let calls=0;
   const f=await fixture(t,async(options,turn)=>{
@@ -2751,9 +2751,10 @@ for(const mistake of ["missing dependency","expired time"])test("original Lead c
     assert.equal("taskId" in schema,false);
     assert.deepEqual(schema.kind,{enum:["time","person"]});
     assert.ok(turn.currentFacts?.some(fact=>fact.includes(now)));
-    const plan={assignee:"Lead",nextStep:"Check permission",checkAt:future,kind:"time"};
+    const plan={assignee:"Lead",condition:"Provider publishes the authorization result",nextStep:"Check permission",checkAt:future,kind:"time"};
     if(++calls===1){
       if(mistake==="missing dependency") plan.kind="prerequisite";
+      else if(mistake==="self wait") plan.condition=plan.assignee;
       else plan.checkAt="2030-01-01T08:00:00+08:00";
     }else assert.match(turn.objective,/Correct the invalid follow-up plan/);
     return result("lead","",{action:"follow_up",followUp:plan});
