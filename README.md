@@ -78,3 +78,5 @@ Lead 在决定等待前先检查依赖和时间。新跟进计划无需依赖任
 - `CC_ASSISTANCE_FALLBACK_CHANNEL`：可选的唯一兜底渠道 ID。必须是在 Bot 中已配置、支持核验私聊对象的外发渠道，例如 `dingtalk`。没有此项时不启用兜底。
 - `CC_ASSISTANCE_FALLBACK_RECIPIENT`：可选的明确协调人姓名，供 Lead 在实际负责人不明时选用。它不是自动代填的收件人；Lead 必须明确点名，并请对方协助找负责人。不得把渠道标识当作收件人。
 - 优先找该事项的负责人；没有合适的原渠道时，才用兜底私聊。私聊找不到不发群聊。渠道接收或结果未知不等于请求已发出；仅有实际外发回执和检查时间才进入等人回复。
+
+The channel card overflow menu can set or clear the single fallback. A subscription card binds its actual conversation; a provider card binds the provider. This override takes effect immediately and never grants outbound permission or chooses a recipient. A private-only request still cannot use a group fallback.

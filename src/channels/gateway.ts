@@ -28,6 +28,8 @@ export class ChannelGateway {
 
   hasAdapter(id: string): boolean { return this.#adapters.has(id); }
 
+  channelIds(): string[] { return [...this.#adapters.keys()]; }
+
   directAssistanceChannels(): string[] {
     return [...this.#adapters.values()].filter(adapter => !!adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
   }

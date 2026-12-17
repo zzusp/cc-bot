@@ -2766,7 +2766,7 @@ export class CCApplication {
   #recipientEvidence(sources: readonly SourceRef[]) {
     const people = new Set<string>();
     const fallback = this.#assistanceFallback();
-    if (fallback) people.add("Outbound assistance fallback (private): " + JSON.stringify(fallback) +
+    if (fallback) people.add("Outbound assistance fallback: " + JSON.stringify(fallback) +
       ". Name the actual helper, or explicitly name the coordinator and ask who can help. This is not an automatic recipient.");
     const channels = this.channels.directAssistanceChannels();
     if (channels.length) people.add("Configured channels for named direct assistance: " + JSON.stringify(channels));
@@ -2838,22 +2838,30 @@ export class CCApplication {
   }
 
   assistanceFallbackSettings() {
-    const channels = this.channels.directAssistanceChannels();
+    const channels = this.channels.channelIds();
     const override = this.channels.store.assistanceFallbackOverride();
     const configured = override === undefined ? (this.#options.env ?? process.env).CC_ASSISTANCE_FALLBACK_CHANNEL?.trim() : override;
-    return { channelId: configured && channels.includes(configured) ? configured : null, channels };
+    let channelId = configured;
+    let conversationId: string | undefined;
+    let privateConversation: boolean | undefined;
+    if (configured?.startsWith("[")) {
+      const [channel, room, privateRoom] = JSON.parse(configured) as [string,string,boolean];
+      channelId = channel; conversationId = room; privateConversation = privateRoom;
+    }
+    return { channelId: channelId && channels.includes(channelId) ? channelId : null, channels,
+      ...(conversationId && { conversationId, privateConversation }) };
   }
 
-  setAssistanceFallbackChannel(channelId: string | null): boolean {
-    if (channelId !== null && !this.channels.directAssistanceChannels().includes(channelId)) return false;
-    this.channels.store.saveAssistanceFallback(channelId);
+  setAssistanceFallbackChannel(channelId: string | null, conversationId?: string, privateConversation = false): boolean {
+    if (channelId !== null && !this.channels.hasAdapter(channelId)) return false;
+    this.channels.store.saveAssistanceFallback(channelId && conversationId ? JSON.stringify([channelId, conversationId, privateConversation]) : channelId);
     return true;
   }
 
   #assistanceFallback() {
-    const { channelId } = this.assistanceFallbackSettings();
+    const { channelId, conversationId, privateConversation } = this.assistanceFallbackSettings();
     const coordinator = (this.#options.env ?? process.env).CC_ASSISTANCE_FALLBACK_RECIPIENT?.normalize("NFKC").trim();
-    return channelId ? { channelId, ...(coordinator && { coordinator }) } : undefined;
+    return channelId ? { channelId, conversationId, privateConversation, ...(coordinator && { coordinator }) } : undefined;
   }
 
   async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance): Promise<AssistanceRecipient | undefined> {
@@ -2861,8 +2869,43 @@ export class CCApplication {
     const store = this.channels.store;
     const selected = request.channelId?.trim();
     if (selected && !this.channels.hasAdapter(selected)) return;
-    const fallback = this.#assistanceFallback()?.channelId;
+    const fallbackRoute = this.#assistanceFallback();
+    const fallback = fallbackRoute?.channelId;
     const name = request.recipientName?.normalize("NFKC").trim();
+    const sameName = (value: string | undefined, candidate: string) => value?.normalize("NFKC").trim() === candidate;
+    const resolveFallback = async (candidate: string): Promise<AssistanceRecipient | undefined> => {
+      if (!fallbackRoute) return;
+      const channel = fallbackRoute.channelId;
+      const conversationId = fallbackRoute.conversationId ?? (channel === "web" ? "primary" : undefined);
+      if (!conversationId) {
+        const direct = await this.channels.resolveDirectAssistanceRecipient(channel,candidate).catch(() => undefined);
+        if (direct || request.privateOnly || this.channels.directAssistanceChannels().includes(channel)) return direct;
+        // A custom provider may not support name lookup. Use only a unique person and
+        // conversation already observed on this task, never a different ticket.
+        const targets = new Map<string,AssistanceRecipient>();
+        for (const source of task.sources.filter(ref=>ref.channel===channel)) {
+          for (const {message,disposition} of store.conversationMessages(channel,source.conversationId,0,100).items) {
+            if (!disposition && !message.own && !message.fromChannelAccount && message.senderId?.trim() && sameName(message.senderName,candidate))
+              targets.set(JSON.stringify([source.conversationId,message.senderId]),{channel,conversationId:source.conversationId,recipientId:message.senderId});
+          }
+        }
+        return targets.size===1 ? targets.values().next().value : undefined;
+      }
+      if (request.privateOnly && channel !== "web" && !fallbackRoute.privateConversation) return;
+      const matches = new Set(store.conversationMessages(channel, conversationId, 0, 100).items
+        .filter(({message,disposition}) => !disposition && !message.own && !message.fromChannelAccount &&
+          message.senderId?.trim() && sameName(message.senderName,candidate))
+        .map(({message}) => message.senderId));
+      if (matches.size > 1) return;
+      const recipientId = matches.values().next().value;
+      if (recipientId && (!fallbackRoute.privateConversation ||
+          this.channels.privateRecipient(channel,recipientId,conversationId)?.conversationId === conversationId))
+        return {channel,conversationId,recipientId};
+      if (fallbackRoute.privateConversation) {
+        const direct = await this.channels.resolveDirectAssistanceRecipient(channel,candidate).catch(() => undefined);
+        if (direct?.conversationId === conversationId) return direct;
+      }
+    };
     if (request.recipientRef) {
       const ref = request.recipientRef;
       if (!task.sources.some(scope => inConversation(scope, ref)) || !this.channels.hasAdapter(ref.channel)) return;
@@ -2872,9 +2915,11 @@ export class CCApplication {
       if (selected && selected !== ref.channel) {
         const observedName = row.senderName?.normalize("NFKC").trim();
         if (!name || name !== observedName) return;
-        return this.channels.resolveDirectAssistanceRecipient(selected, name).catch(() => undefined);
+        return selected === fallback ? resolveFallback(name) : this.channels.resolveDirectAssistanceRecipient(selected, name).catch(() => undefined);
       }
-      return request.privateOnly || selected === fallback && !!fallback
+      if (selected === fallback && fallbackRoute?.conversationId && ref.conversationId !== fallbackRoute.conversationId)
+        return name && sameName(row.senderName,name) ? resolveFallback(name) : undefined;
+      return request.privateOnly || selected === fallback && !!fallback && !fallbackRoute?.conversationId
         ? this.channels.privateRecipient(ref.channel,row.senderId,ref.conversationId) ??
           (row.senderName ? await this.channels.resolveDirectAssistanceRecipient(ref.channel,row.senderName).then(target =>
             target?.recipientId === row.senderId ? target : undefined).catch(() => undefined) : undefined)
@@ -2882,6 +2927,7 @@ export class CCApplication {
     }
 
     if (!name || name.length > 100 || !task.sources.some(scope => inConversation(scope, source))) return;
+    if (selected && selected === fallback && fallbackRoute?.conversationId) return resolveFallback(name);
     const rooms = task.sources.filter((scope,index,all)=>all.findIndex(other=>inConversation(scope,other))===index);
     const people = new Map<string, AssistanceRecipient>();
     for (const {channel,conversationId} of rooms) {
@@ -2890,7 +2936,7 @@ export class CCApplication {
         if (disposition || message.own || message.fromChannelAccount || !message.senderId?.trim() ||
             message.senderName?.normalize("NFKC").trim() !== name) continue;
         const privateRoute = this.channels.privateRecipient(channel,message.senderId,conversationId);
-        const target = request.privateOnly || channel === fallback || channel!==source.channel
+        const target = request.privateOnly || channel === fallback && !fallbackRoute?.conversationId || channel!==source.channel
           ? privateRoute : {channel,conversationId,recipientId:message.senderId};
         if (target && !people.has(JSON.stringify([channel,message.senderId]))) people.set(JSON.stringify([channel,message.senderId]), target);
       }
@@ -2899,7 +2945,7 @@ export class CCApplication {
     if (people.size === 1) return people.values().next().value;
     const direct = (channel: string) => this.channels.resolveDirectAssistanceRecipient(channel, name).catch(() => undefined);
     const route = await direct(selected ?? source.channel);
-    return route ?? (!selected && fallback && fallback !== source.channel ? await direct(fallback) : undefined);
+    return route ?? (!selected && fallback ? await resolveFallback(name) : undefined);
   }
 
   async #finishLeadMessage(taskId: string, entry: InboxEntry, prior?: ControlLookupResult, incoming?:NativeInquiry) {

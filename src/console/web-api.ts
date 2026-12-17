@@ -287,10 +287,18 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
         if (!value || typeof value !== "object" || !("channelId" in value) ||
             (value.channelId !== null && (typeof value.channelId !== "string" || !value.channelId.trim())))
           return webError(400, "INVALID_ASSISTANCE_FALLBACK");
-        if (!app.setAssistanceFallbackChannel(value.channelId))
+        const requested = "destinationId" in value ? value.destinationId : undefined;
+        const room = typeof requested === "string" ? decodeRoom(requested) : undefined;
+        if (requested !== undefined && (!room || room[0] !== value.channelId ||
+            !(room[0] === webChannel && room[1] === webRoom) &&
+            !configuredRooms(room[0]).some(item => item.id === room[1])))
+          return webError(422, "ASSISTANCE_FALLBACK_CHANNEL_UNAVAILABLE");
+        if (!app.setAssistanceFallbackChannel(value.channelId,room?.[1],!!room && roomType(room[0],room[1])==="chat"))
           return webError(422, "ASSISTANCE_FALLBACK_CHANNEL_UNAVAILABLE");
       }
-      return ok(app.assistanceFallbackSettings());
+      const {channelId, channels: fallbackChannels, conversationId, privateConversation} = app.assistanceFallbackSettings();
+      return ok({channelId, channels:fallbackChannels,
+        ...(channelId && conversationId && {destinationId:roomKey(channelId,conversationId),privateConversation})});
     }
     if (get && path === "/settings/channels") {
       const rows = await listChannels();
