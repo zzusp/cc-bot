@@ -28,8 +28,7 @@ npm start
 
 | 表单 | 持久化位置（相对数据目录） | 生效范围 |
 | --- | --- | --- |
-| Router 工作原则 | `config/router/AGENTS.md` | Router 下一轮采用最新版本，留空即覆盖旧版；不需要重启、压缩或更换会话 |
-| 执行会话工作原则 | `config/execution/AGENTS.md` | Work 启动或续办生成指令时生效，不传给 Router、Control 或临时审核 |
+| Bot 设定 | `config/bot/AGENTS.md` | 各会话共用的身份与沟通设定，下一轮读取最新版本。Router 自己的工作原则仍在 `config/router/AGENTS.md`，旧执行会话配置不再加载。 |
 
 两份原则是用户配置，不写死 Issue/PR、渠道目标或外部权限。路由和后续投递由当前运行时及已有授权决定。无须读取旧业务库来验证表单与作用域。
 

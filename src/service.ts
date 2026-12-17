@@ -70,15 +70,17 @@ export async function startService(options: ServiceOptions) {
         if(!isAbsolute(path)&&path!==".."&&!path.startsWith(".."+sep))return {decision:"block",reason:"Shared memory is saved via memoryChanges or a Lead evidence checkpoint. Keep contacts separate."};
         return {};
       }]}];
-      const custom = role === "router" || role === "work"
-        ? (await knowledge.operatorPrinciples.read(role === "router" ? "router" : "execution")).text : undefined;
-      const [principles, contactIndex] = await Promise.all([knowledge.readPrinciples(), role === "router" || role === "work" ? knowledge.readContactsIndex() : ""]);
+      const [principles, contactIndex, bot, router] = await Promise.all([
+        knowledge.readPrinciples(),
+        role === "router" || role === "work" ? knowledge.readContactsIndex() : "",
+        knowledge.operatorPrinciples.read("bot"),
+        role === "router" ? knowledge.operatorPrinciples.read("router") : undefined
+      ]);
       return {
         sdk, indexes: [guidance, ...indexPaths.filter(path => path !== knowledge.contactsIndexPath).map(path => "Use SDK Read when needed for this index: " + path),
           ...(contactIndex ? ["Current private contacts index, one lookup entry per person. Use it directly; do not reread the index or quote it in a reply. Resolve profile links under " + knowledge.contactsDir + " and open only the relevant profile if needed.\n" + contactIndex] : [])],
         ...(contactIndex && role === "router" && { contactFacts: (message: string) => contactFactsForTurn(contactIndex, message) }),
-        hooks, memoryDirectory: knowledge.memoryDir, operatorPrinciples: role === "router" ? custom : undefined,
-        principles: role === "work" && custom?.trim() ? [...principles, { text: custom, roles: ["work"] as const }] : principles
+        hooks, memoryDirectory: knowledge.memoryDir, botProfile: bot.text, operatorPrinciples: router?.text, principles
       };
     }
   });

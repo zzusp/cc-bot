@@ -222,12 +222,10 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
     const { path, query, method, body, sessionId } = request;
     const get = method === "GET" || method === "HEAD", ok = (value: unknown, status?: number) => ({value, status});
     const offset = number(query.get("offset"), 0), limit = Math.min(Math.max(number(query.get("limit"), 20), 1), 500);
-    const principles = /^\/settings\/(router|execution)-principles$/.exec(path);
-    if (principles && (get || method === "PUT")) {
-      const role = principles[1] as "router" | "execution";
+    if (path === "/settings/bot-profile" && (get || method === "PUT")) {
       try {
-        return ok(get ? await knowledge.operatorPrinciples.read(role)
-          : await knowledge.operatorPrinciples.save(role, await body()));
+        return ok(get ? await knowledge.operatorPrinciples.read("bot")
+          : await knowledge.operatorPrinciples.save("bot", await body()));
       } catch (error) {
         if (error instanceof OperatorPrinciplesError) return webError(error.status, error.code);
         throw error;

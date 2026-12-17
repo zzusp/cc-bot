@@ -4,14 +4,8 @@ import {Button} from './BoardPrimitives';
 import {Loading} from './Shared';
 
 type Snapshot={text:string;version:string};
-const labels={
- router:{title:'Router 工作原则',scope:'仅 Router 会话使用。',saved:'Router 下一轮生效'},
- execution:{title:'执行会话工作原则',scope:'仅任务执行会话使用。',saved:'执行会话下次刷新上下文时生效'},
-} as const;
-type Role=keyof typeof labels;
-
-export function WorkPrinciplesEditor({role,active,onStateChange}:{role:Role;active:boolean;onStateChange:(key:string,dirty:boolean,busy:boolean,locked?:boolean)=>void}){
- const key=`${role}-principles`,path=`/settings/${key}`,{title,scope,saved:savedHint}=labels[role];
+export function WorkPrinciplesEditor({active,onStateChange}:{active:boolean;onStateChange:(key:string,dirty:boolean,busy:boolean,locked?:boolean)=>void}){
+ const key='bot-profile',path='/settings/bot-profile';
  const [saved,setSaved]=useState<Snapshot|null>(null),[draft,setDraft]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
  const [recovery,setRecovery]=useState<'conflict'|'unknown'|null>(null),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
  const started=useRef(false),operation=useRef(false),mounted=useRef(true);
@@ -37,7 +31,7 @@ export function WorkPrinciplesEditor({role,active,onStateChange}:{role:Role;acti
    const receipt=await api<Snapshot>(path,{method:'PUT',body:{text:draft,expectedVersion:saved.version}});
    const latest=await api<Snapshot>(path);
    if(latest?.version!==receipt?.version||latest?.text!==draft)throw new Error('UNKNOWN_SAVE');
-   if(mounted.current){setSaved(latest);setFeedback(`已保存。${savedHint}，无需重启。`)}
+   if(mounted.current){setSaved(latest);setFeedback('已保存。各会话下次处理时生效，无需重启。')}
   }catch(cause){
    if(!mounted.current)return;
    if(cause instanceof ApiError&&cause.code==='SETTINGS_VERSION_CONFLICT'){
@@ -47,8 +41,8 @@ export function WorkPrinciplesEditor({role,active,onStateChange}:{role:Role;acti
   }finally{operation.current=false;if(mounted.current)setBusy(false)}
  };
  return <section className="settings-card settings-principles-card" aria-labelledby={`${key}-title`}>
-  <h2 id={`${key}-title`}>{title}</h2>
-  <p className="settings-principles-help" id={`${key}-help`}>{scope}留空则不加载。请勿填写凭据。</p>
+  <h2 id={`${key}-title`}>Bot 设定</h2>
+  <p className="settings-principles-help" id={`${key}-help`}>各会话共用的身份和沟通设定。留空则不加载，请勿填写凭据。</p>
   {!saved&&loading&&<div className="settings-principles-loading"><Loading/></div>}
   {saved&&<form noValidate onSubmit={event=>{event.preventDefault();void save()}}>
    <label htmlFor={`${key}-text`}>AGENTS.md 正文（Markdown）</label>

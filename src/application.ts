@@ -34,7 +34,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
   ledger: TaskLedger;
   findMemoryHints?: (message: string) => Promise<readonly string[]>;
   readMemoryIndex?: () => Promise<string>;
-  resources?: (role: Role) => Promise<{ sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[]; operatorPrinciples?: string; memoryDirectory?: string; contactFacts?: (message: string) => readonly string[] }>;
+  resources?: (role: Role) => Promise<{ sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[]; operatorPrinciples?: string; botProfile?: string; memoryDirectory?: string; contactFacts?: (message: string) => readonly string[] }>;
   run?: typeof runRole;
   stageRouterMemory?: (changes: readonly RouterMemoryChange[]) => Promise<void|WriteReceipt[]>;
   eventHistory?: ConsoleHistory;
@@ -4446,6 +4446,8 @@ export class CCApplication {
 
     const preparingAt = role === "router" && input.traceId && this.#options.resources ? performance.now() : undefined;
     const resources = await this.#options.resources?.(role);
+    if (resources?.botProfile !== undefined && !input.relay && !input.threadSend)
+      turn = { ...turn, botProfile: resources.botProfile };
     if (role === "router" && !input.relay && resources?.operatorPrinciples !== undefined)
       turn = { ...turn, operatorPrinciples: resources.operatorPrinciples };
     if (role === "router" && !input.relay) {

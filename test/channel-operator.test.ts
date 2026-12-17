@@ -187,3 +187,37 @@ test("operator resume retrieves missed callbacks only for configured Feishu room
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("the shared Bot profile is passed to the Router and its independent reply review", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "cc-bot-profile-"));
+  const {openOperatorPrinciples} = await import("../src/knowledge/operator-principles.ts");
+  const store = openOperatorPrinciples(dataDir);
+  const profile = "The outward speaker is Fixture Agent.";
+  for (const [role, text] of [["bot", profile], ["router", "Private Router assignment policy."]] as const)
+    await store.save(role, { text, expectedVersion: (await store.read(role)).version });
+  const seen = new Map<string, { profile?: string; routerOnly?: string }>();
+  const outbound: string[] = [];
+  const service = await startService({
+    dataDir, workspace: dataDir,
+    adapters: [{ id: "first", async send(intent) {
+      outbound.push(intent.text);
+      return { ...intent, state: "sent", messageId: "confirmed-reply" };
+    } }],
+    async run(options, turn) {
+      seen.set(options.role, { profile: turn.botProfile, routerOnly: turn.operatorPrinciples });
+      const text = "I'm back!";
+      return { sessionId: options.role, text: "", durationMs: 1, usage: {inputTokens:0,outputTokens:0},
+        output: options.role === "review" ? {accepted:true,text,reason:"The Bot is the subject"} : {action:"reply",text} };
+    }
+  });
+  try {
+    service.channels.receive({ ...incoming("return"), text: "Fixture Agent is back!" });
+    await reached(() => outbound.length === 1);
+    assert.deepEqual(outbound, ["I'm back!"]);
+    assert.deepEqual(seen.get("router"), {profile,routerOnly:"Private Router assignment policy."});
+    assert.deepEqual(seen.get("review"), {profile,routerOnly:undefined});
+  } finally {
+    await service.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

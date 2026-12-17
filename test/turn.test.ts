@@ -91,3 +91,13 @@ test("Lead checks external dependencies and expiry before waiting, including rea
   }
   assert.doesNotMatch(formatRoleGuidance({role:"review"}),/Lead follow-up checklist/);
 });
+
+test("all role turns receive the same operator Bot profile separately from source and role", () => {
+  for(const role of ["router", "work", "control", "review"] as const) {
+    const payload = formatTurn({role, objective:"Role assignment", message:"Fixture Agent is back.", botProfile:"Fixture Agent & team"});
+    assert.match(payload, /<bot_profile>Fixture Agent &amp; team<\/bot_profile>/);
+    assert.match(payload, /<message>Fixture Agent is back\.<\/message>/);
+    assert.match(formatRoleGuidance({role}), /speaker of the proposed outward reply/);
+    assert.match(formatTurn({role,objective:"Role assignment",message:"Check",botProfile:""}), /<bot_profile><\/bot_profile>/);
+  }
+});
