@@ -104,9 +104,10 @@ async function namedPeerReady(session: ReturnType<typeof openConversation>["sess
     options.abortController?.signal.throwIfAborted();
     try {
       const entry = JSON.parse(await readFile(path, "utf8"));
-      if (entry.pid === init.pid && entry.name === name && entry.messagingSocketPath) return init;
+      if (entry?.pid === init.pid && entry.name === name && entry.messagingSocketPath) return init;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // SDK 就地刷新注册文件，创建和改名期间可能暂时缺失或只写入了部分 JSON。
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     await pause(25, undefined, {signal:options.abortController?.signal});
   } while (performance.now() < deadline);
