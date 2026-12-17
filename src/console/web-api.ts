@@ -90,6 +90,7 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
   return {
     taskId: task.id, title: task.title, state: status, lifecycleStage, createdAt: task.createdAt, updatedAt: task.updatedAt,
     pendingFollowUp: !!waiting,
+    recoveryCheckAt: status !== "closed" && status !== "delivered" ? task.expectedAt ?? task.checkInAt : undefined,
     followUpPlan: waiting && { action: waiting.nextStep, owner: assistance?.recipientName ?? waiting.assignee, expectedAt: waiting.checkAt,
       ...(typeof condition==="string" && condition.trim() && {waitingFor:condition.trim()}),
       ...(waiting.kind === "prerequisite" && { waitKind: "prerequisite", waitingFor: waiting.taskId }) },
