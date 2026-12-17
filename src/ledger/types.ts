@@ -101,6 +101,7 @@ export interface Receipt {
   assistance?: {
     channel: string;
     conversationId: string;
+    conversationWide?: boolean;
     nextStep: string;
     checkAt: string;
     requestedAt?: string;

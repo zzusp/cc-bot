@@ -157,7 +157,7 @@ test("a reviewed blocker without a named contact reports to the original request
   const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,guidance},turn)=>{
     if(role==="work")return {...decision(undefined),sessionId:"work",text:"Read-only checks done; cannot identify the helper."};
     if(role==="review")return {...decision({accepted:true,reason:"Verified partial findings"}),sessionId:"review"};
-    assert.match(guidance??"",/External help requires an identified, reachable person/);
+    assert.match(guidance??"",/send the concrete request directly to the configured fallback conversation/);
     if (turn.objective.includes("passed temporary review")) {
       assert.match(turn.objective,/choose close with blockedSummary/);
       return decision({action:"close",blockedReport:report,instruction:"No confirmed external contact"});
@@ -621,7 +621,7 @@ test("a configured group can be the fallback for named outreach but not a privat
   const run:ApplicationOptions["run"]=async({role},turn)=>{
     assert.equal(role,"router");
     if(turn.message==="First observed message")return decision({action:"ignore"});
-    return decision({action:"assist",title:turn.message,assistance:{recipientName:"Group Helper",text:"Can you confirm the release?",
+    return decision({action:"assist",title:turn.message,assistance:{...(turn.message==="Group is fine" && {recipientName:"Group Helper"}),text:"Can you confirm the release?",
       nextStep:"Confirm release",checkAt:date(30),privateOnly:turn.message==="Must be private"}});
   };
   const app=new CCApplication({dataDir:dir,workspace:dir,ledger,channels,run:withReplyReview(run)});
@@ -630,11 +630,15 @@ test("a configured group can be the fallback for named outreach but not a privat
   await app.poll();
   channels.receive(incoming("group-allowed","Group is fine"));
   await app.poll();await app.waitForControl();
+  channels.receive(incoming("group-unnamed","Fallback without a person"));
+  await app.poll();await app.waitForControl();
   channels.receive(incoming("group-forbidden","Must be private"));
   await app.poll();await app.waitForControl();
   const groupSends=sends.filter(x=>x.conversationId==="known-group");
-  assert.equal(groupSends.length,1);
+  assert.equal(groupSends.length,2);
   assert.deepEqual(groupSends[0]?.mentions,["group-helper-id"]);
+  assert.equal(groupSends[1]?.mentions,undefined);
+  assert.equal(ledger.tasks().find(x=>x.title==="Fallback without a person")?.followUp?.plan.kind,"person");
   assert.equal(ledger.tasks().find(x=>x.title==="Group is fine")?.followUp?.plan.kind,"person");
   assert.equal(ledger.tasks().find(x=>x.title==="Must be private")?.followUp,undefined);
 });

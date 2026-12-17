@@ -1681,8 +1681,9 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
 
-for (const scenario of ["artifact","mismatch","deadline","assist","help","help-pending","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
-  const help=scenario==="help" || scenario==="help-pending";
+for (const scenario of ["artifact","mismatch","deadline","assist","help","help-pending","help-fallback","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+  const groupFallback=scenario==="help-fallback";
+  const help=scenario==="help" || scenario==="help-pending" || groupFallback;
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||scenario==="blocked"||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing", editedBlocker=scenario==="edited";
@@ -1692,7 +1693,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   let actions:string[]=[];
   const candidate=help?"Could you send the timestamp on the signed status?":blocked?"The current status could not be verified from the available signed fixture.":miss==="structured"
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
-  const assistance={action:"assist",assistance:{recipientName:"Alice",text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
+  const assistance={action:"assist",assistance:{...(groupFallback?{channelId:"helper"}:{recipientName:"Alice"}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
   let helpFlow:{deliver:{to:string;firstLine:string}}|undefined;
   const helpSends:string[]=[];
   const routerSentHelp=Promise.withResolvers<void>();
@@ -1801,7 +1802,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
         return {type:"tool_use",id:"toolu_owned_verdict_reject",name:"SendMessage",input:{to:lead,message:"review-verdict:"+reference+"\n"+JSON.stringify({accepted:false,finalApproved:false,reason:"Specify the exact status."}),summary:"Reject vague draft"}};
       }
       assert.ok(reference && lead && all.includes(candidate),"Review receives the original Lead's candidate through the SDK");
-      if(help) assert.ok(last.includes("Alice") && last.includes("Verify the timestamp"),"Review sees the recipient, not just the question");
+      if(help) assert.ok(last.includes(groupFallback?"helper":"Alice") && last.includes("Verify the timestamp"),"Review sees the recipient, not just the question");
       assert.match(sys,/adversarial critic/);
       assert.doesNotMatch(sys,/Rewrite report-like wording directly|set requesterReply/);
       sawRequirements=(sys+all).includes("Verify the signed status.");
@@ -1909,7 +1910,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
     if(i.file)sentFile=(await readFile(i.file.path,"utf8"))==="green";
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
   }},...(help ? [{id:"helper",async send(i:Parameters<import("../src/channels/types.ts").ChannelAdapter["send"]>[0]){
-    assert.equal(i.conversationId,"helper-room"); assert.deepEqual(i.mentions,["alice"]);
+    assert.equal(i.conversationId,"helper-room"); assert.deepEqual(i.mentions,groupFallback?undefined:["alice"]);
     const task=ledger.tasks()[0]!;
     assert.equal(task.work,undefined,"Router starts the outward send without waiting for a Lead result");
     assert.equal(ledger.receipt(i.id)?.outcome,"unknown","the send has a durable reservation before the provider call");
@@ -1933,8 +1934,8 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   try{
     if(help){
       assert.equal(app.setAssistanceFallbackChannel("helper","helper-room"),true);
-      store.receive({channel:"helper",conversationId:"helper-room",messageId:"helper-member",senderId:"alice",senderName:"Alice",text:"I handle schedules.",kind:"message",revision:"1",occurredAt:Date.now()});
-      channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
+      if(!groupFallback) store.receive({channel:"helper",conversationId:"helper-room",messageId:"helper-member",senderId:"alice",senderName:"Alice",text:"I handle schedules.",kind:"message",revision:"1",occurredAt:Date.now()});
+      if(!groupFallback) channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
     }
     channels.receive({channel:"fixture",conversationId:"room",messageId:"owned",senderId:"owner",kind:"message",revision:"1",occurredAt:Date.now(),text:"Verify the signed status.",
       ...(hasImage && {attachments:[{id:"signed-image",name:"signed.png",mediaType:"image/png",kind:"image"}]})});
@@ -2000,8 +2001,14 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
       assert.deepEqual(helpSends,[candidate],"Router sends the unchanged question once, without another review");
       assert.ok(!sent.includes(candidate),"the new assistance question does not go to the requester");
       const receipt=ledger.receipt(task.work!.eventId+":assistance");
-      assert.equal(receipt?.outcome,scenario==="help"?"sent":"unknown");
-      assert.equal(task.followUp?.plan.kind,scenario==="help"?"person":undefined);
+      assert.equal(receipt?.outcome,scenario==="help-pending"?"unknown":"sent");
+      assert.equal(task.followUp?.plan.kind,scenario==="help-pending"?undefined:"person");
+      if(groupFallback){
+        assert.equal(receipt?.recipientId,undefined);
+        assert.equal(receipt?.assistance?.conversationWide,true);
+        assert.equal(ledger.taskForAssistanceReply({channel:"helper",conversationId:"helper-room",messageId:"help-confirmed"},"responder")?.id,task.id);
+        assert.equal(ledger.taskForAssistanceReply({channel:"helper",conversationId:"other-room",messageId:"help-confirmed"},"responder"),undefined);
+      }
       assert.equal(task.interruption,undefined);
       return;
     }

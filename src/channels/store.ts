@@ -252,14 +252,14 @@ export class ChannelStore {
       .get(channel, conversationId, messageId);
   }
 
-  assistanceCandidates(channel: string, conversationId: string, senderId: string, from: number, through: number, requestMessageId: string) {
+  assistanceCandidates(channel: string, conversationId: string, senderId: string | undefined, from: number, through: number, requestMessageId: string) {
     const rows = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at, acknowledged
       FROM channel_inbox AS inbox
       WHERE channel = ? AND conversation_id = ? AND kind = 'message' AND acknowledged IN (0, 1)
-      AND json_extract(body,'$.senderId') = ? AND coalesce(json_extract(body,'$.own'),0) = 0
+      AND ${senderId ? "json_extract(body,'$.senderId') = ?" : "json_extract(body,'$.replyTo') = ? AND coalesce(json_extract(body,'$.fromChannelAccount'),0) = 0"} AND coalesce(json_extract(body,'$.own'),0) = 0
       AND NOT (${unverified("inbox")}) AND json_extract(body,'$.occurredAt') BETWEEN ? AND ? AND NOT (${superseded("inbox")})
       ORDER BY CASE WHEN json_extract(body,'$.replyTo') = ? THEN 0 ELSE 1 END, sequence DESC LIMIT 24`)
-      .all(channel, conversationId, senderId, from, through, requestMessageId) as Row[];
+      .all(channel, conversationId, senderId ?? requestMessageId, from, through, requestMessageId) as Row[];
     return rows.map(row => entry(row).message);
   }
 

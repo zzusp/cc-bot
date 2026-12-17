@@ -253,8 +253,9 @@ export class TaskLedger {
         const waiting = task?.followUp?.plan;
         const activeWait = waiting?.kind === "person" && waiting.receiptId === receipt.id;
         if (!task || (!activeWait && !this.#currentAssistanceIntent(receipt))) continue;
-        const confirmed = receipt.outcome === "sent" && !!receipt.messageId?.trim() && !!receipt.recipientId?.trim()
-          && (!activeWait || waiting.assignee === receipt.recipientId);
+        const addressee = receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined);
+        const confirmed = receipt.outcome === "sent" && !!receipt.messageId?.trim() && !!addressee
+          && (!activeWait || waiting.assignee === addressee);
         const hasDeadline = assistanceDeadline(receipt.assistance?.checkAt)
           && (!activeWait || assistanceDeadline(waiting.checkAt));
         // Let the ordinary receipt reconciliation finish its first minute.
@@ -274,7 +275,7 @@ export class TaskLedger {
         AND json_extract(r.body, '$.assistance.channel')=?
         AND json_extract(r.body, '$.assistance.conversationId')=?
         AND json_extract(r.body, '$.messageId')=?
-        AND json_extract(r.body, '$.recipientId')=?
+        AND (json_extract(r.body, '$.recipientId')=? OR json_extract(r.body, '$.assistance.conversationWide')=1)
       LIMIT 2
     `).all(source.channel, source.conversationId, source.messageId, recipientId) as BodyRow[];
     return rows.length === 1 ? bodyOf<Task>(rows[0]) : undefined;
@@ -627,15 +628,16 @@ export class TaskLedger {
         const detail = "The earlier delivery was confirmed. The newer requested format remains open for Router; do not resend the earlier delivery.";
         this.#record(task, { id: "delivery-format-changed:" + next.id, at: next.at, kind: "interrupted", reason: "delivery-failed", detail });
       }
-      if (next.purpose === "assistance" && next.assistance && next.recipientId && !isTerminal(task)) {
+      const addressee = next.recipientId ?? (next.assistance?.conversationWide ? next.assistance.conversationId : undefined);
+      if (next.purpose === "assistance" && next.assistance && addressee && !isTerminal(task)) {
         if (!this.#currentAssistanceIntent(next)) return next;
-        if (next.outcome === "sent" && assistanceDeadline(next.assistance.checkAt)) {
+        if (next.outcome === "sent" && next.messageId && assistanceDeadline(next.assistance.checkAt)) {
           const { nextStep, checkAt } = next.assistance;
           this.#record(task, { id: "assistance:" + next.id, at: next.at, kind: "follow-up",
-            plan: { kind: "person", receiptId: next.id, assignee: next.recipientId, nextStep, checkAt } }, next);
+            plan: { kind: "person", receiptId: next.id, assignee: addressee, nextStep, checkAt } }, next);
         } else if (next.outcome === "failed") {
           this.#record(task, { id: "assistance-failure:" + next.id, at: next.at, kind: "interrupted",
-            reason: "assistance-failed", detail: "Assistance to " + next.recipientId + " was not sent." +
+            reason: "assistance-failed", detail: "Assistance was not sent to its recorded destination." +
               (assistanceDeadline(next.assistance.checkAt) ? "" : " No valid assistance deadline is recorded.") });
         }
       }
@@ -977,7 +979,7 @@ export class TaskLedger {
           throw new Error("A Lead timer requires a confirmed round report and an independent timed event");
         if (plan.kind === "person") {
           const receipt = this.#sentReceipt(task, plan.receiptId, "assistance");
-          if (receipt.recipientId !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
+          if ((receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined)) !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
           if (!assistanceDeadline(receipt.assistance?.checkAt)) throw new Error("Assistance requires a recorded deadline");
           // 首次等待沿用发送期限。原 Lead 根据后续回复决定的复核时间独立保留。
           if (receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);

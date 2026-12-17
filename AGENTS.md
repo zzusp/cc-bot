@@ -16,3 +16,5 @@
 
 - 查账只把到期或断点事实交给原会话，供其继续原任务：传任务标识、提醒原因和已有事实，不附带工作指令、处理方案或选项建议。Lead 决定如何处理，查账不代决策。
 - **按事项找负责人。** 主负责人跟进整体；需求、技术、验收等有明确分工时按任务中的分工找人，再核实名册和沟通权限。只变更明确指定的分工，不覆盖主负责人，也不改变结果发送对象。
+
+A configured fallback conversation is a destination, not a person. Lead may send a reviewed request through Router without a named recipient or mention. Preserve channel authorization and explicitly private routing; wait only after actual delivery. A conversation-wide response must quote the request.

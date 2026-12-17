@@ -240,13 +240,12 @@ function singleRouterDecision(output: unknown): Decision | undefined {
   return isRouterDecision(output) ? output : undefined;
 }
 
-const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {recipientRef or recipientName, text, nextStep, checkAt, expectedReply, blockingReason}. Choose a configured outbound channel and name the person responsible for this issue. If ownership is unknown, explicitly name the task owner or configured coordinator and ask them to identify the right helper; never assume the requester is the owner. Use the configured fallback channel when no suitable route is known, and set privateOnly when private contact was requested. Do not use time for human action. Only a confirmed channel message counts.";
+const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. When no suitable person or route is known, send the concrete request directly to the configured fallback conversation without recipientRef, recipientName or an @mention. A request for private contact must not go to a group. Do not use time for human action. Only a confirmed channel message counts.";
 function reviewedDisposition(decision:Decision, ledger:TaskLedger) {
   if (decision.action==="close") return true;
   if (decision.action==="assist") {
     const request=decision.assistance;
-    return !!request && !request.accountHolderAuthorization && !!(request.recipientRef || typeof request.recipientName==="string" && request.recipientName.trim()) &&
-      typeof request.text==="string" && !!request.text.trim() && typeof request.nextStep==="string" && !!request.nextStep.trim() &&
+    return !!request && !request.accountHolderAuthorization && typeof request.text==="string" && !!request.text.trim() && typeof request.nextStep==="string" && !!request.nextStep.trim() &&
       Date.parse(request.checkAt)>Date.now();
   }
   return decision.action==="follow_up" && ledger.canScheduleFollowUp(decision.followUp) &&
@@ -355,7 +354,7 @@ function formatBlockedReply(decision: Decision | undefined): string | undefined 
 
 const assistanceContentGuide = "First check available sources. Ask for the smallest specific record, field, value or yes/no confirmation that resolves the gap. Identify the case and say what its answer will distinguish. This is not an ask for a general method: ask for an exact usable route only when access is the blocker. Keep the rest of the investigation with the Lead.";
 
-const externalAssistanceGuide = assistanceContentGuide + " Choose the person responsible for the specific missing input using the task assignments and verified contacts. The overall owner coordinates if no scoped owner is known. Ownership does not change who may receive the result. External help requires an identified, reachable person. Use assist with the observed recipientRef or exact recipientName, concrete ask and deadline. Wait for a person only after confirmed delivery. Use follow_up only for an automatic event or agreed appointment after a confirmed report. "+assistGuide+" If no next action or reachable helper remains, choose close with blockedSummary; the host reports to the known owner or original requester without claiming the issue was fixed.";
+const externalAssistanceGuide = assistanceContentGuide + " Choose the person responsible for the specific missing input using the task assignments and verified contacts. The overall owner coordinates if no scoped owner is known. Ownership does not change who may receive the result. A named request uses an observed recipientRef or exact recipientName. The configured fallback conversation can receive an unnamed request. Wait for external help only after confirmed delivery. Use follow_up only for an automatic event or agreed appointment after a confirmed report. "+assistGuide+" If no next action or reachable helper remains, choose close with blockedSummary; the host reports to the known owner or original requester without claiming the issue was fixed.";
 
 const replyJudgment = "Read the current message, cited context and prior outcomes together. Answer a direct question, request, needed confirmation or undelivered result. A new request or material change needs handling; a follow-on with nothing new generally needs no reply.";
 const dispatchGuide = [
@@ -367,7 +366,7 @@ const dispatchGuide = [
   "When asked to stop existing work, close the matching tasks without claiming delivery. For correction or recall use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
   "For new tasks give a short, natural acceptance. Supply any supported completion estimate in expectedAt or estimateMinutes, not as prose in text; the service adds the local time. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
   "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record durable user corrections even without a remember request. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
-  "Start authorized work now when it can progress. A named request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
+  "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
 const leadReplyRouteGuide = "Choose where the reply belongs, separately from who owns the task. If the result belongs with the current requester, end with <reply-route>current</reply-route>; if it belongs in the original task conversation, use <reply-route>original</reply-route>. Use only observed request routes, never a guessed room or identity. Send each result on the chosen verified route. Do not add a second reply merely to say it went to another conversation; keep private results and account-holder confirmation on the verified route.";
@@ -1559,7 +1558,7 @@ export class CCApplication {
 
   async #readAssistanceResponses(receipt: Receipt | undefined, deadline: string) {
     const request = receipt?.assistance;
-    if (!request || receipt.outcome !== "sent" || !receipt.messageId || !receipt.recipientId)
+    if (!request || receipt.outcome !== "sent" || !receipt.messageId || (!receipt.recipientId && !request.conversationWide))
       return ["No confirmed assistance receipt identifies a conversation to check."];
     const until = Date.parse(deadline);
     const from = Math.min(Date.parse(request.requestedAt ?? receipt.at ?? deadline), until);
@@ -1568,7 +1567,7 @@ export class CCApplication {
       receipt.recipientId, from, until, receipt.messageId).map(row => [row.messageId,row]));
     for (const row of history ?? []) {
       if (row.channel !== request.channel || row.conversationId !== request.conversationId || row.kind !== "message" ||
-          row.own || row.senderId !== receipt.recipientId || row.occurredAt < from || row.occurredAt > until) continue;
+          row.own || (request.conversationWide ? row.fromChannelAccount || localReplyTo(row) !== receipt.messageId : row.senderId !== receipt.recipientId) || row.occurredAt < from || row.occurredAt > until) continue;
       const stored = this.channels.store.message(row.channel,row.conversationId,row.messageId,true);
       if (!stored && this.channels.store.isRecalled(row.channel,row.conversationId,row.messageId)) continue;
       if (!stored?.disposition) rows.set(row.messageId,stored?.message ?? row);
@@ -2817,7 +2816,7 @@ export class CCApplication {
     const people = new Set<string>();
     const fallback = this.#assistanceFallback();
     if (fallback) people.add("Outbound assistance fallback: " + JSON.stringify(fallback) +
-      ". Name the actual helper, or explicitly name the coordinator and ask who can help. This is not an automatic recipient.");
+      ". Use this conversation directly without a person or mention when the right person is unknown.");
     const channels = this.channels.directAssistanceChannels();
     if (channels.length) people.add("Configured channels for named direct assistance: " + JSON.stringify(channels));
     for (const recipientRef of sources) {
@@ -2914,7 +2913,7 @@ export class CCApplication {
     return channelId ? { channelId, conversationId, privateConversation, ...(coordinator && { coordinator }) } : undefined;
   }
 
-  async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance): Promise<AssistanceRecipient | undefined> {
+  async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance): Promise<(Omit<AssistanceRecipient, "recipientId"> & {recipientId?: string}) | undefined> {
     if (request.accountHolderAuthorization) return this.#accountHolderRoute(task);
     const store = this.channels.store;
     const selected = request.channelId?.trim();
@@ -2922,6 +2921,13 @@ export class CCApplication {
     const fallbackRoute = this.#assistanceFallback();
     const fallback = fallbackRoute?.channelId;
     const name = request.recipientName?.normalize("NFKC").trim();
+    if (!name && !request.recipientRef && fallbackRoute && (!selected || selected === fallback) &&
+        task.sources.some(scope => inConversation(scope, source))) {
+      const conversationId = fallbackRoute.conversationId ?? (fallback === "web" ? "primary" : undefined);
+      if (conversationId && (!request.privateOnly || fallbackRoute.privateConversation))
+        return {channel: fallbackRoute.channelId, conversationId};
+      return;
+    }
     const sameName = (value: string | undefined, candidate: string) => value?.normalize("NFKC").trim() === candidate;
     const resolveFallback = async (candidate: string): Promise<AssistanceRecipient | undefined> => {
       if (!fallbackRoute) return;
@@ -3193,6 +3199,7 @@ export class CCApplication {
       id: operation, taskId: task.id, source, outcome: deadline ? "unknown" : "failed", purpose: "assistance", recipientId,
       assistance: existing?.assistance ?? { channel, conversationId, nextStep: nextStep.trim(), checkAt: deadline,
         requestedAt: new Date().toISOString(), requestText: outgoing,
+        ...(!recipientId && {conversationWide:true}),
         ...(request.accountHolderAuthorization && handoff && {authorizationRequester: reviewSource}),
         ...(request.expectedReply?.trim() && {expectedReply: request.expectedReply.trim()}),
         ...(request.blockingReason?.trim() && {blockingReason: request.blockingReason.trim()}),
@@ -3205,7 +3212,7 @@ export class CCApplication {
       text: outgoing,
       replyTo: replyTo && task.sources.some(scope => scope.channel === channel && scope.conversationId === conversationId) &&
         this.channels.store.message(channel, conversationId, replyTo, true) ? replyTo : undefined,
-      mentions: [recipientId] });
+      ...(recipientId && {mentions:[recipientId]}) });
     this.#observeAssistance(pending, receipt);
   }
 
@@ -3606,7 +3613,7 @@ export class CCApplication {
           nativeIncoming?.bindWorkReply?.({
             review:{to:team.receiver,firstLine:team.request,waitFor:team.response},
             ...(nativeIntent && {deliver:{to:nativeIntent.receiver,firstLine:nativeIntent.reference}}),
-            use:"These addresses belong to this assignment, including on a resumed session. Use native SendMessage to review.to with review.firstLine then JSON {outline,candidate,evidence}. The native verdict on review.waitFor judges your exact draft. Never send the reason as a reply. Approval applies only to the unchanged draft; do not resend a successfully submitted draft or ask Router for protocol details. To ask a named person, review the exact question as candidate with disposition:{action:\"assist\",assistance:{recipientName or recipientRef,channelId,text,nextStep,checkAt}}. After approval, use deliver.to with deliver.firstLine then JSON {text,route}, with route assist for the approved question or current/original for a requester reply. The inbound assignment and clarification references are not reply routes."
+            use:"These addresses belong to this assignment, including on a resumed session. Use native SendMessage to review.to with review.firstLine then JSON {outline,candidate,evidence}. The native verdict on review.waitFor judges your exact draft. Never send the reason as a reply. Approval applies only to the unchanged draft; do not resend a successfully submitted draft or ask Router for protocol details. To ask a person or the configured fallback conversation, review the exact question as candidate with disposition:{action:\"assist\",assistance:{channelId,text,nextStep,checkAt; add a recipient only for a named request}}. After approval, use deliver.to with deliver.firstLine then JSON {text,route}, with route assist for the approved question or current/original for a requester reply. The inbound assignment and clarification references are not reply routes."
           });
           const startReview=()=>{
             const ready=Promise.withResolvers<void>();
