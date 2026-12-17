@@ -18,7 +18,7 @@ Three representative scenarios:
 
 ## Review Scope
 
-By default, review unstaged changes from `git diff`. The user may specify different files or scope to review.
+Review the supplied change within the assigned scope. Use Read, Glob and Grep for surrounding context. Identify missing evidence if the change was not supplied.
 
 ## Core Review Responsibilities
 

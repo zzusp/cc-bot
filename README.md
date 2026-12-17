@@ -2,6 +2,8 @@
 
 CC Bot is a new application that uses the official Claude Agent SDK as its only agent runtime. Router decides what to do. Control gathers facts for it. Work carries out the assignment. Temporary Review can return a result to the same Work session or pass it back to Router. The channel adapters deliver messages and the ledger records what actually happened.
 
+原生交接时，Lead 随本轮消息收到任务上下文，Review 随送审稿收到原始要求与补充要求。协助到期后，Lead 可查询回复、续办或转请他人。文件只有在声明与审核通过的相对路径、类型都一致时才可交付。详见[模型请求规范](docs/MODEL-REQUEST-BODY.md)。这些变化不需要新的部署参数。
+
 ## Run locally
 
 Use Node.js 24.

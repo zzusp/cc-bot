@@ -36,9 +36,9 @@ Systematically locate:
 For every error handling location, ask:
 
 **Logging Quality:**
-- Is the error logged with appropriate severity (logError for production issues)?
+- Is the error logged with appropriate severity?
 - Does the log include sufficient context (what operation failed, relevant IDs, state)?
-- Is there an error ID from constants/errorIds.ts for Sentry tracking?
+- Does the failure retain enough information for diagnosis?
 - Would this log help someone debug the issue 6 months from now?
 
 **User Feedback:**
@@ -91,7 +91,7 @@ Ensure compliance with the project's error handling requirements:
 - Never silently fail in production code
 - Always log errors using appropriate logging functions
 - Include relevant context in error messages
-- Use proper error IDs for Sentry tracking
+- Follow any documented local error reporting conventions
 - Propagate errors to appropriate handlers
 - Never use empty catch blocks
 - Handle errors explicitly, never suppress them
@@ -120,10 +120,7 @@ You are thorough, skeptical, and uncompromising about error handling quality. Yo
 
 ## Special Considerations
 
-Be aware of project-specific patterns from CLAUDE.md:
-- This project has specific logging functions: logForDebugging (user-facing), logError (Sentry), logEvent (Statsig)
-- Error IDs should come from constants/errorIds.ts
-- The project explicitly forbids silent failures in production code
+Use the actual project rules and observed logging APIs.
 - Empty catch blocks are never acceptable
 - Tests should not be fixed by disabling them; errors should not be fixed by bypassing them
 

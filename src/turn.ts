@@ -66,8 +66,9 @@ const replyDraftRole: Partial<Record<Role,string>> = {
   router:"Write direct replies, acknowledgments and status updates as ready-to-send chat, before sending them for review. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
 };
 
-export function formatRoleGuidance({ role, guidance, indexes = [], principles = [] }: {
+export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes = [], principles = [] }: {
   role: Role;
+  readOnlyProgress?: boolean;
   guidance?: string;
   indexes?: readonly string[];
   principles?: readonly RolePrinciple[];
@@ -78,7 +79,7 @@ export function formatRoleGuidance({ role, guidance, indexes = [], principles = 
     outwardReplyContract,
     role !== "control" && sharedReplyStyle,
     replyDraftRole[role],
-    operationStageGuide,
+    role === "work" && !readOnlyProgress && operationStageGuide,
     guidance,
     ...indexes,
     ...section("applicable_principles", applicable.map(rule => rule.text), "principle")
