@@ -40,11 +40,11 @@ const roles = {
   },
   work: {
     tools: [...read, ...peer, ...parallel, "Write", "Edit", "Bash", "TaskStop"],
-    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. " + coordinate + " " + interruption
+    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. When asked to execute, report observed results or concrete blockers. A decision or instruction to do the work is not execution evidence. " + coordinate + " " + interruption
   },
   review: {
     tools: [...read, ...peer, ...parallel],
-    instructions: "You are a temporary reviewer. Check the result against the user's request. Return only the verdict and concrete findings to the original Lead. Never rewrite the draft or record memory. Router delivers the approved external reply. " + coordinate
+    instructions: "You are a temporary reviewer. Check the result against the user's request. If execution was requested, reject a plan or delegation instruction alone, even for internal use. Return only the verdict and concrete findings to the original Lead. Never rewrite the draft or record memory. Router delivers the approved external reply. " + coordinate
   }
 } as const;
 
@@ -139,7 +139,9 @@ export function buildSessionOptions({
       ...["Read", "Edit", "Write", "Grep"].map(tool => tool + "(" + join(dataDir, "credentials.model-settings.json").replaceAll("\\", "/") + ")")
     ] } },
     ...(!outwardOnly && resources && { additionalDirectories: resources.additionalDirectories, plugins: resources.plugins, skills: resources.skills }),
-    systemPrompt: { type: "preset", preset: "claude_code", append: instructions },
+    // Lead changes authority between decisions and execution. Review also receives per-turn routing.
+    systemPrompt: { type: "preset", preset: "claude_code", append: instructions,
+      ...((role === "work" || role === "review") && { snapshot: false }) },
     tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : nativeReplyPeer ? [...peer] : ["StructuredOutput"]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
     allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : nativeReplyPeer ? [...peer] : []) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel),
       ...githubTools],
