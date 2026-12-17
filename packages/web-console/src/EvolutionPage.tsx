@@ -21,12 +21,18 @@ export function EvolutionListActions({ cache, sessionsRead, loading, onRefresh }
 }
 
 export function UsageSummary({ data }: { data: Summary }) {
+  const learning=data.memory.learning;
   const memoryTracking = data.memory.trackingSince
     ? "自 " + dateTime(data.memory.trackingSince) + " 起，仅统计成功的记忆工具调用" : "暂无可核实的统计记录";
   return <div className="evolution-summary">
     <section className="evolution-card" aria-labelledby="memory-summary">
       <header><RiBrainLine size={20} aria-hidden="true" /><h2 id="memory-summary">记忆</h2></header>
       <dl className="evolution-metrics"><div><dt>已应用</dt><dd>{number(data.memory.acceptedCount)}</dd></div><div><dt title={memoryTracking}>读取次数</dt><dd>{number(data.memory.readCount)}</dd></div><div><dt title="按北京时间统计已应用的记忆正文；不含索引刷新">今日更新</dt><dd>{number(data.memory.todayUpdatedCount)}</dd></div><div><dt title={memoryTracking}>搜索次数</dt><dd>{number(data.memory.searchCount)}</dd></div></dl>
+      {learning && <details><summary>主动学习 · 已处理 {learning.completed}/{learning.total} 个触发事件 · 失败 {learning.failed}</summary>
+        <p>有修改的复盘 {learning.changed} 次 · 观察到应用 {learning.applied} 次 · 复盘读取 {learning.maintenanceReads} 篇次 · {learning.tokens} tokens</p>
+        <ol>{learning.recent.map(item=><li key={item.id}><code>{item.task.slice(0,8)}</code> · {item.source} · {item.state} {item.error} {item.result?.use}
+          {item.result?.writes?.map(w=><div key={w.entry} style={{overflowWrap:"anywhere"}}>{w.status} · {w.entry}</div>)}</li>)}</ol>
+      </details>}
     </section>
     <section className="evolution-card" aria-labelledby="skill-summary">
       <header><RiBookOpenLine size={20} aria-hidden="true" /><h2 id="skill-summary">Skills</h2></header>

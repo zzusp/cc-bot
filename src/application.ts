@@ -19,7 +19,7 @@ import { historicalFinalReply, nativeReplyText, nativeSavedReviewDraft, nativeTr
 import type { WorkToolReceipt } from "./ledger/types.ts";
 import type { PeerPublisherProgress, RoleRunOptions, RoleResult } from "./role-runner.ts";
 import { workPermissionEvidence, type Role } from "./runtime.ts";
-import type { RouterMemoryChange } from "./knowledge/index.ts";
+import type { WriteReceipt, RouterMemoryChange } from "./knowledge/index.ts";
 import { memoryBodyGuidance } from "./knowledge/memory-body-guidance.ts";
 import { formatRoleGuidance, formatTurn, routerPublicationPrefix } from "./turn.ts";
 import { workCompletion } from "./work-result.ts";
@@ -35,7 +35,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
   readMemoryIndex?: () => Promise<string>;
   resources?: (role: Role) => Promise<{ sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[]; operatorPrinciples?: string; memoryDirectory?: string; contactFacts?: (message: string) => readonly string[] }>;
   run?: typeof runRole;
-  stageRouterMemory?: (changes: readonly RouterMemoryChange[]) => Promise<void>;
+  stageRouterMemory?: (changes: readonly RouterMemoryChange[]) => Promise<void|WriteReceipt[]>;
   eventHistory?: ConsoleHistory;
 }
 
@@ -187,7 +187,7 @@ const memoryChangeListSchema = {
       type: "array", items: {
         type: "object", required: ["entry", "text"], additionalProperties: false,
         properties: {
-          entry: { type: "string", description: "Use the existing path from the index for a correction, including categories/<category>/entries/<file>.md when applicable; use a new filename for a new durable entry." },
+          entry: { type: "string", description: "Use the existing path from the index for a correction, including categories/<category>/entries/<file>.md when applicable; use categories/<category>/entries/<slug>.md for new topics. Include **Clues:** with a safe source." },
           text: { type: "string", description: `Markdown for a new entry: one > independent one- or two-sentence lookup description without a separate title (not copied or truncated from the body). ${memoryBodyGuidance} For corrections, preserve this structure.` },
           replace: { type: "string", description: "For corrections only, exact original text copied from the existing entry." }
         }
@@ -323,7 +323,7 @@ const dispatchGuide = [
   "When the current input provides a native inquiry route for task_progress or task_verify, use it in this routing turn for that decision. Otherwise return a structured routing decision first; do not guess a Lead address. Use the supplied task and channel facts directly. If a matched task needs checks or history, assign its Lead; it may use its own Control. If there is no matching task and a concrete investigation is needed, assign one whole task, not a temporary Router Control.",
   "When asked to stop existing work, close the matching tasks without claiming delivery. For correction or recall use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
   "For new tasks give a short, natural acceptance. Supply any supported completion estimate in expectedAt or estimateMinutes, not as prose in text; the service adds the local time. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
-  "Update confirmed durable facts or corrections during the turn with native memory tools or memoryChanges. Reuse the existing entry; omit guesses and transient status.",
+  "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record durable user corrections even without a remember request. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
   "Start authorized work now when it can progress. A named request for help is an action: use assist. Use a real prerequisite, agreed time or confirmed help receipt for a follow-up.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
@@ -3124,7 +3124,11 @@ export class CCApplication {
             scope?.batchDecision ? routerBatchSchema : routerSingleSchema, guidance: dispatchGuide, handoff
         });
         const changes = (result.output as RouterMemory | undefined)?.memoryChanges;
-        if (Array.isArray(changes) && changes.length) this.#stageLearnedMemory(changes, "router", scope?.taskId, scope?.traceId);
+        if (Array.isArray(changes) && changes.length && this.#options.stageRouterMemory) {
+          const saved=await this.#options.stageRouterMemory(changes);
+          if(saved)this.ledger.learning?.recordConversation("conversation",saved);
+          if(saved?.some(x=>!["created","updated","unchanged"].includes(x.status)))throw new Error("Memory update not confirmed");
+        }
         this.#routerId = result.sessionId;
         writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
         return (scope?.batchDecision ? result.output : singleRouterDecision(result.output)) as T;
@@ -4080,7 +4084,7 @@ export class CCApplication {
   #stageLearnedMemory(changes: readonly RouterMemoryChange[], role: Role, taskId?: string, traceId?: string) {
     if (!changes.length || !this.#options.stageRouterMemory) return;
     // A knowledge write never holds a task result, review or outgoing reply.
-    void Promise.resolve().then(() => this.#options.stageRouterMemory!(changes)).catch(() => {
+    void Promise.resolve().then(() => this.#options.stageRouterMemory!(changes)).then(saved=>{if(saved?.some(x=>!["created","updated","unchanged"].includes(x.status)))throw Error("unconfirmed");}).catch(() => {
       this.#event("memory.learning.failed", "The verified lesson could not be staged", role, taskId, undefined,
         {traceId,state:"failed"});
     });
@@ -4293,11 +4297,12 @@ export class CCApplication {
     const operations = workTaskId ? new OperationEvidence() : undefined;
     let learnedFromDraft = false;
     const memoryReadCalls = new Map<string, string>();
+    const fingerprints:Record<string,string>={};
     const confirmedMemoryReads = new Set<string>();
     const memoryDirectory = workTaskId && resources?.memoryDirectory;
     const memoryEvidence = () => memoryDirectory ? {
       principles: (resources?.principles ?? []).filter(rule => !rule.roles || rule.roles.includes("work")).map(rule => rule.text),
-      reads: [...confirmedMemoryReads]
+      reads: [...confirmedMemoryReads], ...(confirmedMemoryReads.size&&{fingerprints})
     } : undefined;
     try {
       const stableName = input.sessionName ?? (input.relay ? "cc-publisher-" : "cc-") + id([dataDir, role, input.taskId ?? "main"]).slice(0, 12);
@@ -4477,6 +4482,7 @@ export class CCApplication {
         input.passivePeer?.reference.startsWith("router-inquiry:");
       const reportReviewInput = role==="review" && !!input.replyReview && !!input.passivePeer;
       const recordPeerPrompt=(line:string)=>{if(line===input.passivePeer?.reference) peerPromptAt??=Date.now();};
+      let failedTool=false;
       options.hooks = {
         ...options.hooks,
         ...((reportLeadInput || reportReviewInput) && {UserPromptSubmit:[
@@ -4540,7 +4546,7 @@ export class CCApplication {
               " on the first line, followed by JSON with the exact candidate and redacted evidence. A self-check or a conclusion is not a review handoff. Do not repeat the task or send outward."};
           }]}
         ]}),
-        ...(liveKey && { PreCompact: [{ hooks: [async () => { phase("compaction"); return {}; }] }, ...(options.hooks?.PreCompact ?? [])] }),
+        ...(liveKey && { PreCompact: [{ hooks: [async event => { phase("compaction"); if(workTaskId)this.ledger.learning?.checkpoint(workTaskId,event.session_id,"compact",randomUUID()); return {}; }] }, ...(options.hooks?.PreCompact ?? [])] }),
         PostToolUseFailure: [...(options.hooks?.PostToolUseFailure ?? []), ...diagnostics.hooks.PostToolUseFailure],
         StopFailure: [...(options.hooks?.StopFailure ?? []), ...diagnostics.hooks.StopFailure]
       };
@@ -4584,7 +4590,7 @@ export class CCApplication {
         } else if (memoryDirectory && event.type === "user" && Array.isArray(event.message.content)) {
           for (const block of event.message.content) if (block.type === "tool_result") {
             const entry = memoryReadCalls.get(block.tool_use_id);
-            if (entry && !block.is_error) confirmedMemoryReads.add(entry);
+            if (entry && !block.is_error) { confirmedMemoryReads.add(entry); fingerprints[entry]=id([JSON.stringify(block.content)]); }
             memoryReadCalls.delete(block.tool_use_id);
           }
         }
@@ -4618,6 +4624,15 @@ export class CCApplication {
           }
         }
         operations?.observe(event);
+        if(workTaskId && this.ledger.learning && event.type==="user" && event.session_id && Array.isArray(event.message.content)) {
+          for(const part of event.message.content) if(part.type==="tool_result") {
+            if(part.is_error) failedTool=true;
+            else if(failedTool) {
+              this.ledger.learning.checkpoint(workTaskId,event.session_id,"recovery",part.tool_use_id);
+              failedTool=false;
+            }
+          }
+        }
         const compactSample = event.type === "system" && event.subtype === "compact_boundary";
         if (readContext && (compactSample || this.#options.eventHistory) && (role === "router" || role === "work") && (compactSample || event.type === "result")) {
           void readContext().then(usage => this.#recordEvents([{
@@ -4676,6 +4691,7 @@ export class CCApplication {
       if (liveWork && input.taskId) this.#liveWork.set(input.taskId, { name: sessionName, runner: liveWork, onSupplement: input.onSupplement });
       const onResult = (input.onResult || input.learnFromReply) ? (result: RoleResult) => {
         const completion = workCompletion(result.text);
+        if(workTaskId&&(input.learnFromReply||completion.roundMemory))this.ledger.learning?.checkpoint(workTaskId,result.sessionId,"turn",result.transcriptEntryId??result.text);
         const toolReceipts = operations?.snapshot(completion.rawOperation);
         if (input.learnFromReply && !learnedFromDraft && workTaskId && completion.roundMemory && typeof completion.roundMemory === "object") {
           const {evidenceQuote, ...lesson} = completion.roundMemory as {evidenceQuote?:unknown; receiptId?:unknown};

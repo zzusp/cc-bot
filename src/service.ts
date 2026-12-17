@@ -1,5 +1,5 @@
 import { access, mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, relative, sep, join, resolve } from "node:path";
 import { CCApplication } from "./application.ts";
 import { ChannelGateway, ChannelStore } from "./channels/index.ts";
 import type { ChannelAdapter } from "./channels/index.ts";
@@ -7,6 +7,7 @@ import type { DingTalkSubscriptionConfig } from "./channels/dingtalk-subscriptio
 import { TaskLedger } from "./ledger/index.ts";
 import { openModelSettings } from "./console/model-settings.ts";
 import { contactFactsForTurn, openKnowledge } from "./knowledge/index.ts";
+import { reviewMemory } from "./knowledge/review.ts";
 import { MemoryUsageStore } from "./knowledge/memory-usage.ts";
 import { startConsole } from "./console/index.ts";
 import { consoleAssets } from "./console/web.ts";
@@ -47,6 +48,8 @@ export async function startService(options: ServiceOptions) {
   const stop = new AbortController();
   const channels = new ChannelGateway({ store: inbox, adapters, onInboxAdded: wakeRouter, signal: stop.signal });
   const ledger = new TaskLedger(join(dataDir, "tasks.sqlite"));
+  const learning=ledger.enableLearning();
+  learning.recover();
   const workLog = await createWorkLog(dataDir, ledger);
   for (const task of ledger.tasks()) if (task.phase === "running" && !task.candidateEventId && !task.interruption && !task.followUp) {
     const sessionId = task.sessions.work;
@@ -55,11 +58,18 @@ export async function startService(options: ServiceOptions) {
   const eventHistory = options.console ? new ConsoleHistory(join(dataDir, "console.sqlite")) : undefined;
   const app = new CCApplication({
     dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, eventHistory, modelForRole: modelSettings.forRole,
-    stageRouterMemory: knowledge.stageRouterMemory,
+    stageRouterMemory: knowledge.saveLessons,
     findMemoryHints: knowledge.findMemoryHints,
     readMemoryIndex: knowledge.readMemoryIndex,
     resources: async role => {
       const { indexPaths, guidance, hooks, ...sdk } = knowledge.session(role);
+      hooks.PreToolUse=[...(hooks.PreToolUse??[]),{matcher:"^(Write|Edit|NotebookEdit)$",hooks:[async event=>{
+        if(event.hook_event_name!=="PreToolUse")return {};
+        const input=event.tool_input as {file_path?:string;notebook_path?:string};
+        const path=relative(knowledge.memoryDir,resolve(event.cwd,input.file_path??input.notebook_path??"."));
+        if(!isAbsolute(path)&&path!==".."&&!path.startsWith(".."+sep))return {decision:"block",reason:"Shared memory is saved via memoryChanges or a Lead evidence checkpoint. Keep contacts separate."};
+        return {};
+      }]}];
       const custom = role === "router" || role === "work"
         ? (await knowledge.operatorPrinciples.read(role === "router" ? "router" : "execution")).text : undefined;
       const [principles, contactIndex] = await Promise.all([knowledge.readPrinciples(), role === "router" || role === "work" ? knowledge.readContactsIndex() : ""]);
@@ -105,6 +115,9 @@ export async function startService(options: ServiceOptions) {
   }
 
   const tick = (inboxOnly = false) => {
+    if(!inboxOnly&&!stop.signal.aborted&&ledger.modelAvailability()==="available"){
+      void learning.tick(knowledge,()=>({role:"review",workspace,dataDir,...modelSettings.forRole("review"),abortController:stop}),options.run ? (k,o,e)=>reviewMemory(k,o,e,options.run) : undefined);
+    }
     if (stop.signal.aborted) return;
     if (!inboxOnly) void app.startRouter().catch(() => {});
     if (!inboxOnly) {
@@ -210,6 +223,7 @@ export async function startService(options: ServiceOptions) {
       if (patrolWake) clearImmediate(patrolWake);
       await Promise.all([active, activeReplies, activeDeliveries, activeAssistance, activeCorrections,
         contactScan, app.waitForPatrol()]);
+      await learning.idle();
       await app.waitForWork();
       await app.close();
       await web?.close();

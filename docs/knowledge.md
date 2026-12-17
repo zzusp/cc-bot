@@ -4,7 +4,7 @@ The instance data directory contains three independent sources:
 
 | Path under `knowledge/` | Canonical records |
 | --- | --- |
-| `memory/entries/` | Shared Markdown entries, one durable topic per file |
+| `memory/categories/<topic>/entries/` | Shared Markdown entries, one durable topic per file |
 | `contacts/people/` | Private Markdown profiles, one stable person ID per file |
 | `skillset/skills/` | Native SDK skills, one `<slug>/SKILL.md` per skill |
 
@@ -26,7 +26,7 @@ For memory, the blockquote is a separately written one- or two-sentence index de
 
 When sender identity, forms of address or responsibility matter, Router uses the private index and reads the relevant profile. Use verified actor IDs and source evidence to distinguish people with the same display name. Correct the same file when a known person's details change rather than adding a second file. Keep verified identity, roles and preferences in a profile; team-wide conventions belong in memory, and temporary assignments in the task ledger. The Router can use the matching facts in a response; the private profile body is not a message attachment.
 
-`openKnowledge(dataDir)` creates the directories and derives the two `index.md` files from the record headers. Read the applicable index with native Read/Grep, then open only relevant records. Change records with native Write/Edit. The SDK's successful PostToolUse hook refreshes the affected index after each write, so the next separate Read sees updated headers. Startup and normal maintenance also call `refreshIndexes()`. Do not edit a generated index or put the corpus into the system prompt.
+`openKnowledge(dataDir)` creates the directories and derives the two `index.md` files from the record headers. Read the applicable index with native Read/Grep, then open only relevant records. Use native Write/Edit for authorized profile maintenance. Shared lessons go through Knowledge. Startup and normal maintenance also call `refreshIndexes()`. Do not edit a generated index or put the corpus into the system prompt.
 
 `knowledge.session(role)` provides native SDK configuration, write hooks, role guidance and `indexPaths` to mention in the prompt. Pass the configuration keys to the existing session entry, retaining `settingSources: []` and the built-in `Skill` tool. This opts into the instance's local skill plugin without importing personal settings or MCP definitions. Skill names are namespaced as `cc-bot-knowledge:<slug>`; metadata comes from the SDK's normal discovery and the body is loaded when the skill is invoked. For a long-running session, use the SDK's native reload method after changing skills, or resume with the same plugin.
 
@@ -50,10 +50,18 @@ A fresh SDK session reads the current file and receives only the bullets that ap
 
 Resuming the same SDK session ID is not a fresh start, even after a service restart. The first resumed model request uses the SDK's saved system prompt, which can still contain the earlier principles. On the next natural foreground compaction in that resumed session, subsequent requests use the role-scoped principles loaded when the session resumed. This is separate from the SDK's native skill reload described above. Task input, channel history and the ordinary memory or contact bodies are not scanned for principles.
 
-Router uses native Write/Edit during ordinary turns. If an already confirmed, lasting team fact remains unsaved, Router can attach a small optional change to its existing decision. The private pending file survives service restart. Before foreground compaction, the native PreCompact hook applies pending changes without another model call or a transcript read. A durable change refreshes only the shared memory index before the summary; a successful boundary still reloads the contact index. An empty queue does not write memory. A correction replaces the exact known text in its existing entry without replacing the rest of the file. Ordinary turns after the boundary still decide their own changes. Task facts remain in the task ledger and SDK summary; personal facts belong in contacts.
+
 
 ## Learning during ordinary work
 
 Router captures confirmed corrections and lasting team facts from conversation, without creating an extra task just to remember them. Lead learns from verified work even while its business task continues. An explicit learning task starts from relevant memory and then checks primary material with the configured tools. Record reusable methods, when to apply them, and how to verify the result; update the existing topic when evidence changes it. Do not treat a successful probe as proof of a live capability or retain authorization state.
 
-Router and native task assignments include up to three matching lookup pointers from the current memory indexes. The shortlist contains only descriptions and local references, not memory bodies or facts. Read only an applicable entry using the existing tools and check changing facts against the real source. No additional model turn, review stage, or background polling is required. Successful memory edits invalidate the lookup so a later, different task can find the correction.
+Router and native task assignments include up to three matching lookup pointers from the current memory indexes. The shortlist contains only descriptions and local references, not memory bodies or facts. Read only an applicable entry using the existing tools and check changing facts against the real source. Lookup runs locally. Successful memory edits invalidate the lookup so a later, different task can find the correction.
+
+## 主动记忆
+
+服务关闭项目级自动记忆。旧项目记忆和旧条目继续保留，未经审查不导入。新的共享知识由 Knowledge 保存，私有档案和任务事实分开维护。对话中明确的长期纠正提交 memoryChanges，写入回执失败时不得宣称已保存。任务进入阶段结果、审核、等待、中断、关闭或交付时，账本在同一事务中记录待学习范围。服务沿用现有 tick 合并同一任务的待处理事件。已覆盖的送达通知不单独启动模型。
+
+复盘通过原生 SDK 读取该实例的会话和有关子会话，按消息位置增量取证。只向独立复盘提供有限的外显证据。复盘可查阅共享知识，结构化返回无需修改、证据不足或变更。按完整主题写查询描述、结论、原因、做法和核查线索。合并时保留原条目为简短指引，拆分时同时重写旧文和新增主题。更新需读取原文并匹配版本，冲突重新评估。发生错误最多尝试三次，进程中断后恢复待学习范围。
+
+进化页的已处理数包括同批覆盖的事件，不代表新增篇数。业务读取与独立复盘读取分别计数。应用数属于模型依据当时读取记录和动作给出的判断，不代表业务验收。最近事件可查来源、状态、目标和写入结果。人工评测应使用独立会话及新单据核查判断和实际动作。

@@ -56,3 +56,9 @@ The SDK retains and resumes the compacted transcript; Host does not add a compac
 ### Native device authorization
 
 The task Lead starts an approved operation using the service’s official client through native tools. No service-specific command or task registration is required. The runtime observes actual tool output, independently reviews the handoff, and sends a confirmation only to the verified account holder. The account holder follows the provider’s verification instructions; a reply only returns the same operation to Lead for verification. Task details do not display the authorization block.
+
+## 独立记忆验证
+
+使用 Node 24 和锁文件指定的 SDK。在持久化的实例目录中保留 tasks.sqlite、claude 和 knowledge，确保同一数据目录仅运行一个服务。首次启动会新增 learning 表和事件触发器，不扫描历史任务。升级前按常规流程留存一致的实例快照。不要复制业务会话或真实账号资料到测试目录。
+
+在已配置隔离模型访问的进程内运行 `node docs/acceptance/proactive-memory/scripts/native.ts`。脚本使用临时目录和随机规则，调用真实模型，未配置渠道。核对控制台进化页的复盘状态、重启恢复及模型用量。失败时按任务和错误分类检查会话文件、模型可用性或写入权限，禁止通过重放业务动作修复学习。

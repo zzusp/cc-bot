@@ -63,7 +63,7 @@ export interface Task {
 }
 
 export type WorkToolReceipt = {id:string; tool:string; outcome:"no-result" | "tool-error" | "tool-returned"; userHandoffFingerprint?: string; deviceChallenge?: { origin:string; observedAt:string; expiresAt:string; source:"official-client-output" | "native-tool-output" }};
-export type WorkMemoryEvidence = { principles: string[]; reads: string[] };
+export type WorkMemoryEvidence = { principles: string[]; reads: string[]; fingerprints?:Record<string,string> };
 export type WorkPermissionDenial = { tool: string; count: number };
 
 export type TaskEvent = (
