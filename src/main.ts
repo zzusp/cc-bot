@@ -7,6 +7,7 @@ import type { DingTalkSubscription } from "./channels/dingtalk.ts";
 import { openDingTalkSubscriptions } from "./channels/dingtalk-subscriptions.ts";
 import { startService } from "./service.ts";
 import { channelRecovery } from "./channels/recovery.ts";
+import { loadChannelExtension } from "./channels/extension.ts";
 
 const env = process.env;
 const dataDir = resolve(env.CC_BOT_DATA_DIR ?? "data");
@@ -18,6 +19,9 @@ const dingConfig = ding ? await openDingTalkSubscriptions(dataDir, env.CC_DINGTA
 const subscriptions = () => [...(ding?.subscriptions ?? []), ...(dingConfig?.rows().map(row => row.subscription) ?? [])];
 const feishu = configuredFeishu(env)?.adapter;
 if (feishu) adapters.push(feishu);
+const channelExtension = await loadChannelExtension(env.CC_BOT_CHANNEL_EXTENSION, dataDir, env, ["web", ...adapters.map(adapter => adapter.id)])
+  .catch(() => { console.error("Could not load configured channel extension."); return undefined; });
+if (channelExtension) adapters.push(channelExtension.adapter);
 
 const connection = new Map<object, boolean>();
 const conversationNames = new Map<string, string>();
@@ -30,6 +34,7 @@ const service = await startService({
   adapters,
   dingtalkSubscriptions: dingConfig,
   channelStatus: channel => {
+    if (channelExtension && channel === channelExtension.adapter.id) return channelExtension.status();
     if (channel !== ding?.adapter.id || !subscriptions().length) return;
     const connected = [...connection.values()].filter(Boolean).length;
     return { connected: connected === subscriptions().length, degraded: [...connection.values()].includes(false) };
@@ -45,6 +50,8 @@ const service = await startService({
     token: env.CC_BOT_CONSOLE_TOKEN
   }
 });
+
+if (channelExtension) channelExtension.attach(service);
 
 let callback: Server | undefined;
 if (feishu && env.CC_FEISHU_WEBHOOK_PORT) {
