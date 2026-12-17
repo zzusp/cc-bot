@@ -297,7 +297,7 @@ test("an identical human message on the shared account is not adopted as a Bot s
     const adapter: ChannelAdapter = {
       id: "dingtalk",
       async send({ id, channel, conversationId }) { return { id, channel, conversationId, state: "unknown" }; },
-      async verifyOwnMessage() { return false; },
+      async verifyOwnMessage(message) { return message; },
       async recall() { assert.fail("must not recall an unconfirmed message"); }
     };
     const gateway = new ChannelGateway({ store, adapters: [adapter] });
@@ -438,7 +438,10 @@ test("verified DingTalk echoes confirm narrow line-rendering changes without tre
     const echo = (messageId:string, extra = {}) => ({...msg(messageId,"room"),channel:"dingtalk",
       origin:"live" as const,replyTo:"request",text:"First line Second line",...extra});
     store.reserve(receipt);
-    store.receive(echo("manual",{fromChannelAccount:true}),start+100);
+    const manual = echo("manual",{fromChannelAccount:true});
+    store.receive(manual,start+100);
+    assert.deepEqual(store.nextBatch(10), []);
+    store.finishEchoCheck(store.message("dingtalk","room","manual")!.sequence,manual);
     store.receive(echo("wrong-quote",{own:true,replyTo:"other"}),start+150);
     store.receive(echo("wrong-fact",{own:true,text:"First line Third line"}),start+200);
     assert.equal(store.receipt("reply")?.state,"unknown");
@@ -474,4 +477,91 @@ test("a late DingTalk history echo confirms one owned reply by quote and provide
       assert.equal(store.receipt(prior.id)?.state, mode==="unique"?"sent":"unknown",mode);
     }finally{store.close();}
   }
+});
+
+test("shared account: incomplete lookups stay pending through history, retries and restart", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-echo-"));
+  const path = join(dir, "inbox.sqlite");
+  let store = new ChannelStore(path);
+  t.after(async () => { store.close(); await rm(dir, {recursive:true,force:true}); });
+  const base = {conversationId:"chat-a",senderId:"self",text:"same",createTime:moment};
+  let available = false;
+  const calls = new Map<string, number>();
+  const adapter = new DingTalkChannel({selfSenderId:"self",transport:{
+    async *events(){},
+    async run(args) {
+      if (args.includes("+chat-messages")) return {contractVersion:"im.message-list.v1",complete:true,failedCount:0,
+        messages:["bot","human"].map(messageId=>({...base,messageId}))};
+      const id=args[args.indexOf("--msg-ids")+1]!;
+      const count=(calls.get(id)??0)+1;
+      calls.set(id,count);
+      if (!available && id==="bot") throw Error("offline");
+      return {contractVersion:"im.message-list.v1",messagesComplete:available||id==="human",failedCount:0,
+        messages:[{...base,messageId:id,...(id!=="human" && count>1 ? {messageAiSendFlag:"DWS"} : {})}]};
+    }
+  }});
+  const channel=adapter.id, conversationId="chat-a";
+  const live=(messageId:string)=>({...adapter.message({...base,messageId})!,origin:"live" as const});
+  let gateway=new ChannelGateway({store,adapters:[adapter]});
+  await gateway.catchUp(channel,conversationId,moment-1000,moment+1);
+  gateway.receive(live("bot"));
+  gateway.receive({...live("file"),text:"",attachments:[{kind:"image",id:"pic"}]});
+  gateway.receive({...live("formatted"),text:"**same**"});
+  gateway.receive({...live("legacy"),echoChecked:true} as InboundMessage);
+  assert.deepEqual(gateway.nextBatch(10),[]);
+  const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  await flush();
+  const batch=gateway.nextBatch(10);
+  assert.deepEqual(batch.map(x=>x.message.messageId),["human"]);
+  gateway.acknowledge(batch.map(x=>x.sequence));
+  assert.deepEqual(store.assistanceCandidates(channel,conversationId,"self",0,moment+1,"q").map(x=>x.messageId),["human"]);
+  await assert.rejects(gateway.readHistory({channel,conversationId},moment-1000,moment+1));
+  store.close();
+  store=new ChannelStore(path);
+  gateway=new ChannelGateway({store,adapters:[adapter]});
+  const now=Date.now;
+  try {
+    Date.now=()=>now()+60_000;
+    assert.deepEqual(gateway.nextBatch(10),[]);
+    await flush();
+    assert.deepEqual(gateway.nextBatch(10),[]);
+    available=true;
+    Date.now=()=>now()+120_000;
+    assert.deepEqual(gateway.nextBatch(10),[]);
+    await flush();
+    assert.deepEqual(gateway.nextBatch(10),[]);
+    assert.equal(store.pendingCount(),0);
+    for (const id of ["bot","file","formatted","legacy"]) {
+      const row=store.message(channel,conversationId,id)!;
+      assert.equal(row.message.own,true);
+      assert.equal(row.handedOffAt,undefined);
+    }
+    const history=await gateway.readHistory({channel,conversationId},moment-1000,moment+1);
+    assert.deepEqual(history?.map(m=>!!m.own),[true,false]);
+  } finally {Date.now=now;}
+});
+
+test("ownership survives revisions, failed assignment, late receipt and missing sender", async () => {
+  const store=new ChannelStore(":memory:");
+  try {
+    const adapter=new DingTalkChannel({selfSenderId:"self",transport:{async *events(){},async run(){throw Error("offline");}}});
+    const gateway=new ChannelGateway({store,adapters:[adapter]});
+    const ref={channel:adapter.id,conversationId:"chat-a",messageId:"id"};
+    gateway.receive({...msg("id"),...ref});
+    const [admitted]=gateway.nextBatch(1);
+    store.recordFailure([admitted!.sequence],"failed");
+    const receipt={...ref,id:"send",state:"sent" as const};
+    store.reserve({...receipt,messageId:undefined,state:"unknown"});
+    store.record(receipt);
+    assert.equal(store.message(ref.channel,ref.conversationId,"id")?.message.own,true);
+    assert.equal(gateway.receive({...msg("id"),...ref,revision:"edited"}),false);
+    assert.equal(gateway.receive(adapter.message({...ref,messageId:"flag",aiSend:"DWS"})!),false);
+    assert.equal(gateway.receive(adapter.message({...ref,messageId:"flag",revision:"edit",senderId:"self"})!),false);
+    gateway.receive(adapter.message({...ref,messageId:"missing"})!);
+    assert.deepEqual(gateway.nextBatch(10),[]);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.deepEqual(gateway.nextBatch(10),[]);
+    assert.equal(gateway.receive({...msg("id"),...ref,kind:"reaction",senderId:"peer"}),true);
+    assert.deepEqual(gateway.nextBatch(10).map(x=>x.message.kind),["reaction"]);
+  } finally {store.close();}
 });

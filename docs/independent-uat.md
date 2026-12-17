@@ -56,3 +56,5 @@ The SDK retains and resumes the compacted transcript; Host does not add a compac
 ### Native device authorization
 
 The task Lead starts an approved operation using the service’s official client through native tools. No service-specific command or task registration is required. The runtime observes actual tool output, independently reviews the handoff, and sends a confirmation only to the verified account holder. The account holder follows the provider’s verification instructions; a reply only returns the same operation to Lead for verification. Task details do not display the authorization block.
+
+升级共用账号渠道后，核对实际挂载的渠道源码和消息查询权限。用隔离账本回放已知 Bot 和本人消息，检查重启后 Bot 消息无交接时间、本人消息仅交接一次。不要重放真实发送操作或清空原账本。

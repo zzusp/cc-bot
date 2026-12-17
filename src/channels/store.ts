@@ -43,12 +43,16 @@ function currentMessageSequence(row: string): string {
     ORDER BY version.sequence DESC LIMIT 1`;
 }
 
+function unverified(row: string): string {
+  return `${row}.kind = 'message' AND (
+    coalesce(json_extract(${row}.body, '$.fromChannelAccount'),0) = 1
+    OR (${row}.channel='dingtalk' AND coalesce(json_extract(${row}.body,'$.senderId'),'')='')
+  ) AND json_extract(${row}.body, '$.verifiedInbound') IS NULL
+    AND json_extract(${row}.body, '$.own') IS NULL`;
+}
+
 function uncheckedEcho(row: string): string {
-  return `${row}.acknowledged = 0 AND ${row}.handed_off_at IS NULL AND ${row}.kind = 'message'
-    AND json_extract(${row}.body, '$.origin') = 'live'
-    AND json_extract(${row}.body, '$.fromChannelAccount') = 1
-    AND json_extract(${row}.body, '$.echoChecked') IS NULL
-    AND NOT (${superseded(row)})`;
+  return `${row}.acknowledged = 0 AND ${unverified(row)} AND NOT (${superseded(row)})`;
 }
 
 function entry(row: Row): InboxEntry {
@@ -106,12 +110,18 @@ export class ChannelStore {
         PRIMARY KEY (channel, conversation_id)
       );
     `);
+    // Older versions only retired queued copies when a late receipt arrived.
+    this.#db.exec(`UPDATE channel_inbox AS i SET acknowledged=1, body=json_set(body,'$.own',json('true'))
+      WHERE i.kind IN ('message','recall') AND (i.acknowledged<>1 OR json_extract(i.body,'$.own') IS NULL)
+        AND (EXISTS (SELECT 1 FROM channel_receipt r WHERE json_extract(r.body,'$.channel')=i.channel
+          AND json_extract(r.body,'$.conversationId')=i.conversation_id AND json_extract(r.body,'$.messageId')=i.message_id)
+        OR EXISTS (SELECT 1 FROM channel_inbox b WHERE ${sameMessage("i","b")} AND b.kind='message' AND json_extract(b.body,'$.own')=1))`);
   }
 
   close(): void { this.#db.close(); }
 
   receive(message: InboundMessage, receivedAt = Date.now()): boolean {
-    const own = message.own === true || (message.kind !== "reaction" && this.#ownMessage(message));
+    const own = message.own === true || (message.kind !== "reaction" && this.ownMessage(message));
     const { channel, conversationId, messageId, kind, revision } = message;
     const stored = own ? { ...message, own: true } : message;
     const inserted = this.#db.prepare(`INSERT INTO channel_inbox
@@ -125,6 +135,7 @@ export class ChannelStore {
       "WHERE json_extract(body, '$.channel') = ? AND json_extract(body, '$.conversationId') = ? " +
       "AND json_extract(body, '$.messageId') = ? AND json_extract(body, '$.state') IN ('sent', 'recall-unknown')")
       .run(channel, conversationId, messageId);
+    if (own && kind === "message") this.markOwn(message);
     if (inserted.changes === 1 && message.own && kind === "message") this.#bindObservedSend(message, receivedAt);
     if (inserted.changes !== 1 || own) return false;
     if (kind === "reaction") return true;
@@ -134,11 +145,24 @@ export class ChannelStore {
     return !archived.some(row => row.sequence === Number(inserted.lastInsertRowid));
   }
 
-  #ownMessage({ channel, conversationId, messageId }: Pick<InboundMessage, "channel" | "conversationId" | "messageId">): boolean {
+  markOwn({ channel, conversationId, messageId }: Pick<InboundMessage, "channel" | "conversationId" | "messageId">): void {
+    this.#db.prepare(`UPDATE channel_inbox SET body = json_set(body, '$.own', json('true')), acknowledged = 1
+      WHERE channel = ? AND conversation_id = ? AND message_id = ? AND kind IN ('message','recall')`)
+      .run(channel, conversationId, messageId);
+  }
+
+  #hasReceipt({ channel, conversationId, messageId }: Pick<InboundMessage, "channel" | "conversationId" | "messageId">): boolean {
     return !!this.#db.prepare(`SELECT 1 FROM channel_receipt
       WHERE json_extract(body, '$.channel') = ?
         AND json_extract(body, '$.conversationId') = ?
-        AND json_extract(body, '$.messageId') = ? LIMIT 1`).get(channel, conversationId, messageId);
+        AND json_extract(body, '$.messageId') = ?
+      LIMIT 1`).get(channel, conversationId, messageId);
+  }
+
+  ownMessage(ref: Pick<InboundMessage, "channel" | "conversationId" | "messageId">): boolean {
+    return this.#hasReceipt(ref) || !!this.#db.prepare(`SELECT 1 FROM channel_inbox WHERE channel=? AND conversation_id=? AND message_id=?
+        AND kind='message' AND json_extract(body,'$.own')=1 LIMIT 1`)
+      .get(ref.channel, ref.conversationId, ref.messageId);
   }
 
   #transaction<T>(fn: () => T): T {
@@ -220,7 +244,7 @@ export class ChannelStore {
       FROM channel_inbox AS inbox
       WHERE channel = ? AND conversation_id = ? AND kind = 'message' AND acknowledged IN (0, 1)
       AND json_extract(body,'$.senderId') = ? AND coalesce(json_extract(body,'$.own'),0) = 0
-      AND json_extract(body,'$.occurredAt') BETWEEN ? AND ? AND NOT (${superseded("inbox")})
+      AND NOT (${unverified("inbox")}) AND json_extract(body,'$.occurredAt') BETWEEN ? AND ? AND NOT (${superseded("inbox")})
       ORDER BY CASE WHEN json_extract(body,'$.replyTo') = ? THEN 0 ELSE 1 END, sequence DESC LIMIT 24`)
       .all(channel, conversationId, senderId, from, through, requestMessageId) as Row[];
     return rows.map(row => entry(row).message);
@@ -233,7 +257,7 @@ export class ChannelStore {
     const rows = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at, acknowledged
       FROM channel_inbox AS inbox WHERE channel = ? AND conversation_id = ? AND sequence < ?
       AND received_at >= ? AND kind = 'message' AND acknowledged IN (0, 1)
-      ${senderFilter}
+      ${senderFilter} AND NOT (${unverified("inbox")})
       AND NOT (${superseded("inbox")}) ORDER BY sequence DESC LIMIT ?`)
       .all(channel, conversationId, current.sequence, current.receivedAt - windowMs, ...(scope === "sender" ? [senderId] : []), limit) as Row[];
     return rows.map(entry).reverse();
@@ -260,21 +284,37 @@ export class ChannelStore {
 
   pendingEchoChecks(channels: readonly string[], active: readonly number[], limit: number): InboxEntry[] {
     return (this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at, acknowledged
-      FROM channel_inbox AS inbox WHERE ${uncheckedEcho("inbox")}
+      FROM channel_inbox AS inbox WHERE ${uncheckedEcho("inbox")} AND coalesce(json_extract(inbox.body, '$.echoRetryAt'),0) <= ?
         AND channel IN (SELECT value FROM json_each(?)) AND sequence NOT IN (SELECT value FROM json_each(?))
-      ORDER BY sequence LIMIT ?`).all(JSON.stringify(channels), JSON.stringify(active), limit) as Row[]).map(entry);
+      ORDER BY sequence LIMIT ?`).all(Date.now(), JSON.stringify(channels), JSON.stringify(active), limit) as Row[]).map(entry);
   }
 
-  finishEchoCheck(sequence: number, own: boolean): void {
-    const row = this.#db.prepare(`UPDATE channel_inbox SET body = ${own ? "json_set(body, '$.own', json('true'))" : "json_set(body, '$.echoChecked', json('true'))"},
-      acknowledged = ? WHERE sequence = ? AND acknowledged = 0 AND handed_off_at IS NULL RETURNING body, received_at`)
-      .get(Number(own), sequence) as Pick<Row, "body" | "received_at"> | undefined;
-    if (own && row) this.#bindObservedSend(JSON.parse(row.body) as InboundMessage, row.received_at);
+  finishEchoCheck(sequence: number, verified?: InboundMessage): void {
+    if (!verified || (!verified.own && !verified.senderId)) {
+      this.#db.prepare(`UPDATE channel_inbox SET body=json_set(body,'$.echoRetryAt',?)
+        WHERE sequence=? AND acknowledged=0`).run(Date.now()+10_000, sequence);
+      return;
+    }
+    if (verified.own) {
+      const row = this.#db.prepare(`SELECT body, received_at FROM channel_inbox
+        WHERE sequence=? AND channel=? AND conversation_id=? AND message_id=?`)
+        .get(sequence, verified.channel, verified.conversationId, verified.messageId) as Pick<Row, "body" | "received_at"> | undefined;
+      if (row) {
+        this.markOwn(verified);
+        this.#bindObservedSend(JSON.parse(row.body) as InboundMessage, row.received_at);
+      }
+      return;
+    }
+    this.#db.prepare(`UPDATE channel_inbox SET body=json_set(body,'$.verifiedInbound',json('true'),
+      '$.senderId',?, '$.fromChannelAccount',json(?))
+      WHERE sequence=? AND acknowledged=0 AND channel=? AND conversation_id=? AND message_id=?`)
+      .run(verified.senderId, verified.fromChannelAccount ? "true" : "null", sequence,
+        verified.channel, verified.conversationId, verified.messageId);
   }
 
   #bindObservedSend(message: InboundMessage, receivedAt: number): void {
     // Only provider-verified Bot messages reach here. Text alone never proves ownership.
-    if (message.channel !== "dingtalk" || message.origin !== "live" || !message.text.trim() || this.#ownMessage(message) ||
+    if (message.channel !== "dingtalk" || message.origin !== "live" || !message.text.trim() || this.#hasReceipt(message) ||
         (message.replyToConversationId && message.replyToConversationId !== message.conversationId)) return;
     const candidates = this.#db.prepare(`SELECT body FROM channel_receipt
       WHERE json_extract(body, '$.channel') = ? AND json_extract(body, '$.conversationId') = ?
@@ -292,11 +332,11 @@ export class ChannelStore {
     this.record({ ...receipt, state: "sent", messageId: message.messageId });
   }
 
-  nextBatch(limit: number, echoChannels: readonly string[] = [], active: readonly number[] = []): InboxEntry[] {
+  nextBatch(limit: number, _echoChannels: readonly string[] = [], active: readonly number[] = []): InboxEntry[] {
     if (!Number.isSafeInteger(limit) || limit < 1) return [];
     return this.#transaction(() => {
       const rows = this.#db.prepare(`WITH echo_checks AS MATERIALIZED (
-        SELECT waiting.sequence, waiting.channel, waiting.conversation_id
+        SELECT waiting.sequence, waiting.channel, waiting.conversation_id, 0 checking
         FROM channel_inbox AS waiting JOIN channel_receipt AS receipt
           ON json_extract(receipt.body, '$.channel') = waiting.channel
             AND json_extract(receipt.body, '$.conversationId') = waiting.conversation_id
@@ -307,8 +347,8 @@ export class ChannelStore {
           AND waiting.received_at >= json_extract(receipt.body, '$.echoCheckUntil') - ${echoReceiptWindowMs}
           AND trim(json_extract(receipt.body, '$.sentText')) = trim(json_extract(waiting.body, '$.text'))
         UNION ALL
-        SELECT waiting.sequence, waiting.channel, waiting.conversation_id FROM channel_inbox AS waiting
-        WHERE ${uncheckedEcho("waiting")} AND waiting.channel IN (SELECT value FROM json_each(?))
+        SELECT waiting.sequence, waiting.channel, waiting.conversation_id, json_extract(waiting.body,'$.echoRetryAt') IS NULL FROM channel_inbox AS waiting
+        WHERE ${uncheckedEcho("waiting")}
       ) SELECT sequence, body, received_at, stored_at, handed_off_at
         FROM channel_inbox AS inbox
         WHERE acknowledged = 0 AND NOT (${superseded("inbox")})
@@ -327,9 +367,9 @@ export class ChannelStore {
         AND NOT EXISTS (
           SELECT 1 FROM echo_checks AS pending
           WHERE pending.channel = inbox.channel AND pending.conversation_id = inbox.conversation_id
-            AND pending.sequence <= inbox.sequence
+            AND (pending.sequence = inbox.sequence OR (pending.sequence < inbox.sequence AND pending.checking))
         )
-        ORDER BY sequence LIMIT ?`).all(Date.now(), JSON.stringify(echoChannels), JSON.stringify(active), limit) as Row[];
+        ORDER BY sequence LIMIT ?`).all(Date.now(), JSON.stringify(active), limit) as Row[];
       if (!rows.length) return [];
       const head = entry(rows[0]!).message;
       const stamp = Date.now();
@@ -374,7 +414,7 @@ export class ChannelStore {
         correction.body AS intent
       FROM channel_correction AS correction JOIN channel_inbox AS inbox USING (sequence)
       JOIN channel_receipt AS receipt ON receipt.id = json_extract(correction.body, '$.receiptId')
-      WHERE inbox.acknowledged = 1 AND json_extract(receipt.body, '$.state') IN ('sent', 'recalled', 'failed')
+      WHERE inbox.acknowledged = 1 AND json_extract(inbox.body,'$.own') IS NULL AND NOT (${unverified("inbox")}) AND json_extract(receipt.body, '$.state') IN ('sent', 'recalled', 'failed')
       ORDER BY inbox.sequence LIMIT ?`).all(limit) as (Row & { intent: string })[];
     return rows.map(row => ({ entry: entry(row), correction: JSON.parse(row.intent) as MessageCorrection }));
   }
@@ -399,7 +439,7 @@ export class ChannelStore {
   pendingControl(limit: number, active: readonly number[]) {
     const rows = this.#db.prepare(`SELECT inbox.sequence, body, received_at, stored_at, handed_off_at, intent, result
       FROM channel_control_lookup AS lookup JOIN channel_inbox AS inbox USING(sequence)
-      WHERE acknowledged = 0 AND retry_at <= ?
+      WHERE acknowledged = 0 AND NOT (${unverified("inbox")}) AND retry_at <= ?
         AND inbox.sequence NOT IN (SELECT value FROM json_each(?))
       ORDER BY inbox.sequence LIMIT ?`).all(Date.now(), JSON.stringify(active), limit) as (Row & { intent: string; result: string | null })[];
     return rows.map(row => ({ entry: entry(row), intent: JSON.parse(row.intent) as ControlLookup,
@@ -417,7 +457,7 @@ export class ChannelStore {
 
   currentControlSource(sequence: number): boolean {
     return !!this.#db.prepare(`SELECT 1 FROM channel_inbox AS original WHERE sequence = ? AND acknowledged = 0
-      AND (original.kind <> 'message' OR original.sequence = (${currentMessageSequence("original")}))`).get(sequence);
+      AND NOT (${unverified("original")}) AND (original.kind <> 'message' OR original.sequence = (${currentMessageSequence("original")}))`).get(sequence);
   }
 
   message(channel: string, conversationId: string, messageId: string, current = false): InboxEntry | undefined {
@@ -467,7 +507,7 @@ export class ChannelStore {
     const matching = candidates.filter(candidate => candidate.text && matchesDingTalkReply(text, candidate.text));
     const messageId = this.#uniqueHistoricalOwnReply(prior, sentAt)
       ?? (matching.length === 1 ? matching[0]?.message_id : undefined);
-    if (!messageId || this.#ownMessage({ channel: prior.channel, conversationId: prior.conversationId, messageId })) return;
+    if (!messageId || this.#hasReceipt({ channel: prior.channel, conversationId: prior.conversationId, messageId })) return;
     const { echoCheckUntil: _expires, ...retained } = prior;
     const confirmed: DeliveryReceipt = { ...retained, state: "sent", messageId, sentText: text };
     this.record(confirmed);
@@ -516,11 +556,7 @@ export class ChannelStore {
   record(receipt: DeliveryReceipt): void {
     this.#transaction(() => {
       this.#db.prepare("UPDATE channel_receipt SET body = ? WHERE id = ?").run(JSON.stringify(receipt), receipt.id);
-      if (receipt.messageId) {
-        this.#db.prepare(`UPDATE channel_inbox SET body = json_set(body, '$.own', json('true')), acknowledged = 1
-          WHERE channel = ? AND conversation_id = ? AND message_id = ? AND kind = 'message' AND acknowledged = 0`)
-          .run(receipt.channel, receipt.conversationId, receipt.messageId);
-      }
+      if (receipt.messageId) this.markOwn({ ...receipt, messageId: receipt.messageId });
     });
   }
 
