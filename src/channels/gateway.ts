@@ -28,6 +28,10 @@ export class ChannelGateway {
 
   hasAdapter(id: string): boolean { return this.#adapters.has(id); }
 
+  directAssistanceChannels(): string[] {
+    return [...this.#adapters.values()].filter(adapter => !!adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
+  }
+
   #adapter(id: string): ChannelAdapter {
     const adapter = this.#adapters.get(id);
     if (!adapter) throw new Error(`Channel not configured: ${id}`);

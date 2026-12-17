@@ -47,6 +47,8 @@ type Assistance = {
   recipientRef?: SourceRef;
   accountHolderAuthorization?: boolean;
   recipientName?: string;
+  channelId?: string;
+  privateOnly?: boolean;
   ownerRef?: SourceRef;
   text: string;
   replyTo?: string;
@@ -157,6 +159,8 @@ const decisionSchema = {
       type: "object", required: ["text", "nextStep", "checkAt"],
       properties: {
         accountHolderAuthorization: { type: "boolean", description: "True for the official account confirmation step addressed only to the explicitly authorizing original requester. The Host binds the verified private recipient; do not specify a recipient name or room." },
+        channelId: { type: "string", description: "ID of the configured outbound channel for this assistance. Use the designated fallback channel only when no suitable original route is known." },
+        privateOnly: { type: "boolean", description: "True when the request must be private; never use a group as a substitute." },
         recipientName: { type: "string", description: "Exact person or agent name explicitly requested, or the verified canonical name for that alias, only when no observed recipientRef is available. The Host tries linked conversation evidence and a preauthorized direct route; do not invent a name or use a role or team name." },
         recipientRef: {
           type: "object", required: ["channel", "conversationId", "messageId"],
@@ -232,7 +236,7 @@ function singleRouterDecision(output: unknown): Decision | undefined {
   return isRouterDecision(output) ? output : undefined;
 }
 
-const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {recipientRef or recipientName, text, nextStep, checkAt, expectedReply, blockingReason}. Identify the actual owner; if unknown, use the configured maintainer escalation for routing within its scope. Never assume the requester is responsible. Do not use time for human action. Only a confirmed channel message counts.";
+const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {recipientRef or recipientName, text, nextStep, checkAt, expectedReply, blockingReason}. Choose a configured outbound channel and name the person responsible for this issue. If ownership is unknown, explicitly name the task owner or configured coordinator and ask them to identify the right helper; never assume the requester is the owner. Use the configured fallback channel when no suitable route is known, and set privateOnly when private contact was requested. Do not use time for human action. Only a confirmed channel message counts.";
 function reviewedDisposition(decision:Decision, ledger:TaskLedger) {
   if (decision.action==="close") return true;
   if (decision.action==="assist") {
@@ -2291,14 +2295,14 @@ export class CCApplication {
       if (decision.text) await this.#reply(source, {text:decision.text, outline:decision.outline}, operation + ":reply", task, false, undefined, traceId);
     } else if (decision.action === "assist" && decision.assistance) {
       if (task) {
-        const { recipientRef, recipientName, ownerRef, replyTo } = decision.assistance;
+        const { recipientRef, recipientName, ownerRef, replyTo, channelId, privateOnly } = decision.assistance;
         if(!this.#options.run){
-          if(!await this.#dispatchLead(entry,[task],{action:"work",taskId:task.id,instruction:"Handle the concrete help request on this original task. Recipient and route evidence: "+JSON.stringify({recipientRef,recipientName,ownerRef,replyTo})},traceId) &&
+          if(!await this.#dispatchLead(entry,[task],{action:"work",taskId:task.id,instruction:"Handle the concrete help request on this original task. Recipient and route evidence: "+JSON.stringify({recipientRef,recipientName,ownerRef,replyTo,channelId,privateOnly})},traceId) &&
              this.channels.store.currentControlSource(entry.sequence))this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"router");
           return false;
         }
         this.channels.store.deferControl(entry.sequence, { taskId: task.id, candidates: [], instruction: entry.message.text,
-          leadAssistance: { recipientRef, recipientName, ownerRef, replyTo } });
+          leadAssistance: { recipientRef, recipientName, ownerRef, replyTo, channelId, privateOnly } });
         this.#event("lead.assistance.handoff", "Named assistance assigned to the original task Lead", "work", task.id, undefined, { traceId });
         return false;
       }
@@ -2761,6 +2765,11 @@ export class CCApplication {
 
   #recipientEvidence(sources: readonly SourceRef[]) {
     const people = new Set<string>();
+    const fallback = this.#assistanceFallback();
+    if (fallback) people.add("Outbound assistance fallback (private): " + JSON.stringify(fallback) +
+      ". Name the actual helper, or explicitly name the coordinator and ask who can help. This is not an automatic recipient.");
+    const channels = this.channels.directAssistanceChannels();
+    if (channels.length) people.add("Configured channels for named direct assistance: " + JSON.stringify(channels));
     for (const recipientRef of sources) {
       const person = this.#observedRecipient(recipientRef);
       if (person) people.add("Observed channel person: " + JSON.stringify({ ...person, recipientRef }));
@@ -2828,38 +2837,58 @@ export class CCApplication {
     return this.channels.privateRecipient(source.channel, requester.senderId, source.conversationId);
   }
 
+  #assistanceFallback() {
+    const env = this.#options.env ?? process.env;
+    const channelId = env.CC_ASSISTANCE_FALLBACK_CHANNEL?.trim();
+    const coordinator = env.CC_ASSISTANCE_FALLBACK_RECIPIENT?.normalize("NFKC").trim();
+    return channelId && this.channels.directAssistanceChannels().includes(channelId)
+      ? { channelId, ...(coordinator && { coordinator }) } : undefined;
+  }
+
   async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance): Promise<AssistanceRecipient | undefined> {
     if (request.accountHolderAuthorization) return this.#accountHolderRoute(task);
     const store = this.channels.store;
+    const selected = request.channelId?.trim();
+    if (selected && !this.channels.hasAdapter(selected)) return;
+    const fallback = this.#assistanceFallback()?.channelId;
+    const name = request.recipientName?.normalize("NFKC").trim();
     if (request.recipientRef) {
       const ref = request.recipientRef;
-      if (!task.sources.some(scope => inConversation(scope, ref))) return;
-      // Re-read exactly the task-linked reference when Control found it in provider history.
-      // Read-only evidence is not replayed through channel intake.
+      if (!task.sources.some(scope => inConversation(scope, ref)) || !this.channels.hasAdapter(ref.channel)) return;
       const stored = store.message(ref.channel, ref.conversationId, ref.messageId, true);
       const row = stored?.message ?? await this.channels.readMessage(ref).catch(() => undefined);
-      return !stored?.disposition && row?.kind === "message" && !row.own && row.senderId?.trim()
-        ? { channel: ref.channel, conversationId: ref.conversationId, recipientId: row.senderId } : undefined;
+      if (stored?.disposition || row?.kind !== "message" || row.own || !row.senderId?.trim()) return;
+      if (selected && selected !== ref.channel) {
+        const observedName = row.senderName?.normalize("NFKC").trim();
+        if (!name || name !== observedName) return;
+        return this.channels.resolveDirectAssistanceRecipient(selected, name).catch(() => undefined);
+      }
+      return request.privateOnly || selected === fallback && !!fallback
+        ? this.channels.privateRecipient(ref.channel,row.senderId,ref.conversationId) ??
+          (row.senderName ? await this.channels.resolveDirectAssistanceRecipient(ref.channel,row.senderName).then(target =>
+            target?.recipientId === row.senderId ? target : undefined).catch(() => undefined) : undefined)
+        : { channel: ref.channel, conversationId: ref.conversationId, recipientId: row.senderId };
     }
 
-    const name = request.recipientName?.normalize("NFKC").trim();
-    if (!name || name.length > 100) return;
-    const requesterLinked = task.sources.some(scope => inConversation(scope, source));
-    if (!requesterLinked) return;
+    if (!name || name.length > 100 || !task.sources.some(scope => inConversation(scope, source))) return;
     const rooms = task.sources.filter((scope,index,all)=>all.findIndex(other=>inConversation(scope,other))===index);
     const people = new Map<string, AssistanceRecipient>();
     for (const {channel,conversationId} of rooms) {
+      if ((selected && channel !== selected) || !this.channels.hasAdapter(channel)) continue;
       for (const {message, disposition} of store.conversationMessages(channel, conversationId, 0, 100).items) {
-        if (!disposition && !message.own && !message.fromChannelAccount && message.senderId?.trim() &&
-            message.senderName?.normalize("NFKC").trim() === name && !people.has(JSON.stringify([channel,message.senderId]))) {
-          if (channel!==source.channel && this.channels.privateRecipient(channel,message.senderId,conversationId)?.conversationId!==conversationId) continue;
-          people.set(JSON.stringify([channel,message.senderId]), {channel, conversationId, recipientId: message.senderId});
-        }
+        if (disposition || message.own || message.fromChannelAccount || !message.senderId?.trim() ||
+            message.senderName?.normalize("NFKC").trim() !== name) continue;
+        const privateRoute = this.channels.privateRecipient(channel,message.senderId,conversationId);
+        const target = request.privateOnly || channel === fallback || channel!==source.channel
+          ? privateRoute : {channel,conversationId,recipientId:message.senderId};
+        if (target && !people.has(JSON.stringify([channel,message.senderId]))) people.set(JSON.stringify([channel,message.senderId]), target);
       }
     }
     if (people.size > 1) return;
     if (people.size === 1) return people.values().next().value;
-    return this.channels.resolveDirectAssistanceRecipient(source.channel, name).catch(() => undefined);
+    const direct = (channel: string) => this.channels.resolveDirectAssistanceRecipient(channel, name).catch(() => undefined);
+    const route = await direct(selected ?? source.channel);
+    return route ?? (!selected && fallback && fallback !== source.channel ? await direct(fallback) : undefined);
   }
 
   async #finishLeadMessage(taskId: string, entry: InboxEntry, prior?: ControlLookupResult, incoming?:NativeInquiry) {
@@ -2966,7 +2995,7 @@ export class CCApplication {
           if (!prior) store.saveControlResult(sequence, {text: JSON.stringify(authored), at: new Date().toISOString()});
           const { text, nextStep, expectedReply, blockingReason, checkAt } = authored.assistance;
           // Router supplies only the recipient binding; none of its draft text can reach the channel.
-          await this.#assist(latest, latest.source ?? source, { ...routing, ...(!routing.recipientRef && !routing.recipientName && { recipientRef: authored.assistance.recipientRef, recipientName: authored.assistance.recipientName }), text, nextStep, expectedReply, blockingReason, checkAt }, operation + ":assistance", traceId, source, undefined, true);
+          await this.#assist(latest, latest.source ?? source, { ...routing, ...(!routing.recipientRef && !routing.recipientName && { recipientRef: authored.assistance.recipientRef, recipientName: authored.assistance.recipientName }), channelId: routing.channelId ?? authored.assistance.channelId, privateOnly: routing.privateOnly || authored.assistance.privateOnly, text, nextStep, expectedReply, blockingReason, checkAt }, operation + ":assistance", traceId, source, undefined, true);
         } else if (authored?.action === "reply" && authored.text?.trim()) {
           await this.#reply(source, {text:requesterReadyText(authored.text),outline:authored.outline}, operation + ":reply", latest, false, undefined, traceId, undefined, undefined, false, false, undefined, false, latest);
         } else {

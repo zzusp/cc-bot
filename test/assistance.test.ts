@@ -527,3 +527,41 @@ test("original Lead replaces an unconfirmed timer with reviewed assistance to a 
   assert.equal(ledger.task("case")?.followUp?.plan.checkAt,agreed);
   assert.equal(ledger.receipt(plan.receiptId)?.assistance?.checkAt,"2090-01-01T00:00:00.000Z");
 });
+
+test("one configured assistance fallback routes the named person privately and waits only after provider confirmation", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-assist-fallback-"));
+  const store = new ChannelStore(join(dir,"channels.sqlite"));
+  const ledger = new TaskLedger(join(dir,"tasks.sqlite"));
+  t.after(async()=>{store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  const sent: SendIntent[] = [];
+  let confirmed = false;
+  const fallback: ChannelAdapter = {id:"helper-chat",
+    async resolveDirectAssistanceRecipient(name) {
+      return name==="Release Coordinator" ? {channel:"helper-chat",conversationId:"private-verified",recipientId:"coordinator"} : undefined;
+    },
+    async send(intent) {sent.push(intent);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"pending",providerId:"accepted-only"};},
+    async status(receipt) {return confirmed ? {...receipt,state:"sent",messageId:"remote-message"} : receipt;}
+  };
+  const inbound: ChannelAdapter = {id:"fixture",async send(intent){return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"original-channel-only"};}};
+  const channels=new ChannelGateway({store,adapters:[inbound,fallback]});
+  const run:ApplicationOptions["run"]=async ({role},turn)=>{
+    assert.equal(role,"router");
+    assert.ok(turn.evidence?.some(x=>x.includes('Outbound assistance fallback')&&x.includes('Release Coordinator')));
+    return decision({action:"assist",title:turn.message,assistance:{text:"Who owns release verification?",nextStep:"Verify release",checkAt:date(30),
+      recipientName:turn.message==="Named fallback"?"Release Coordinator":"Missing Person",privateOnly:true,
+      ...(turn.message==="Unconfigured route"&&{channelId:"not-configured"})}});
+  };
+  const app=new CCApplication({dataDir:dir,workspace:dir,ledger,channels,run:withReplyReview(run),
+    env:{CC_ASSISTANCE_FALLBACK_CHANNEL:"helper-chat",CC_ASSISTANCE_FALLBACK_RECIPIENT:"Release Coordinator"}});
+  for(const [i,text] of ["Named fallback","Missing contact","Unconfigured route"].entries()){
+    channels.receive(incoming("fallback-"+i,text)); await app.poll(); await app.waitForControl();
+  }
+  assert.equal(sent.length,1);assert.equal(sent[0].conversationId,"private-verified");
+  assert.deepEqual(sent[0].mentions,["coordinator"]);
+  const task=ledger.tasks().find(x=>x.title==="Named fallback")!;
+  assert.equal(ledger.task(task.id)?.followUp,undefined);
+  assert.equal(ledger.receipt(sent[0].id)?.outcome,"unknown");
+  confirmed=true;await app.reconcileAssistance();
+  assert.equal(ledger.task(task.id)?.followUp?.plan.kind,"person");
+  assert.equal(sent.length,1);
+});
