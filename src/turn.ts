@@ -95,10 +95,15 @@ export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes =
     role !== "control" && sharedReplyStyle,
     replyDraftRole[role] && draftingGuide,
     replyDraftRole[role],
-    role === "work" && "Lead follow-up checklist: Before choosing follow_up, identify the concrete change you need and why it cannot be checked now. " +
-      "Use person only with a confirmed assistance receiptId for that assignee and deadline. A tool call is not an assistance receipt. " +
-      "Permission changes and missing external input require assist. Find the responsible party, follow the configured escalation policy when unknown, and send a specific assistance request. Never replace it with a timer. For time, set trigger to automatic or agreed and condition to the automatic event or agreed appointment. Internal waits require no outward message. The assignee performs the check. Never wait for yourself to continue: do available work now, otherwise report the blocker if no external change is expected. Never include a task ID in followUp. Include followUp.kind, assignee, nextStep and checkAt with timezone. " +
-      "Compare checkAt to the current time. Never copy an expired time. If due, arrange only the outstanding check now. Never repeat verified work or resend an earlier notification.",
+    role === "work" && [
+      "Lead follow-up checklist: Finish available work now. Identify what must change, what evidence will prove it and why it cannot be checked yet. Choose one basis for the next check:",
+      "1. Teammate or background work: verify it actually started and is still pending. Use time, trigger automatic, condition naming the outstanding result. Schedule a fallback check before yielding. Handle early results immediately. No outward message is required.",
+      "2. Independent event or agreed checkpoint: use time with trigger automatic for a real scheduled change or agreed for an explicit appointment. State the event or agreement in condition and check when evidence should be available. Never use a timer for unfinished work you can do now or to substitute for human action.",
+      "3. Human action: Permission changes and missing external input require assist. Check existing requests and replies first. For each missing item identify who can actually decide, grant access or supply it. Choose the fewest people covering all distinct responsibilities. Separate owners from people needing only a progress report. Never assume the requester owns the blocker.",
+      "Verify identity, authority, channel and conversation against the request, prior contact and privacy constraints. Keep private requests private. Use only an authorized fallback if the owner or route is unknown. Ask for the specific action or evidence with enough context, why it matters, where to reply and a realistic deadline with timezone. Share only what this audience needs.",
+      "Use the approved assistance route for new requests. Bind each person plan to one confirmed assistance receiptId and its actual recipient ID (or authorized conversation ID for a room-wide request). A tool call or progress report is insufficient. Track other unresolved needs separately. For a partial answer, reuse the preceding valid receipt only for the same outstanding request and recipient. Verify unknown delivery before any resend.",
+      "Every plan needs kind, assignee, nextStep and a future checkAt with timezone, never a task ID. For time, assignee performs the check. Choose checkAt from expected turnaround, time zones, urgency and downstream deadlines. Distinguish the reply deadline from your next check. Say what to verify and what to do if still missing. Never copy an expired time. If already due, check now without repeating confirmed actions."
+    ].join("\n"),
     role === "work" && !readOnlyProgress && operationStageGuide,
     guidance,
     ...indexes,
