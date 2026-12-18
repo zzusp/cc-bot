@@ -434,6 +434,42 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
   assert.equal(await app.patrol(date(5)),undefined);
 });
 
+for (const providerPending of [false,true]) test("the original Lead can continue after no send, but an unresolved provider send is not replayed: " + providerPending, async t => {
+  const dir=await mkdtemp(join(tmpdir(),"cc-assist-route-recovery-"));
+  const ledger=new TaskLedger(":memory:"),store=new ChannelStore(":memory:");
+  const sent:SendIntent[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){
+    sent.push(intent);
+    return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"sent"};
+  }}]});
+  ledger.createTask({id:"route-recovery",title:"Continue the original work",source});
+  ledger.record("route-recovery",{kind:"start"});
+  ledger.record("route-recovery",{kind:"work-complete",id:"saved-work",sessionId:"same-lead",reviewOwner:"lead",result:"Retained evidence"});
+  ledger.record("route-recovery",{kind:"review",id:"saved-review",sessionId:"same-review",workEventId:"saved-work",accepted:true,finalApproved:false,requirements:"v1"});
+  if(providerPending) assert.equal(store.reserve({id:"saved-work:assistance",channel:source.channel,conversationId:source.conversationId,state:"unknown"}),true);
+  ledger.record("route-recovery",{id:"saved-work:assistance-route-unavailable",kind:"interrupted",reason:"assistance-failed",detail:"No provider send was attempted."});
+  let decisions=0, executions=0;
+  const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async (options,turn)=>{
+    if(options.role==="review") return {sessionId:"review",text:"",output:{accepted:false,reason:"Fixture stops after continuation"},durationMs:0,usage:{inputTokens:0,outputTokens:0}};
+    assert.equal(options.resume,"same-lead");
+    if(options.readOnlyProgress && turn.event==="ledger-notice"){
+      decisions++;
+      assert.match(turn.evidence?.join(" ")??"",/No provider send was attempted/);
+      return decision({action:"work",instruction:"Continue the original task using the retained evidence"});
+    }
+    if (options.readOnlyProgress) return decision({action:"close"});
+    if (turn.objective === "Continue the original task using the retained evidence") executions++;
+    return {sessionId:"same-lead",text:"Continued from retained evidence",output:undefined,durationMs:0,usage:{inputTokens:0,outputTokens:0}};
+  })});
+  t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  await app.patrol("2090-01-01T00:00:00.000Z");
+  await app.waitForWork();
+  assert.equal(decisions,1);
+  assert.equal(executions,providerPending?0:1);
+  assert.equal(sent.length,0);
+  assert.equal(ledger.task("route-recovery")?.sessions.work,"same-lead");
+});
+
 for (const needsHelp of [true, false]) test("existing task gives the original Lead the named outreach before sending: " + needsHelp, async t => {
   t.mock.timers.enable({apis: ["Date"], now: new Date("2027-01-03T05:10:00Z")});
   const dir = await mkdtemp(join(tmpdir(), "cc-assistance-lead-"));

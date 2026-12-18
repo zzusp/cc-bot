@@ -1301,6 +1301,9 @@ export class CCApplication {
     const assistanceGap = notice.kind === "interruption" && (notice.reason === "assistance-unconfirmed" || notice.reason === "assistance-failed")
       ? task?.interruption : undefined;
     const assistanceReceipt = assistanceGap ? this.ledger.receipt(assistanceGap.eventId.replace(/^assistance-(?:audit|failure):/, "")) : undefined;
+    const noAssistanceSend = assistanceGap?.reason === "assistance-failed" &&
+      assistanceGap.eventId.endsWith(":assistance-route-unavailable") && !assistanceReceipt &&
+      !this.channels.store.receipt(assistanceGap.eventId.replace(/:assistance-route-unavailable$/, ":assistance"));
     const savedResultNeedsReview = notice.kind === "interruption" && notice.reason === "unreviewed-result";
     const untrackedEffect = notice.kind === "interruption" && notice.reason === "unknown-effect"
       && task?.interruption?.detail === untrackedRunningDetail;
@@ -1390,7 +1393,10 @@ export class CCApplication {
       return notice;
     }
     const blockedReport = formatBlockedReply(decision);
-    if (assistanceGap && task && notice.kind === "interruption") {
+    // A routing failure before the provider is not an in-flight send. Preserve
+    // the original Lead's next Work decision; only unresolved receipts need the
+    // no-replay branch below.
+    if (assistanceGap && task && notice.kind === "interruption" && !(noAssistanceSend && decision.action === "work")) {
       if (this.ledger.task(task.id)?.interruption?.eventId !== assistanceGap.eventId) {
         this.ledger.acknowledgeDue(notice);
         return notice;
@@ -1399,7 +1405,7 @@ export class CCApplication {
         await this.#reportAssistanceBlocker(task, {text:blockedReport,outline:decision.outline}, notice.id, undefined, decision.instruction, decision.blockedOwnerRef, notice, undefined, !!owner, undefined, decision.nativeReviewedReply === true);
         return notice;
       }
-      if (decision.action === "assist" && assistanceReceipt?.outcome === "failed" && task.source && decision.assistance) {
+      if (decision.action === "assist" && (noAssistanceSend || assistanceReceipt?.outcome === "failed") && task.source && decision.assistance) {
         await this.#assist(task, task.source, decision.assistance, notice.id + ":assistance", undefined, undefined, undefined, !!owner);
         if (this.ledger.task(task.id)?.interruption?.eventId !== assistanceGap.eventId) this.ledger.acknowledgeDue(notice);
       }
