@@ -4543,7 +4543,7 @@ export class CCApplication {
       const current = currentResult();
       if (!current?.review?.accepted) return;
       const attach = current.resultDelivery?.kind === "artifact" || (!current.resultDelivery && wantsFile);
-      if (attach && (channelReceipt || hasFinalRecord)) return;
+      if (attach && (channelReceipt || hasFinalRecord) && this.ledger.receipt(deliveryId)?.fileAttached!==true) return;
       if (attach && (!file || (current.resultDelivery?.kind === "artifact" && !currentWorkFile))) {
         const detail = "The approved Work artifact is unavailable in the task workspace.";
         this.ledger.record(task.id, { kind: "interrupted", reason: "delivery-failed", detail });

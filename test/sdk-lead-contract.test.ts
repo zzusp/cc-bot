@@ -9,7 +9,7 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
@@ -22,8 +22,8 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const localOnly=scenario==="local-only-report";
   const quietFinal=scenario.startsWith("quiet-close-");
-  const operation=scenario==="quiet-close-operation", nativeArtifact=scenario==="quiet-close-artifact";
-  const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly||quietFinal, editedBlocker=scenario==="edited";
+  const operation=scenario==="quiet-close-operation", nativeArtifact=scenario==="quiet-close-artifact"||scenario==="native-artifact";
+  const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly||quietFinal||nativeArtifact, editedBlocker=scenario==="edited";
   test("Lead chooses review in the original turn: role contract "+scenario, {timeout:75000}, async t => {
   const file=scenario==="artifact"||scenario==="mismatch"||nativeArtifact ? {name:scenario!=="mismatch"?"artifacts/status.txt":"status.txt",kind:"file"} : undefined;
   let consulted=false, sawRequirements=false, sawContext=false, sentFile=false;
@@ -591,7 +591,7 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
     assert.equal(task.phase,changedAfterReview?"running":blocked?"closed":"delivered",JSON.stringify({work:task.work?.result,artifact:task.work?.artifact,review:task.review,breakpoint:task.interruption,s:task.settlement,sentFile}));
     assert.equal(sent.filter(text=>text===finalReply).length,changedAfterReview?0:1);
     if(miss==="structured") assert.equal(task.review?.requesterReply,candidate);
-    if(closingNote){
+    if(closingNote&&!nativeArtifact){
       assert.equal(task.settlement?.state,"passed");
       assert.equal(task.settlement?.decision?.kind,"complete");
       assert.ok(normalHandoff&&app.snapshot().events?.some(e=>e.kind==="router.delivery.received"),"the Lead transfers the approved reply natively");
@@ -614,6 +614,11 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
     if(changedAfterReview)assert.equal(task.interruption?.reason,"unreviewed-result",JSON.stringify({task:task.settlement,review:task.review}));
     if(blocked)assert.ok(task.closure?.reportReceiptId);
     if(file){assert.deepEqual(task.review?.artifact,file);assert.ok(sentFile);}
+    if(scenario==="native-artifact") {
+      assert.equal(task.settlement?.state,"passed");
+      assert.ok(normalHandoff);
+      assert.equal(ledger.receipt(task.delivery!.receiptId)?.fileAttached,true);
+    }
     if(scenario==="deadline"){
       assert.equal(task.id,"existing");
       const continued=f.requests.find(r=>JSON.stringify(r.system).includes("As task Lead, own the assignment") &&
