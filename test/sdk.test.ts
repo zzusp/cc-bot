@@ -1683,8 +1683,8 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
 
-for (const scenario of ["artifact","mismatch","deadline","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
-  const groupFallback=scenario==="help-fallback";
+for (const scenario of ["artifact","mismatch","deadline","deadline-close","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+  const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
   const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved";
@@ -1720,6 +1720,34 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   let requested=false,reviewed=false,verdictReceived=false,normalHandoff=false;
   const f=await fixture(t,request=>{
     const latest=JSON.stringify(request.messages.at(-1));
+    if(deadlineClose){
+      const sys=JSON.stringify(request.system), all=JSON.stringify(request.messages);
+      const report="The fixture response window ended without a reply.";
+      if(sys.includes("You are Router")) return {type:"text",text:"Noted."};
+      if(sys.includes("independent outward reply reviewer")){
+        if(latest.includes("toolu_due_close_verdict"))return {type:"text",text:"Verdict sent."};
+        assert.ok(latest.includes(report));
+        const to=sys.match(/SendMessage to (cc-progress-lead-[0-9a-f]+)/)?.[1];
+        const ref=sys.match(/with (reply-verdict:[0-9a-f-]+)/)?.[1];
+        assert.ok(to&&ref);
+        reviewed=true;
+        return {type:"tool_use",id:"toolu_due_close_verdict",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({accepted:true,reason:"Faithful to the recorded deadline."}),summary:"Approve exact reply"}};
+      }
+      if(latest.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
+      if(latest.includes("toolu_due_close_send"))return {type:"tool_use",id:"toolu_due_closed",name:"StructuredOutput",
+        input:{action:"close",text:report,blockedSummary:{blocker:report,ask:""},instruction:"No further evidence is expected."}};
+      if(latest.includes("<cross-session-message")&&latest.includes("Faithful to the recorded deadline.")){
+        const to=sys.match(/call native SendMessage to (cc-[0-9a-f]{12})/)?.[1];
+        const ref="lead-dispatch:"+latest.match(/reply-verdict:([0-9a-f-]+)/)?.[1];
+        assert.ok(to&&ref);
+        return {type:"tool_use",id:"toolu_due_close_send",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:report,route:"original"}),summary:"Send approved reply to Router"}};
+      }
+      if(all.includes("toolu_due_close_draft"))return {type:"text",text:"Submitted for review."};
+      const to=sys.match(/SendMessage to (cc-reply-review-[0-9a-f]+)/)?.[1],ref=sys.match(/Put (reply-draft:[0-9a-f-]+)/)?.[1];
+      assert.ok(to&&ref,sys.slice(0,280)+" | "+latest.slice(0,500));
+      actions=request.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.action.enum ?? [];
+      return {type:"tool_use",id:"toolu_due_close_draft",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:report},text:report,route:"original",evidence:"The recorded request deadline passed."}),summary:"Review closure for the original requester"}};
+    }
     if((scenario==="deadline"||scenario==="assist") && request.tools.some(tool=>tool.name==="StructuredOutput") &&
         latest.includes("<event>ledger-notice</event>") && latest.includes("Recorded request and deadline:")){
 
@@ -1966,13 +1994,21 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
     }
     channels.receive({channel:"fixture",conversationId:"room",messageId:"owned",senderId:"owner",kind:"message",revision:"1",occurredAt:Date.now(),text:"Verify the signed status.",
       ...(hasImage && {attachments:[{id:"signed-image",name:"signed.png",mediaType:"image/png",kind:"image"}]})});
-    if(scenario==="deadline"||scenario==="assist"){
+    if(scenario==="deadline"||scenario==="assist"||deadlineClose){
       const source={channel:"fixture",conversationId:"room",messageId:"owned"};
       ledger.createTask({id:"existing",title:"Verify signed status",source});
+      if(deadlineClose)ledger.record("existing",{kind:"start",at:"2026-01-01T00:00:00Z"});
       ledger.recordReceipt({id:"help",taskId:"existing",source,purpose:"assistance",outcome:"sent",messageId:"request",recipientId:"helper",
         assistance:{...source,requestedAt:"2026-01-01T00:00:00Z",checkAt:"2026-01-01T02:00:00Z",nextStep:"Verify signed status"}});
       channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
       await app.patrol("2026-01-01T03:00:00Z");
+      if(deadlineClose){
+        assert.equal(reviewed,true);
+        assert.equal(ledger.task("existing")?.phase,"closed",JSON.stringify({events:ledger.events("existing").map(x=>x.kind),trace:app.snapshot().events?.slice(0,40).map(e=>[e.role,e.kind,e.state,e.code,e.kind==="patrol.stalled"?e.label:undefined]),sent:sent.length,requests:f.requests.map(r=>JSON.stringify(r.messages.at(-1))).filter(x=>x.includes("toolu_due_close_send")).map(x=>x.slice(-1200))}));
+        assert.equal(sent.length,1);
+        assert.equal(sent[0],"The fixture response window ended without a reply.");
+        return;
+      }
       assert.ok(["control","work","assist"].every(action=>actions.includes(action)),JSON.stringify(actions));
       if(scenario==="assist"){
         assert.equal(sent.length,1);

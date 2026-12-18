@@ -1392,6 +1392,21 @@ export class CCApplication {
       this.#stopUnchangedPatrol(notice, task);
       return notice;
     }
+    if (assistanceGap && task?.source && notice.kind === "interruption" && decision.action === "assist" &&
+        decision.assistance && (noAssistanceSend || assistanceReceipt?.outcome === "failed")) {
+      const operation = notice.id + ":assistance";
+      try {
+        await this.#assist(task, task.source, decision.assistance, operation, notice.id, undefined, undefined, !!owner);
+        if (this.ledger.task(task.id)?.interruption?.eventId !== assistanceGap.eventId) this.ledger.acknowledgeDue(notice);
+        return notice;
+      } catch (error) {
+        if (!(error instanceof ReplyDraftRejected) || !owner || this.channels.store.receipt(operation) ||
+            !this.ledger.currentDueTask(notice)) throw error;
+        decision = await ask({...turn, currentFacts:[...turn.currentFacts ?? [],
+          "Independent review finding: " + error.finding, "No provider send was attempted for that draft."]});
+        if (!decision || !this.ledger.currentDueTask(notice)) return notice;
+      }
+    }
     const blockedReport = formatBlockedReply(decision);
     // A routing failure before the provider is not an in-flight send. Preserve
     // the original Lead's next Work decision; only unresolved receipts need the
@@ -1452,7 +1467,8 @@ export class CCApplication {
       if (blockedReport) {
         try {
           const closed = await this.#reportAssistanceBlocker(task, {text:blockedReport,outline:decision.outline}, notice.id, undefined, decision.instruction, decision.blockedOwnerRef,
-            notice.kind === "schedule" ? undefined : notice, undefined, !!owner);
+            notice.kind === "schedule" ? undefined : notice, undefined, !!owner, undefined,
+            decision.nativeReviewedReply === true && !decision.blockedOwnerRef);
           if (closed && notice.kind === "schedule") this.ledger.acknowledgeDue(notice);
         } catch (error) {
           if (!replyReviewRejected(error) || !this.#stopUnchangedPatrol(notice, task)) throw error;
@@ -1639,7 +1655,8 @@ export class CCApplication {
         request && receipt?.messageId ? {channel:request.channel,conversationId:request.conversationId,messageId:receipt.messageId} : holder);
       await this.#reportAssistanceBlocker(current,summary,notice.id,notice.id,selected.instruction ?? request?.blockingReason,
         selected.blockedOwnerRef ?? request?.ownerRef,notice,privateSource,true,
-        ["This is the task Lead's response to the recorded follow-up deadline, not a successful operation delivery.", ...facts]);
+        ["This is the task Lead's response to the recorded follow-up deadline, not a successful operation delivery.", ...facts],
+        selected.nativeReviewedReply === true && !privateSource && !selected.blockedOwnerRef && !request?.ownerRef);
     } else if (selected.action === "assist" && current.source && selected.assistance) {
       try {
         await this.#assist(current,current.source,selected.assistance,notice.id+":assistance",notice.id,undefined,undefined,true,notice);
@@ -2711,7 +2728,10 @@ export class CCApplication {
         if(team.peerVerdict)verdict=JSON.parse(team.peerVerdict.slice(team.response.length+1));
         if(team.received)received=outwardDraft(team.received.slice(team.request.length+1),config.purpose!=="task-reply");
       } catch {}
-      if (!team.candidate || received?.candidate!==team.candidate || (received.route ?? "current")!==proposed.route ||
+      const reviewedRoute = received?.route ?? "current";
+      const originalReminderRoute = config.ledgerReminder && reviewedRoute === "original" && proposed.route === "current" &&
+        task.source && inConversation(task.source,source) && task.source.messageId === source.messageId;
+      if (!team.candidate || received?.candidate!==team.candidate || (reviewedRoute!==proposed.route && !originalReminderRoute) ||
           !team.returned || !approvedDraft(team.candidate,verdict))
         throw new ReplyDraftRejected(reviewFinding(verdict ?? {}));
       const text=requesterReadyText(team.candidate);
@@ -2719,7 +2739,7 @@ export class CCApplication {
       let handedOff: {taskId?:string;text?:string;route?:string} | undefined;
       try {if(packet)handedOff=JSON.parse(packet.slice(dispatch.target.reference.length+1));} catch {}
       if (!text ||
-          handedOff?.taskId!==task.id || handedOff.route!==proposed.route || requesterReadyText(handedOff.text??"")!==text)
+          handedOff?.taskId!==task.id || handedOff.route!==reviewedRoute || requesterReadyText(handedOff.text??"")!==text)
         throw new RoleRunError("native-lead-router-reply-mismatch");
       if (!lead.dispatchIntentSubmitted)
         throw new RoleRunError("native-lead-router-handoff-missing");

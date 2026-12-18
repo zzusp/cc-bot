@@ -434,7 +434,8 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
   assert.equal(await app.patrol(date(5)),undefined);
 });
 
-for (const providerPending of [false,true]) test("the original Lead can continue after no send, but an unresolved provider send is not replayed: " + providerPending, async t => {
+for (const mode of ["work", "pending", "revise"] as const) test("the original Lead owns pre-send recovery: " + mode, async t => {
+  const providerPending=mode==="pending", revise=mode==="revise";
   const dir=await mkdtemp(join(tmpdir(),"cc-assist-route-recovery-"));
   const ledger=new TaskLedger(":memory:"),store=new ChannelStore(":memory:");
   const sent:SendIntent[]=[];
@@ -455,18 +456,24 @@ for (const providerPending of [false,true]) test("the original Lead can continue
     if(options.readOnlyProgress && turn.event==="ledger-notice"){
       decisions++;
       assert.match(turn.evidence?.join(" ")??"",/No provider send was attempted/);
+      if(revise){
+        if(decisions===2) assert.match(turn.currentFacts?.join(" ")??"",/Unsupported send claim/);
+        return decision({action:"assist",assistance:{text:decisions===1?"I already sent it.":"Please share the observed timestamp.",nextStep:"Check timestamp",checkAt:"2091-01-01T00:00:00.000Z"}});
+      }
       return decision({action:"work",instruction:"Continue the original task using the retained evidence"});
     }
     if (options.readOnlyProgress) return decision({action:"close"});
     if (turn.objective === "Continue the original task using the retained evidence") executions++;
     return {sessionId:"same-lead",text:"Continued from retained evidence",output:undefined,durationMs:0,usage:{inputTokens:0,outputTokens:0}};
-  })});
+  },async (_options,turn)=>decision(turn.message.includes("already sent")?{accepted:false,reason:"Unsupported send claim"}:{accepted:true}))});
+  if(revise) assert.equal(app.setAssistanceFallbackChannel("fixture",source.conversationId),true);
   t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   await app.patrol("2090-01-01T00:00:00.000Z");
   await app.waitForWork();
-  assert.equal(decisions,1);
-  assert.equal(executions,providerPending?0:1);
-  assert.equal(sent.length,0);
+  assert.equal(decisions,revise?2:1);
+  assert.equal(executions,mode==="work"?1:0);
+  assert.equal(sent.length,revise?1:0);
+  if(revise) assert.match(sent[0]!.text,/share the observed timestamp/);
   assert.equal(ledger.task("route-recovery")?.sessions.work,"same-lead");
 });
 
