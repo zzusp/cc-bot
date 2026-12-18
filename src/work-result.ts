@@ -1,8 +1,8 @@
 import type { WorkArtifact } from "./ledger/types.ts";
 
-export function workCompletion(text: string, allowLeadVerification = true): { result: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; rawOperation?: unknown; roundMemory?: unknown; leadDisposition?: unknown; replySelection?: "current" | "original" } {
+export function workCompletion(text: string, allowLeadVerification = true): { result: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; rawOperation?: unknown; roundMemory?: unknown; leadDisposition?: unknown; replySelection?: string } {
   let result = text, artifact: WorkArtifact | undefined, leadVerification: string | undefined, reviewEvidence: string | undefined, rawOperation: unknown, roundMemory: unknown, leadDisposition: unknown;
-  let replySelection: "current" | "original" | undefined;
+  let replySelection: string | undefined;
   const marker = /(?:^|\r?\n)(?:<(review-evidence)>((?:(?!<\/?review-evidence>)[\s\S])*)<\/review-evidence>|<(work-artifact|lead-verified|operation-checkpoint|reply-route|round-memory|lead-disposition)>([^\r\n]*)<\/\3>)\s*$/u;
   for (let found = marker.exec(result); found; found = marker.exec(result)) {
     result = result.slice(0, found.index).trimEnd();
@@ -12,7 +12,7 @@ export function workCompletion(text: string, allowLeadVerification = true): { re
     }
     if (found[3] === "reply-route") {
       const route = found[4]!.trim();
-      if (route === "current" || route === "original") replySelection ??= route;
+      if (route) replySelection ??= route;
       continue;
     }
     if (found[3] === "lead-verified") {

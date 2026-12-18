@@ -49,6 +49,10 @@ The Dockerfile packages the runtime and console. The console listens on containe
 
 Use the [independent UAT runbook](docs/independent-uat.md) for setup, acceptance, and rollback.
 
+## Attachment delivery
+
+Lead decides what to send and who should receive it from the conversation history. The draft carries the destination conversationId in route. Review checks the content and audience together. Router uses the same address for text and attachments. An unavailable or ambiguous destination stops delivery. DingTalk resolves the peer from the conversation, independently of the sender of the last message. Failed or uncertain delivery never switches conversations.
+
 ## What is checked
 
 The default tests use local fixtures for channel transports and model responses. They exercise the real SDK process, native peer messages, Workflow completion, ordered ingress, review and rework, and delivery receipt handling. They do not claim acceptance by a live DingTalk or Feishu tenant.

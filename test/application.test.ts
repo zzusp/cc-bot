@@ -7,7 +7,7 @@ import test from "node:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CCApplication } from "../src/application.ts";
 import { replyTimeLabel } from "../src/reply-time.ts";
-import { ChannelGateway, ChannelStore } from "../src/channels/index.ts";
+import { ChannelGateway, ChannelStore, DingTalkChannel } from "../src/channels/index.ts";
 import type { ChannelAdapter, SendIntent, InboundMessage } from "../src/channels/index.ts";
 import { TaskLedger } from "../src/ledger/index.ts";
 import { createWebAPI } from "../src/console/web-api.ts";
@@ -33,7 +33,7 @@ const message = (messageId: string, text: string, replyTo?: string): InboundMess
 
 async function fixture(t: import("node:test").TestContext, run: ApplicationOptions["run"], readMessage?: ChannelAdapter["readMessage"],
   onSend?: (intent: SendIntent, ledger: TaskLedger) => void, recall?: ChannelAdapter["recall"],
-  replyReview?: NonNullable<ApplicationOptions["run"]>, privateRecipient?: ChannelAdapter["privateRecipient"], web = false, appOptions:Partial<ApplicationOptions> = {}, ding = false) {
+  replyReview?: NonNullable<ApplicationOptions["run"]>, privateRecipient?: ChannelAdapter["privateRecipient"], web = false, appOptions:Partial<ApplicationOptions> = {}, ding: boolean | DingTalkChannel = false) {
   const path = await mkdtemp(join(tmpdir(), "cc-app-"));
   const store = new ChannelStore(join(path, "channels.sqlite"));
   const ledger = new TaskLedger(join(path, "tasks.sqlite"));
@@ -57,7 +57,7 @@ async function fixture(t: import("node:test").TestContext, run: ApplicationOptio
       return { ...receipt, state: "sent", messageId: "confirmed-final" };
     }
   };
-  const channels = new ChannelGateway({ store, adapters: [adapter, ...(web ? [{...adapter,id:"web"}] : []), ...(ding ? [{...adapter,id:"dingtalk"}] : [])] });
+  const channels = new ChannelGateway({ store, adapters: [adapter, ...(web ? [{...adapter,id:"web"}] : []), ...(ding ? [ding === true ? {...adapter,id:"dingtalk"} : ding] : [])] });
   const app = new CCApplication({ workspace: path, dataDir: path, ledger, channels, run: withReplyReview(run, replyReview), ...appOptions });
   t.after(async () => {
     store.close();
@@ -272,11 +272,11 @@ for (const [privateAvailable, ownerVerified] of [[false,true],[true,false],[true
     if(o.role==="router")return result("router","",turn.message===start?{action:"work",taskId,instruction:start,operationGoal:"verified"}:{action:"ignore"});
     if(o.role==="review")return result("review","",{accepted:true,finalApproved:false,reason:"Official client waiting for user",authorizationHandoffApproved: o.reviewScope === "outward"});
     assert.equal(o.resume,"existing-lead");
-    assert.match(o.guidance??"",/Choose where the reply belongs/);
-    assert.ok(turn.currentFacts?.some(x=>x.includes("Current conversation")&&x.includes("ding-current")));
+    assert.match(o.guidance??"",/Decide what to communicate/);
+    assert.ok(turn.currentFacts?.some(x=>x.includes("Conversation facts")&&x.includes("ding-current")));
     observe?.({type:"assistant",message:{content:[{type:"tool_use",id:"login",name:"Bash"}]}} as SDKMessage);
     observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:"login",content:"Open "+auth.verificationUrl+" confirmation code "+auth.userCode}]}} as SDKMessage);
-    return result("existing-lead","Official challenge received.\n<reply-route>current</reply-route>\n<operation-checkpoint>"+JSON.stringify({stage:"started",nextOwner:"requester",nextStep:"Confirm in the official client.",receiptId:"login",authorization:auth})+"</operation-checkpoint>");
+    return result("existing-lead","Official challenge received.\n<reply-route>ding-current</reply-route>\n<operation-checkpoint>"+JSON.stringify({stage:"started",nextOwner:"requester",nextStep:"Confirm in the official client.",receiptId:"login",authorization:auth})+"</operation-checkpoint>");
   },undefined,undefined,undefined,async(_options,turn)=>{
     assert.doesNotMatch(turn.currentFacts?.join(" ")??"", /Confirmed channel delivery receipt/);
     return result("review","",{accepted:true,text:turn.message,reason:"Recorded facts support the reply"});
@@ -2112,13 +2112,71 @@ test("an account question and context from another sender never auto-start a log
   assert.equal(questions,1);assert.equal(leads,0);assert.equal(f.ledger.tasks().length,1);
 });
 
-for (const sameSender of [true,false]) test("final delivery follows the original requester's cross-room continuation: "+sameSender,async t=>{
+for (const route of ["client-dm", "team-room", "unknown", ""]) test("Lead addresses a file independently of sender and latest room: " + route, async t => {
+  const calls: string[][] = [];
+  const ding = new DingTalkChannel({selfSenderId:"self", directPeers:{"client-dm":"client"},groups:["team-room","support"],
+    transport:{async *events(){}, async run(args){calls.push([...args]);return {ok:true,data:{messageId:"sent"}};}}});
+  const file = {name:"report.txt",kind:"file"};
+  const f = await fixture(t,async (o,turn)=>{
+    if(o.role==="router")return result("router","",turn.message==="Finish" ? {action:"work",taskId:"report",instruction:"Finish"} : {action:"ignore"});
+    if(o.role==="review")return result("review","",{accepted:true,finalApproved:true,reason:"Checked file and audience",artifact:file});
+    assert.ok(turn.currentFacts?.some(line=>line.includes("client-dm") && line.includes('"privateRecipientId":"client"')));
+    const {writeFile}=await import("node:fs/promises");
+    await writeFile(join(o.workspace,file.name),"fixture");
+    return result("lead","Ready.\n<work-artifact>"+JSON.stringify(file)+"</work-artifact>\n<reply-route>"+route+"</reply-route>");
+  },undefined,undefined,undefined,undefined,undefined,false,{},ding);
+  const add=async (conversationId:string,id:string,senderId:string)=>{
+    const ref={channel:ding.id,conversationId,messageId:id};
+    f.channels.receive({...message(id,id),...ref,senderId});await f.app.poll();return ref;
+  };
+  const source=await add("team-room","authorize","manager");
+  f.ledger.createTask({id:"report",title:"Fixture",source});
+  f.ledger.record("report",{kind:"add-source",source,requirement:true,resultDelivery:{kind:"artifact",source,revision:"1"}});
+  for (const actor of ["client","self"]) f.ledger.record("report",{kind:"add-source",source:await add("client-dm",actor,actor)});
+  f.ledger.record("report",{kind:"link-session",role:"work",sessionId:"lead"});
+  f.ledger.record("report",{kind:"add-source",source:await add("support","note","helper")});
+  await add("support","Finish","helper");await f.app.waitForWork();
+  const expected=route==="client-dm"?[["--open-dingtalk-id","client"]]:route==="team-room"?[["--group","team-room"]]:[];
+  assert.deepEqual(calls.map(args=>args.slice(4,6)),expected);
+  if(expected.length){assert.ok(calls[0]?.includes("--file"));assert.equal(f.ledger.task("report")?.phase,"delivered");}
+  else assert.equal(f.ledger.task("report")?.interruption?.reason,"delivery-failed");
+});
+
+test("legacy DingTalk request without a peer has no confirmed artifact target", async t => {
+  const calls: string[][] = [];
+  const ding = new DingTalkChannel({selfSenderId:"bot", transport:{async *events(){}, async run(args){calls.push([...args]);}}});
+  const initial = {...message("start", "Send the fixture file"), channel:ding.id, conversationId:"legacy-dm"};
+  let facts = "";
+  const f = await fixture(t, async (o, turn) => {
+    if (o.role === "router") return result("router", "", turn.message === initial.text ? {action:"ignore"} :
+      {action:"work", taskId:"legacy", instruction:turn.message, resultDelivery:"artifact"});
+    const artifact = {name:"report.txt", kind:"file"};
+    if (o.role === "review") return result("review", "", {accepted:true, finalApproved:true, reason:"Checked file", artifact});
+    const hook = o.hooks!.PreToolUse!.find(item => item.matcher === "^Agent$")!.hooks[0]!;
+    const output = await hook({hook_event_name:"PreToolUse", tool_input:{subagent_type:"control-facts", prompt:"Where will the file go?"}});
+    facts = output.hookSpecificOutput.updatedInput.prompt;
+    const {writeFile} = await import("node:fs/promises");
+    await writeFile(join(o.workspace, artifact.name), "fixture");
+    return result("lead", `Ready.\n<work-artifact>${JSON.stringify(artifact)}</work-artifact>`);
+  }, undefined, undefined, undefined, undefined, undefined, false, {}, ding);
+  f.channels.receive(initial); await f.app.poll();
+  const {channel, conversationId, messageId} = initial;
+  f.ledger.createTask({id:"legacy", title:"Fixture", source:{channel, conversationId, messageId}});
+  f.ledger.record("legacy", {kind:"link-session", role:"work", sessionId:"lead"});
+  f.channels.receive({...initial, messageId:"resume", text:"Continue this fixture; send the file here"});
+  await f.app.poll(); await f.app.waitForWork();
+  assert.match(facts, /"artifactTarget":"unconfirmed"/);
+  assert.equal(f.ledger.task("legacy")?.interruption?.reason, "delivery-failed");
+  assert.deepEqual(calls, []);
+});
+
+for (const sameSender of [true,false]) test("Lead can choose a room regardless of sender: "+sameSender,async t=>{
  const initial=message("original-in-old-room","Start the fixture");
  const fresh={...message("continue-in-new-room","Continue this fixture"),conversationId:"new-room",senderId:sameSender?initial.senderId:"different-sender"};
  const f=await fixture(t,async({role,resume},turn)=>{
    if(role==="router")return result("router","",turn.message===fresh.text?{action:"work",taskId:"continued-task",instruction:fresh.text}:{action:"ignore"});
    assert.equal(role,"work");assert.equal(resume,"existing-lead");
-   return result("existing-lead","Checked.\n<lead-verified>fixture checked</lead-verified>");
+   return result("existing-lead","Checked.\n<lead-verified>fixture checked</lead-verified>\n<reply-route>new-room</reply-route>");
  });
  const source={channel:initial.channel,conversationId:initial.conversationId,messageId:initial.messageId};
  f.channels.receive(initial);await f.app.poll();
@@ -2127,13 +2185,13 @@ for (const sameSender of [true,false]) test("final delivery follows the original
  f.ledger.record("continued-task",{kind:"close",reason:"Earlier work done"});
  f.channels.receive(fresh);await f.app.poll();await f.app.waitForWork();
  assert.equal(f.sent.length,1);
- assert.equal(f.sent[0]?.conversationId,sameSender?fresh.conversationId:source.conversationId);
- assert.equal(f.sent[0]?.replyTo,sameSender?fresh.messageId:source.messageId);
+ assert.equal(f.sent[0]?.conversationId,fresh.conversationId);
+ assert.equal(f.sent[0]?.replyTo,fresh.messageId);
  assert.deepEqual(f.ledger.task("continued-task")?.source,source,"old source is kept as history, not overwritten");
  assert.equal(f.ledger.task("continued-task")?.phase,"delivered");
 });
 
-for(const route of ["current","original"] as const) test("Lead chooses one verified delivery route: "+route, async t=>{
+for(const route of ["new-room","test-room"] as const) test("Lead chooses one verified delivery route: "+route, async t=>{
   const original=message("initial-route","Start the fixture"), fresh={...message("current-route","Continue this fixture"),conversationId:"new-room"};
   const f=await fixture(t, async (o,turn)=>{
     if(o.role==="router")return result("router","",turn.message===fresh.text?{action:"work",taskId:"route-choice",instruction:fresh.text}:{action:"ignore"});
@@ -2145,7 +2203,7 @@ for(const route of ["current","original"] as const) test("Lead chooses one verif
   f.channels.receive(fresh);await f.app.poll();await f.app.waitForWork();
   const reply=f.sent.filter(x=>x.text==="Checked.");
   assert.equal(reply.length,1);
-  assert.equal(reply[0]?.replyTo,route==="current"?fresh.messageId:original.messageId);
+  assert.equal(reply[0]?.replyTo,route==="new-room"?fresh.messageId:original.messageId);
   assert.equal(f.sent.length,1);
   assert.equal(f.ledger.task("route-choice")?.phase,"delivered");
 });
@@ -2324,13 +2382,13 @@ test("the original Lead classifies same-task messages across channels before cha
     assert.equal(o.role,"work");assert.equal(o.resume,"task-lead");
     if(o.readOnlyProgress){
       classifications.push(turn.message);
-      if(turn.message===status)return result("task-lead","",{kind:"status",action:"reply",text:"It is queued.",replyRoute:"current"});
+      if(turn.message===status)return result("task-lead","",{kind:"status",action:"reply",text:"It is queued.",replyRoute:"fixture-private"});
       if(turn.message===context)return result("task-lead","",{kind:"supplement",action:"observe"});
-      if(turn.message===clarification)return result("task-lead","",{kind:"clarification",action:"reply",text:"Yes, revision A.",replyRoute:"current"});
+      if(turn.message===clarification)return result("task-lead","",{kind:"clarification",action:"reply",text:"Yes, revision A.",replyRoute:"fixture-private"});
       assert.fail("A clearly assigned action must not start a classification turn");
     }
     executions++;assert.equal(turn.objective,"Use revision B.");
-    return result("task-lead","Revision B verified.\n<lead-verified>Verified the synthetic outcome.</lead-verified>\n<reply-route>current</reply-route>");
+    return result("task-lead","Revision B verified.\n<lead-verified>Verified the synthetic outcome.</lead-verified>\n<reply-route>fixture-private</reply-route>");
   },undefined,undefined,undefined,undefined,undefined,true,{},true);
   f.channels.receive(origin);await f.app.poll();
   f.ledger.createTask({id:taskId,title:"Deploy revision A",source:{channel:origin.channel,conversationId:origin.conversationId,messageId:origin.messageId}});

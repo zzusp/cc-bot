@@ -28,6 +28,11 @@ export class ChannelGateway {
 
   hasAdapter(id: string): boolean { return this.#adapters.has(id); }
 
+  fileTarget({channel, conversationId}: InboundMessage) {
+    const adapter = this.#adapters.get(channel);
+    return adapter?.fileTarget ? adapter.fileTarget(conversationId) : adapter && {};
+  }
+
   channelIds(): string[] { return [...this.#adapters.keys()]; }
 
   directAssistanceChannels(): string[] {

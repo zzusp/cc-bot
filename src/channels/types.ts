@@ -15,6 +15,7 @@ export interface Attachment {
 }
 
 export interface InboundMessage extends Destination {
+  privateConversation?: true;
   messageId: string;
   senderId: string;
   senderName?: string;
@@ -89,7 +90,7 @@ export interface SendIntent extends Destination {
   replyTo?: string;
   replySourceId?: string;
   mentions?: string[];
-  file?: { path: string; kind: "image" | "file" };
+  file?: { path: string; kind: "image" | "file"; privateRecipientId?: string };
 }
 
 export interface DeliveryReceipt extends Destination {
@@ -136,6 +137,7 @@ export interface AssistanceRecipient extends Destination {
 
 export interface ChannelAdapter {
   id: string;
+  fileTarget?(conversationId: string): { privateRecipientId?: string } | undefined;
   send(intent: SendIntent): Promise<DeliveryReceipt>;
   status?(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt>;
   recall?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
