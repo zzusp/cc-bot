@@ -233,6 +233,12 @@ export class ChannelStore {
     return rows.map(row => ({ channel: row.channel, conversationId: row.conversation_id, updatedAt: row.updated_at }));
   }
 
+  conversationAnchor(channel: string, conversationId: string): { messageId: string; sequence: number } | undefined {
+    return this.#db.prepare(`SELECT sequence, message_id AS messageId FROM channel_inbox AS inbox
+      WHERE channel=? AND conversation_id=? AND kind='message' AND NOT (${superseded("inbox")})
+      ORDER BY sequence DESC LIMIT 1`).get(channel,conversationId) as { messageId: string; sequence: number } | undefined;
+  }
+
   conversationMessages(channel: string, conversationId: string | undefined, offset: number, limit: number, at?: number) {
     const scope = [channel, ...(conversationId === undefined ? [] : [conversationId])];
     const where = conversationId === undefined ? "channel = ?" : "channel = ? AND conversation_id = ?";

@@ -24,3 +24,5 @@ A configured fallback conversation is a destination, not a person. Lead may send
 - **业务求助和运行报障分开。** 业务受阻由 Lead 优先联系事项负责人，找不到人时用兜底会话。确认 Bot 本身的投递或执行链路故障，直接报到配置好的兜底会话，同一问题只报一次；正常等待不报。报障不算原任务回复或回单；可以附有权转发的正文，不转发凭据或只限私聊的信息。
 
 - Router 负责 Bot 渠道的外发；对于只收不发的外部平台，Lead 按用户可配置的 Bot 设定和已安装的 Skill 完成平台内操作。外部平台细节不写进通用仓库，平台实测结果不冒充渠道回执。
+
+Router sends the approved Lead draft to the exact authorized conversation the Lead chose. The destination does not have to be a source of the task; do not switch to another conversation or quote an unrelated message.

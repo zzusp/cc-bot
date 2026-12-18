@@ -41,6 +41,11 @@ export class ChannelGateway {
 
   outboundChannelIds(): string[] { return [...this.#adapters.values()].filter(adapter => adapter.send && !adapter.localOnly).map(adapter => adapter.id); }
 
+  allowsOutboundConversation(channel: string, conversationId: string): boolean {
+    const adapter = this.#adapters.get(channel);
+    return !!adapter?.send && !adapter.localOnly && (adapter.allowsOutboundConversation?.(conversationId) ?? true);
+  }
+
   directAssistanceChannels(): string[] {
     return [...this.#adapters.values()].filter(adapter => adapter.send && !adapter.localOnly && adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
   }

@@ -2875,6 +2875,17 @@ export class CCApplication {
     if (entry && !entry.disposition) return {source, sequence:entry.sequence};
   }
 
+  #leadDestination(task: Task, route: string) {
+    if (task.sources.some(ref => ref.conversationId === route)) return this.#destination(task,route);
+    // The Lead selects the conversation; use channel authorization, not task membership.
+    const matches = this.channels.outboundChannelIds().flatMap(channel => {
+      if (!this.channels.allowsOutboundConversation(channel,route)) return [];
+      const anchor = this.channels.store.conversationAnchor(channel,route);
+      return anchor ? [{source:{channel,conversationId:route,messageId:anchor.messageId},sequence:anchor.sequence}] : [];
+    });
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
   #workControlFacts(taskId: string, requestedSource?: SourceRef) {
     const task = this.ledger.task(taskId);
     if (!task) return [];
@@ -3746,7 +3757,7 @@ export class CCApplication {
         const reviewed=reviewedWorkDraft(peerReview);
         if (reviewed && reviewed.candidate===candidate.result.trim()) candidate.artifact??=reviewed.artifact;
         const route = peerReview?.handedOffAssistance ? undefined : peerReview?.approvedRoute ?? (peerReview?.received ? outwardDraft(peerReview.received.slice(peerReview.request.length+1))?.route : replySelection);
-        const resultRequest = route ? this.#destination(active, route) : undefined;
+        const resultRequest = route ? (peerReview?.approvedRoute ? this.#leadDestination(active,route) : this.#destination(active,route)) : undefined;
         completed = this.ledger.record(task.id, {id:workEventId, kind:"work-complete", sessionId:result.sessionId,
           ...candidate, ...(peerReview && {reviewOwner:"lead" as const}), operation:operationCheckpoint(rawOperation,result.toolReceipts ?? []), instruction, memoryEvidence:result.memoryEvidence,
           permissionDenials:result.permissionDenials, toolReceipts:result.toolReceipts, progressRequest,
@@ -3763,11 +3774,12 @@ export class CCApplication {
             const latest=this.ledger.task(task.id);
             if (!latest?.source || latest.phase!=="running" || latest.requirementEventId!==current.requirementEventId) return;
             if ("route" in approval) {
-              const target=this.#destination(latest,approval.route);
+              const target=this.#leadDestination(latest,approval.route);
               if (target && this.channels.isReceiveOnly(target.source.channel)) return;
               if (!target) throw new RoleRunError("unavailable-reply-destination");
               if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation))
-                await this.#reply(target.source,approval.text,operation,latest,false,undefined,traceId,undefined,undefined,false,true,undefined,false,latest,true);
+                await this.#reply(target.source,approval.text,operation,latest,false,undefined,traceId,undefined,undefined,false,true,undefined,
+                  !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true);
               return;
             }
             const request=approval.disposition.assistance;
@@ -4335,7 +4347,11 @@ export class CCApplication {
       verificationDelivery.source.channel === verificationReceipt.assistance.channel &&
       verificationDelivery.source.conversationId === verificationReceipt.assistance.conversationId ? verificationDelivery : undefined);
     const directTarget = bound && readSource(bound.source);
-    const source = bound ? directTarget?.sequence === bound.sequence ? bound.source : undefined : judged.source;
+    const chosen=work.resultRequest?.source;
+    const standalone = !!chosen && !judged.sources.some(ref=>inConversation(ref,chosen));
+    const source = bound ? standalone
+      ? this.channels.allowsOutboundConversation(bound.source.channel,bound.source.conversationId) ? bound.source : undefined
+      : directTarget?.sequence === bound.sequence ? bound.source : undefined : judged.source;
     if ((work.replySelection && work.resultRequest?.source.conversationId !== work.replySelection) || (bound && !source) ||
         (verdict.finalApproved && !bound && judged.source && judged.sources.some(ref => !inConversation(ref,judged.source!)))) {
       this.ledger.record(task.id, {kind:"interrupted",reason:"delivery-failed",detail:"The selected destination is unavailable. No send attempted."});
@@ -4503,7 +4519,7 @@ export class CCApplication {
       const text = requesterReadyText(delivery.text ?? "");
       if (text) {
         await this.#reply(source,{text,outline:delivery.outline},roundOutcomeId,latest,false,undefined,traceId,undefined,undefined,false,false,
-          ["Current independently reviewed round: " + verdict.reason, "The Lead is reporting the current findings, not delivering a completed operation."],false,latest,true);
+          ["Current independently reviewed round: " + verdict.reason, "The Lead is reporting the current findings, not delivering a completed operation."],standalone,latest,true);
         const current = currentResult();
         if (current && !current.followUp && !current.interruption)
           this.ledger.record(task.id, { id: work.eventId + ":review-decision-missing", kind:"interrupted",
@@ -4535,7 +4551,7 @@ export class CCApplication {
       const externalText = requesterReadyText(delivery.text ?? "");
       if (!attach && !externalText) return;
       const receipt = await this.#reply(source, {text:externalText,outline:delivery.outline}, deliveryId, current, true, attach ? file : undefined, traceId, undefined, undefined, false,
-        work.reviewOwner === "lead" && verdict.finalApproved === true, undefined, false, current);
+        work.reviewOwner === "lead" && verdict.finalApproved === true, undefined, standalone, current);
       const after = this.ledger.task(task.id), confirmed = this.ledger.receipt(receipt.id);
       if (receipt.state === "sent" && after?.phase === "running" && after.candidateEventId === work.eventId &&
           after.review?.accepted === true && confirmed && deliveryFulfillsRequest(after, confirmed))
@@ -4783,7 +4799,7 @@ export class CCApplication {
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
-      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
+      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
     });
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";

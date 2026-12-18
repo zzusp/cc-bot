@@ -501,6 +501,11 @@ export class DingTalkChannel implements ChannelAdapter {
     return peer ? ["--open-dingtalk-id", peer] : ["--group", conversationId];
   }
 
+  allowsOutboundConversation(conversationId: string): boolean {
+    return !this.#receiveOnly.has(conversationId) && (this.#groups.has(conversationId) ||
+      this.#outboundDirectPeers.has(conversationId) || this.#resolvedDirectPeers.has(conversationId));
+  }
+
   fileTarget(conversationId: string) {
     if (this.#receiveOnly.has(conversationId)) return;
     const peer = this.#peers.get(conversationId) ?? this.#resolvedDirectPeers.get(conversationId);

@@ -9,14 +9,16 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
   const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved";
   const paired=scenario.startsWith("help-report") || scenario==="report-help";
   const help=paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
-  const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||scenario==="blocked"||scenario==="edited", recovery=scenario==="recovery";
+  const deniedReport=scenario==="blocked-denied-route", crossReport=scenario==="blocked-cross-route" || deniedReport;
+  const blockedReport=scenario==="blocked" || crossReport, reportRoute=crossReport?"selected-room":"room";
+  const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||blockedReport||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const localOnly=scenario==="local-only-report";
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly, editedBlocker=scenario==="edited";
@@ -276,13 +278,13 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
         assert.ok(helpFlow?.deliver);
         return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"assist"}),summary:"Hand off the reviewed question"}};
       }
-      if (scenario==="blocked" && last.includes("Accepted: scope and evidence match.")) {
+      if (blockedReport && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
         const [,to,ref]=/native SendMessage to (cc-[a-f0-9]{12}) with (lead-dispatch:[a-f0-9-]+)/i.exec(sys) ?? [];
         assert.ok(to&&ref);
-        return {type:"tool_use",id:"toolu_report_only",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:candidate,route:"room"}),summary:"Report the blocker"}};
+        return {type:"tool_use",id:"toolu_report_only",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:candidate,route:reportRoute}),summary:"Report the blocker"}};
       }
-      if (scenario==="blocked" && last.includes("toolu_report_only")) return {type:"tool_use",id:"toolu_close_report",name:"StructuredOutput",input:{decision:{kind:"quiet_close",reason:"No independent status record available."}}};
+      if (blockedReport && last.includes("toolu_report_only")) return {type:"tool_use",id:"toolu_close_report",name:"StructuredOutput",input:{decision:{kind:"quiet_close",reason:"No independent status record available."}}};
       if(scenario==="plan" && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
         const plan={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"};
@@ -296,7 +298,7 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
         writeFileSync(join(root,readdirSync(root)[0]!,file.name),"green");
       }
       requested=true;
-      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:"room",evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
+      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:reportRoute,evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:"))return {type:"tool_use",id:"toolu_owned_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     const prepared=preparedRouterSend(request,"toolu_owned_assign");
@@ -315,7 +317,7 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
-  const sent:string[]=[];
+  const sent:string[]=[], selectedSends:string[]=[];
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
     consulted=true;
     return [{channel:"fixture",conversationId:"room",messageId:"answer",kind:"message",senderId:"helper",text:"verified helper answer",revision:"1",occurredAt:Date.parse("2026-01-01T01:00:00Z")}];
@@ -331,7 +333,13 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
     }
     if(i.file)sentFile=(await readFile(i.file.path,"utf8"))==="green";
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
-  }},...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
+  }},...(crossReport ? [{id:"selected", allowsOutboundConversation:()=>!deniedReport, async send(i:import("../src/channels/types.ts").SendIntent){
+    assert.equal(i.conversationId,"selected-room");
+    assert.equal(i.replyTo,undefined);
+    assert.equal(i.replySourceId,undefined);
+    selectedSends.push(i.text);
+    return {id:i.id,state:"sent" as const,channel:i.channel,conversationId:i.conversationId,messageId:"selected-confirmed"};
+  }}] : []),...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
     return name==="Alice" ? {channel:"helper",conversationId:"verified-private",recipientId:"alice"} : undefined;
   }}),async send(i:Parameters<NonNullable<import("../src/channels/types.ts").ChannelAdapter["send"]>>[0]){
     if (i.id.startsWith("task-blockage:")) {
@@ -365,6 +373,11 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
   }
   const app=new CCApplication({...f,channels,ledger,findMemoryHints:knowledge.findMemoryHints,readMemoryIndex:knowledge.readMemoryIndex});
   try{
+    if(crossReport){
+      store.receive({channel:"selected",conversationId:"selected-room",messageId:"unrelated",senderId:"other",
+        text:"Earlier unrelated message",kind:"message",revision:"original",occurredAt:Date.now()});
+      channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
+    }
     if(help){
       assert.equal(app.setAssistanceFallbackChannel("helper","helper-room"),true);
       if(!groupFallback) store.receive({channel:"helper",conversationId:"helper-room",messageId:"helper-member",senderId:"alice",senderName:"Alice",text:"I handle schedules.",kind:"message",revision:"1",occurredAt:Date.now()});
@@ -436,6 +449,21 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
       return;
     }
     assert.equal(task.review?.finalApproved,changedAfterReview?undefined:!blocked,JSON.stringify({normalHandoff,phase:task.phase,work:task.work?.result,errors:app.snapshot().events?.filter(e=>e.kind==="tool.result"||e.kind==="role.complete"||e.kind==="router.delivery.received").slice(0,18).map(e=>[e.role,e.kind,e.state,e.code,e.failure]),recent:f.requests.slice(-6).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,480))}));
+    if(crossReport){
+      assert.ok(app.snapshot().events?.some(e=>e.kind==="router.delivery.received"));
+      assert.deepEqual(selectedSends,deniedReport?[]:[candidate]);
+      assert.ok(!sent.includes(candidate),"do not redirect the approved report to its source");
+      if(deniedReport) {
+        assert.ok(app.snapshot().events?.some(e=>e.kind==="channel.reply" && e.code==="unavailable-reply-destination"));
+      } else {
+        const receipt=ledger.receipt(task.work!.eventId+":round-outcome");
+        assert.equal(receipt?.outcome,"sent");
+        assert.equal(receipt?.source.channel,"selected");
+        assert.equal(task.phase,"closed");
+        assert.equal(task.interruption,undefined);
+      }
+      return;
+    }
     if(help){
       assert.ok(app.snapshot().events?.some(e=>e.kind==="router.delivery.received"));
       assert.equal(task.phase,"running");

@@ -144,6 +144,8 @@ export interface ChannelAdapter {
   fileTarget?(conversationId: string): { privateRecipientId?: string } | undefined;
   /** Keep sends in this channel conversation; never invoke a provider transport. */
   localOnly?: true;
+  /** The adapter may restrict outbound authorization by conversation. */
+  allowsOutboundConversation?(conversationId: string): boolean;
   /** Omit for ingress-only channels. External operations are not channel sends. */
   send?(intent: SendIntent): Promise<DeliveryReceipt>;
   status?(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt>;
