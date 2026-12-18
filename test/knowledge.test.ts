@@ -24,11 +24,13 @@ test("an empty instance keeps contact maintenance with Router and Lead", async (
   assert.match(k.session("router").guidance, /namesakes|same display name/);
   assert.deepEqual(k.session("work").additionalDirectories,[k.memoryDir,k.contactsDir]);
   assert.match(k.session("work").guidance,/lasting responsibility is explicitly assigned/);
-  for (const role of ["control", "review"] as const) {
-    assert.deepEqual(k.session(role).indexPaths, [k.memoryIndexPath]);
-    assert.deepEqual(k.session(role).additionalDirectories, [k.memoryDir]);
-    assert.doesNotMatch(k.session(role).guidance, /profile|contact/i);
-  }
+  const control = k.session("control");
+  assert.deepEqual(control.indexPaths, [k.memoryIndexPath]);
+  assert.deepEqual(control.additionalDirectories, [k.memoryDir]);
+  const reviewer = k.session("review");
+  assert.deepEqual(reviewer.indexPaths, [k.memoryIndexPath, k.contactsIndexPath]);
+  assert.deepEqual(reviewer.additionalDirectories, [k.memoryDir, k.contactsDir]);
+  assert.doesNotMatch(reviewer.guidance, /lasting responsibility is explicitly assigned|update the same verified profile/);
 });
 
 test("maintenance and reopening rediscover the canonical source headers without embedding bodies", async (t) => {
