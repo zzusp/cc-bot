@@ -33,12 +33,16 @@ export class ChannelGateway {
     return adapter?.fileTarget ? adapter.fileTarget(conversationId) : adapter && {};
   }
 
-  isReceiveOnly(id: string): boolean { const adapter=this.#adapters.get(id); return !!adapter && !adapter.send; }
+  isLocalOnly(id: string): boolean { return this.#adapters.get(id)?.localOnly === true; }
 
-  outboundChannelIds(): string[] { return [...this.#adapters.values()].filter(adapter => adapter.send).map(adapter => adapter.id); }
+  isReceiveOnly(id: string): boolean { const adapter=this.#adapters.get(id); return !!adapter && !adapter.send && !adapter.localOnly; }
+
+  usesPlatformReplies(id: string): boolean { return this.isReceiveOnly(id) || this.isLocalOnly(id); }
+
+  outboundChannelIds(): string[] { return [...this.#adapters.values()].filter(adapter => adapter.send && !adapter.localOnly).map(adapter => adapter.id); }
 
   directAssistanceChannels(): string[] {
-    return [...this.#adapters.values()].filter(adapter => adapter.send && adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
+    return [...this.#adapters.values()].filter(adapter => adapter.send && !adapter.localOnly && adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
   }
 
   #adapter(id: string): ChannelAdapter {
@@ -80,6 +84,25 @@ export class ChannelGateway {
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const adapter = this.#adapter(intent.channel);
     const { id, channel, conversationId, replySourceId } = intent;
+    if (adapter.localOnly) {
+      const local={id,channel,conversationId,localOnly:true as const};
+      if (intent.file || intent.mentions?.length || !intent.text.trim())
+        return {...local,state:"failed",reason:"local-channel-text-only"};
+      const prior=this.store.receipt(id);
+      if (prior && (prior.channel!==channel || prior.conversationId!==conversationId))
+        throw new Error("Delivery ID already belongs to another destination");
+      if (prior) return prior;
+      const messageId="local-reply:"+id;
+      const replyTo=intent.replyTo && this.store.message(channel,conversationId,intent.replyTo,true) ? intent.replyTo : undefined;
+      const room=adapter.singleConversation?.id ?? conversationId;
+      if (!this.store.message(channel,room,messageId,true))
+        this.store.receive({channel,conversationId:room,messageId,text:intent.text,replyTo,
+          ...(replyTo && room!==conversationId && {replyToConversationId:conversationId}),own:true,senderId:"cc-bot",senderName:"CC Bot",
+          occurredAt:Date.now(),kind:"message",revision:"original"});
+      const receipt={...local,messageId,state:"sent" as const};
+      this.store.reserve(receipt);
+      return receipt;
+    }
     if (!adapter.send) return {id,channel,conversationId,state:"failed",reason:"channel-receive-only"};
     const source = { replySourceId, originalReplyTo: intent.replyTo, ...(channel === "dingtalk" && { submittedAt: Date.now() }) };
     const echoCheckUntil = channel === "dingtalk" && intent.text.trim() && !intent.file ? Date.now() + echoReceiptWindowMs : undefined;

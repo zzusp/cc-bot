@@ -2194,7 +2194,7 @@ export class CCApplication {
       instruction: "Continue the identified authorization task. Check and prepare the service's official sign-in for this requester within the original task scope. Do not sign in for the user or treat written consent as a completed login. If the user must confirm, tell them the exact next step; verify the resulting session and access before claiming success. Do not send sign-in challenges or credentials to a group or to a different task origin. " + userAuthorizationGuide
     }, workBatch);
     // Batch, new assignments, supplements and already active Lead work keep their existing path.
-    const idleCandidates=(!this.channels.isReceiveOnly(entry.message.channel) && !planned && !started && !this.#options.run && !assistanceTask && !directOperation && !accountContinuation)
+    const idleCandidates=(!this.channels.usesPlatformReplies(entry.message.channel) && !planned && !started && !this.#options.run && !assistanceTask && !directOperation && !accountContinuation)
       ? candidates.filter(task=>!this.#inFlight.has(task.id) && !this.#liveWork.has(task.id) &&
           task.sources.some(source=>inConversation(source,sourceOf(entry)))) : [];
     const quotedIdle=quote.length===1?idleCandidates.find(task=>task.id===quote[0]!.id):undefined;
@@ -2227,8 +2227,8 @@ export class CCApplication {
       }
     }
     let decision:Decision=routed;
-    const receiveOnly=this.channels.isReceiveOnly(entry.message.channel);
-    if (receiveOnly && ["reply","task_message","task_progress","task_verify"].includes(decision.action))
+    const platformReply=this.channels.usesPlatformReplies(entry.message.channel);
+    if (platformReply && ["reply","task_message","task_progress","task_verify"].includes(decision.action))
       decision={...decision,action:"work",instruction:decision.instruction ?? entry.message.text};
     // For an exact same-conversation task quote, keep an answer with the task
     // Lead. Router's proposed text is not evidence and cannot replace the
@@ -2301,7 +2301,7 @@ export class CCApplication {
     let task = candidates.find(candidate => candidate.id === (explicit ? explicit.taskId : decision.taskId));
     if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry), traceId = traceOf(entry);
-    if (this.channels.isReceiveOnly(source.channel) && (decision.action==="reply" || decision.action==="task_message"))
+    if (this.channels.usesPlatformReplies(source.channel) && (decision.action==="reply" || decision.action==="task_message"))
       decision={...decision,action:"work",instruction:decision.instruction ?? text};
     if (decision.action === "task_message" && task) {
       this.channels.store.deferControl(entry.sequence,{taskId:task.id,leadMessage:true,instruction:entry.message.text,candidates:[]});
@@ -2853,7 +2853,7 @@ export class CCApplication {
       if (!entry || entry.disposition) continue;
       const {senderName, senderId} = entry.message;
       rooms.set(JSON.stringify([channel,conversationId,senderId]), {channel, conversationId, senderName, senderId,
-        ...(this.channels.isReceiveOnly(channel) && {receiveOnly:true}), fileTarget: this.#fileTarget(entry) ?? "unconfirmed"});
+        ...(this.channels.isReceiveOnly(channel) && {receiveOnly:true}), ...(this.channels.isLocalOnly(channel) && {localOnly:true}), fileTarget: this.#fileTarget(entry) ?? "unconfirmed"});
     }
     return ["Conversation facts: " + JSON.stringify([...rooms.values()])];
   }
@@ -3062,6 +3062,7 @@ export class CCApplication {
         return selected === fallback && !request.privateOnly
           ? resolveFallback(name) : this.channels.resolveDirectAssistanceRecipient(selected, name).catch(() => undefined);
       }
+      if (this.channels.isLocalOnly(ref.channel)) return;
       if (!request.privateOnly && selected === fallback && fallbackRoute?.conversationId && ref.conversationId !== fallbackRoute.conversationId)
         return name && sameName(row.senderName,name) ? resolveFallback(name) : undefined;
       return request.privateOnly || selected === fallback && !!fallback && !fallbackRoute?.conversationId
@@ -3081,7 +3082,7 @@ export class CCApplication {
     const rooms = task.sources.filter((scope,index,all)=>all.findIndex(other=>inConversation(scope,other))===index);
     const people = new Map<string, AssistanceRecipient>();
     for (const {channel,conversationId} of rooms) {
-      if ((selected && channel !== selected) || !this.channels.hasAdapter(channel)) continue;
+      if ((selected && channel !== selected) || !this.channels.outboundChannelIds().includes(channel)) continue;
       for (const {message, disposition} of store.conversationMessages(channel, conversationId, 0, 100).items) {
         if (disposition || message.own || message.fromChannelAccount || !message.senderId?.trim() ||
             message.senderName?.normalize("NFKC").trim() !== name) continue;
@@ -3752,6 +3753,7 @@ export class CCApplication {
         if (verified) this.#saveVerifiedLeadMemory(result,task.id,traceId);
       };
       const receiveOnly=!!current.source && this.channels.isReceiveOnly(current.source.channel);
+      const localOnly=!!current.source && this.channels.isLocalOnly(current.source.channel);
       try {
         if (current.source && !this.#options.run) dispatchIntent = this.#prepareDispatchIntent(task.id, workEventId, traceId,undefined,
           !receiveOnly && current.resultDelivery?.kind!=="artifact", async (approval,operation) => {
@@ -3909,8 +3911,9 @@ export class CCApplication {
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. The taskContext field contains the current request and evidence. " : "") +
           (peerReview ? " Your Thread Review is available at " + peerReview.receiver + ". Use native SendMessage with " + peerReview.request +
             " on the first line, then JSON with outline first, then candidate, destination conversationId in route, and evidence. The Review verdict comes directly to you in this turn. Decide independently whether to seek help and whether to update anyone affected. You can send both in either order in this turn. Send each distinct draft for review and hand it to Router separately using the same addresses. Include the assist disposition only with the question. A progress report has its own audience and does not close the task or replace an assistance wait. Return the settlement separately. " + planGuide() + " Only evidence or decisions from authorized sources should change the task." : "") +
+          (localOnly ? " The originating channel keeps local copies only. Send the full reviewed current task status, progress or result to Router for this conversation using the supplied native handoff. A local copy is not platform delivery. Use the configured Bot setting and installed skills for external actions and verify those at their source. When external final delivery is confirmed, close without a second platform send (quiet_close)." : "") +
           (receiveOnly ? " The originating channel only receives. The configured Bot setting defines how to work and respond in the external platform. Review the draft before sending; verify delivery on the platform and report a non-sensitive reference or precise status. After confirmed final delivery use quiet_close, which does not send another message. When waiting on a confirmed external dependency, record the next check time. Do not claim completion if delivery is unconfirmed." : "") +
-          (nativeIntent ? " For channels with outbound support, to hand off the independently reviewed outward message to Router from this same turn, use native SendMessage to " +
+          (nativeIntent ? (localOnly ? " For local channel reporting, use native SendMessage to " : " To hand off the independently reviewed outward message to Router, use native SendMessage to ") +
             nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line and JSON with the full approved text and intended route (assist for an approved question to its helper or fallback conversation). Do not forward credentials or private tool output." : ""),
           get workSource() { return responseRequest?.source ?? (inputs[0] && sourceOf(inputs[0])); }, onSupplement: noteProgressRequest, onResult: persistWork, dispatchIntent: nativeIntent,
           ...(peerReview && {inTurnReview:peerReview,sessionName:peerReview.lead}),
@@ -4389,7 +4392,7 @@ export class CCApplication {
       return decision.action === "close";
     };
     // The Lead owns direct platform delivery, and chooses whether to close the task.
-    if (source && this.channels.isReceiveOnly(source.channel) && verdict.finalApproved) return;
+    if (source && this.channels.usesPlatformReplies(source.channel) && verdict.finalApproved) return;
     const approvedDelivery: Decision | undefined = verdict.finalApproved ? source
       ? { action: "reply", text: verdict.requesterReply ?? work.result.trim(), artifact: verdict.artifact }
       : { action: "close", instruction: "Lead result independently verified." } : undefined;
@@ -4743,6 +4746,13 @@ export class CCApplication {
     const existing = this.channels.store.receipt(operation);
     if (text.trim() && !existing && !alreadyReviewed)
       text = await this.#reviewOutgoing(task, source, body, roundStatus ? "round-status" : delivery ? "delivery" : acceptance ? "acceptance" : "reply", traceId, promisedAt, undefined, false, statusEvidence, !!leadAuthor || delivery);
+    if (this.channels.isLocalOnly(source.channel)) {
+      const receipt=await this.channels.send({id:operation,channel:source.channel,conversationId:source.conversationId,text,
+        ...(!omitQuote && {replyTo:source.messageId}),...(file && {file}),...(mentions && {mentions})});
+      this.#event("channel.local-reply",receipt.state==="sent" ? "Message stored in the local conversation" : "Local conversation write failed",
+        "router",task?.id,undefined,{id:"local-reply:"+operation,traceId,state:receipt.state==="sent"?"completed":"failed"});
+      return receipt;
+    }
     if (delivery && task && !existing) {
       const latest = this.ledger.task(task.id);
       if (!latest || latest.candidateEventId !== task.candidateEventId || latest.requirementEventId !== task.requirementEventId)
@@ -5010,7 +5020,10 @@ export class CCApplication {
                       (!reply.route || typeof reply.route!=="string" || reply.route!==approved.route))
                     return {decision:"block",reason:"Hand off the approved text and destination unchanged."};
                   if (!approved.report && team.handedOffAssistance) return {decision:"block",reason:"Only a separately reviewed progress update may accompany a pending request for help."};
-                  approval=approved.report;
+                  const owner=this.ledger.task(nativeIntent.taskId);
+                  const destination=owner && this.#destination(owner,reply.route);
+                  approval=approved.report ?? (destination && this.channels.isLocalOnly(destination.source.channel)
+                    ? {route:reply.route,text:approved.text} : undefined);
                   team.approvedRoute=reply.route;
                   message=nativeIntent.reference+"\n"+JSON.stringify({taskId:nativeIntent.taskId,text:approved.text,route:reply.route});
                 }

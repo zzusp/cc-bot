@@ -1691,7 +1691,7 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
 
-for (const scenario of ["artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
@@ -1700,7 +1700,8 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
   const help=paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||scenario==="blocked"||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
-  const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing", editedBlocker=scenario==="edited";
+  const localOnly=scenario==="local-only-report";
+  const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly, editedBlocker=scenario==="edited";
   test("Lead chooses review in the original turn: role contract "+scenario, {timeout:75000}, async t => {
   const file=scenario==="artifact"||scenario==="mismatch" ? {name:"status.txt",kind:"file"} : undefined;
   let consulted=false, sawRequirements=false, sawContext=false, sentFile=false;
@@ -1932,7 +1933,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         return {type:"tool_use",name:"SendMessage",id:"toolu_normal_approved_handoff",input:{to:address,message:ref+"\n"+
           JSON.stringify({text:finalReply,route:"room"}),summary:"Deliver the reviewed result to Router"}};
       }
-      if(closingNote&&last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:"complete",reason:"复核通过。"}}};
+      if(closingNote&&last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:localOnly?"quiet_close":"complete",reason:"复核通过。"}}};
       if(scenario==="revision" && !all.includes("toolu_initial_request")) return {type:"tool_use",id:"toolu_initial_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:"Unclear status."},candidate:"Unclear status.",evidence:"Fixture"}),summary:"First review"}};
       if (paired) {
         assert.ok(helpFlow?.deliver);
@@ -1997,12 +1998,13 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
   const sent:string[]=[];
-  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
     consulted=true;
     return [{channel:"fixture",conversationId:"room",messageId:"answer",kind:"message",senderId:"helper",text:"verified helper answer",revision:"1",occurredAt:Date.parse("2026-01-01T01:00:00Z")}];
   },async receiveResource(ref) {
     assert.equal(ref.messageId,"owned"); imageDownloads++; return png;
   },async send(i){
+    assert.ok(!localOnly,"Router must not call the provider for a local copy");
     if (paired && i.text===update) {
       assert.ok(i.id.endsWith(":round-outcome"),"only the report goes to this channel");
       assert.equal(i.conversationId,"room");
@@ -2178,6 +2180,16 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       assert.equal(task.interruption,undefined);
       assert.equal(ledger.events(task.id).filter(e=>e.kind==="follow-up").length,1);
       assert.equal(task.settlement?.state,"passed");
+      return;
+    }
+    if(localOnly){
+      assert.equal(task.phase,"closed");
+      assert.equal(task.settlement?.state,"passed");
+      assert.ok(normalHandoff && app.snapshot().events?.some(e=>e.kind==="router.delivery.received"));
+      assert.deepEqual(store.conversationMessages("fixture","room",0,50).items.filter(e=>e.message.own&&e.message.text===candidate).map(e=>e.message.text),[candidate]);
+      assert.equal(task.delivery,undefined);
+      assert.equal(ledger.receipt(task.work!.eventId+":round-outcome"),undefined);
+      assert.deepEqual(sent,[]);
       return;
     }
     assert.equal(task.phase,changedAfterReview?"running":blocked?"closed":"delivered",JSON.stringify({work:task.work?.result,artifact:task.work?.artifact,review:task.review,breakpoint:task.interruption,s:task.settlement,sentFile}));

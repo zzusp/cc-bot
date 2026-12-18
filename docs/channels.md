@@ -61,3 +61,5 @@ node src/operators/channels.ts resume dingtalk
 An operator can set `CC_BOT_CHANNEL_EXTENSION` to an absolute path to a trusted, separately deployed local module. It exports `setupChannel(dataDir, env)` returning `{ adapter, status(), attach(service) }`. Its adapter is registered alongside built-in channels; its settings and credentials remain external to the repository. No extension is loaded by default.
 
 A receive-only extension omits `adapter.send`. Its incoming messages still reach the Router and Lead normally. The operator can describe the authorized platform workflow and installed Skills in Bot settings. The Lead handles that workflow; channel delivery receipts are not generated for direct platform actions. Receive-only channels cannot be configured as outbound assistance destinations.
+
+An ingress extension can also set `adapter.localOnly: true` to keep Router messages in its local conversation. The gateway stores these messages locally without calling a provider transport. Local receipts are distinct from task delivery and cannot be used as external assistance destinations.

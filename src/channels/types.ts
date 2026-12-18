@@ -95,6 +95,8 @@ export interface SendIntent extends Destination {
 
 export interface DeliveryReceipt extends Destination {
   id: string;
+  /** Written to the local conversation, not delivered to an external provider. */
+  localOnly?: true;
   state: "pending" | "sent" | "unknown" | "failed" | "recalled" | "recall-unknown";
   messageId?: string;
   replySourceId?: string;
@@ -140,6 +142,8 @@ export interface ChannelAdapter {
   /** A channel with one conversation may surface its legacy history in that same view. */
   singleConversation?: { id: string; name: string };
   fileTarget?(conversationId: string): { privateRecipientId?: string } | undefined;
+  /** Keep sends in this channel conversation; never invoke a provider transport. */
+  localOnly?: true;
   /** Omit for ingress-only channels. External operations are not channel sends. */
   send?(intent: SendIntent): Promise<DeliveryReceipt>;
   status?(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt>;
