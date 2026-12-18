@@ -46,21 +46,6 @@ export class OperationEvidence {
     })?.[0];
   }
 
-  replyExcerpts(quotes: unknown): string[] {
-    if (!Array.isArray(quotes)) return [];
-    const evidence = new Set<string>();
-    for (const value of quotes.slice(0, 4)) {
-      const quote = typeof value === "string" ? value.trim() : "";
-      if (quote.length < 8 || quote.length > 240 || /[\r\n\p{Cc}\p{Cf}]/u.test(quote) ||
-          /\b(?:bearer|authorization|password|senderId|api[_-]?key|(?:access|refresh)[_-]?token)\b|https?:\/\/\S+[?#]\S+|(?:密码|口令|验证码)/iu.test(quote)) continue;
-      const tool = [...this.#output].reverse().find(([id, result]) =>
-        !/^(SendMessage|StructuredOutput|Write|Edit)$/i.test(this.#calls.get(id)?.tool ?? "") &&
-        result.body.split(/\r?\n/u).some(line => line.includes(quote)))?.[0];
-      if (tool) evidence.add("Observed Router tool excerpt (" + this.#calls.get(tool)!.tool + "): " + JSON.stringify(quote));
-    }
-    return [...evidence];
-  }
-
   snapshot(raw?: unknown): WorkToolReceipt[] {
     const candidate = raw as Partial<OperationCheckpoint> | undefined;
     const challenge = authorizationHandoff(candidate?.authorization);
