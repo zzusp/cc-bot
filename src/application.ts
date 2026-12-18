@@ -2984,7 +2984,12 @@ export class CCApplication {
     }
 
     if (!name || name.length > 100 || !task.sources.some(scope => inConversation(scope, source))) return;
-    if (!request.privateOnly && selected && selected === fallback && fallbackRoute?.conversationId) return resolveFallback(name);
+    if (selected && selected === fallback && fallbackRoute?.conversationId) {
+      // Selecting the adapter does not select its configured fallback room.
+      // A named request can use a verified direct address on the same adapter.
+      const direct = await this.channels.resolveDirectAssistanceRecipient(selected,name).catch(() => undefined);
+      return direct ?? (!request.privateOnly ? await resolveFallback(name) : undefined);
+    }
     const rooms = task.sources.filter((scope,index,all)=>all.findIndex(other=>inConversation(scope,other))===index);
     const people = new Map<string, AssistanceRecipient>();
     for (const {channel,conversationId} of rooms) {
