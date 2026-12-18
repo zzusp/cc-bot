@@ -1683,11 +1683,11 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
 
-for (const scenario of ["artifact","mismatch","deadline","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+for (const scenario of ["artifact","mismatch","deadline","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback";
-  const explicitPrivate=scenario==="help-explicit-private";
+  const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
-  const crossChannel=scenario==="help-cross-channel" || explicitPrivate || providerFailed, unresolved=scenario==="help-unresolved";
+  const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved";
   const help=scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||scenario==="blocked"||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
@@ -1698,7 +1698,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   let actions:string[]=[];
   const candidate=help?"Could you send the timestamp on the signed status?":blocked?"The current status could not be verified from the available signed fixture.":miss==="structured"
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
-  const assistance={action:"assist",assistance:{...(groupFallback?{channelId:"helper"}:{recipientName:"Alice",...(crossChannel || unresolved ? {privateOnly:true} : {}),...(explicitPrivate ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
+  const assistance={action:"assist",assistance:{...(groupFallback?{channelId:"helper"}:{recipientName:"Alice",...((crossChannel && !explicitChannel) || unresolved ? {privateOnly:true} : {}),...(explicitPrivate || explicitChannel ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
   let helpFlow:{deliver:{to:string;firstLine:string}}|undefined;
   const helpSends:string[]=[], blockageReports:string[]=[];
   const routerSentHelp=Promise.withResolvers<void>();
