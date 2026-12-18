@@ -201,10 +201,10 @@ export async function historicalFinalReply(dataDir: string, sessionId: string, o
         let bound = false, recorded = false;
         for (const field of blocks.matchAll(/<reference>([^<]*)<\/reference>/g)) {
           const value = entity(field[1]!);
-          const binding = "Original delivery binding (reply to this message): ";
+          const binding = ["Original message delivery reference: ", "Original delivery binding (reply to this message): "].find(prefix => value.startsWith(prefix));
           const attempt = "Recorded final delivery operation: ";
           try {
-            if (value.startsWith(binding)) {
+            if (binding) {
               const v = JSON.parse(value.slice(binding.length));
               bound ||= v?.channel === source.channel && v?.conversationId === source.conversationId && v?.messageId === source.messageId;
             } else if (value.startsWith(attempt)) {

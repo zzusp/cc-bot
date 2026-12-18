@@ -365,7 +365,7 @@ test("historical final delivery only reads the exact native structured reply cal
   } finally { if (dirname(resolve(dir)) === root) await rm(dir, {recursive: true, force: true}); }
 });
 
-test("old receipts recover from the exact native delivery envelope when console history is absent", async () => {
+for (const legacy of [false,true]) test("old receipts recover from the exact native delivery envelope when console history is absent: " + legacy, async () => {
   const { historicalFinalReply } = await import("../src/console/web-sessions.ts");
   const root = resolve(tmpdir()), dir = await mkdtemp(join(root, "cc-receipt-aged-"));
   try {
@@ -378,8 +378,9 @@ test("old receipts recover from the exact native delivery envelope when console 
       type, sessionId, timestamp: new Date(recordedAt + offset).toISOString(), message: {content}
     });
     const long = "x".repeat(8192);
-    const input = "<turn>\n<role>router</role>\n<objective>The attached work passed temporary review.</objective>\n"
-      + "<reference>Original delivery binding (reply to this message): " + JSON.stringify(source) + "</reference>\n"
+    const input = "<turn>\n<role>router</role>\n"
+      + (legacy ? "<objective>The attached work passed temporary review.</objective>\n" : "<event>reviewed-result</event>\n")
+      + "<reference>" + (legacy ? "Original delivery binding (reply to this message): " : "Original message delivery reference: ") + JSON.stringify(source) + "</reference>\n"
       + "<reference>Recorded final delivery operation: " + JSON.stringify({id: operation, state: "not-started"}) + "</reference>\n</turn>";
     await writeFile(join(project, sessionId + ".jsonl"), [
       ...Array.from({length: 700}, (_, i) => line(-700000 + i * 100, "user", long)),
