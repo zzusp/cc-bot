@@ -9,7 +9,7 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
@@ -37,7 +37,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const helpSends:string[]=[], blockageReports:string[]=[];
   const routerSentHelp=Promise.withResolvers<void>();
   t.after(()=>routerSentHelp.resolve());
-  const finalReply=editedBlocker?"The signed fixture does not confirm the current status.":candidate;
+  const finalReply=scenario==="quiet-close-lead-draft"?"The Lead selected this final status.":editedBlocker?"The signed fixture does not confirm the current status.":candidate;
   const recall = !!miss;
   const hasImage = miss==="structured" || miss==="durable" || recovery;
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPuoAAAAASUVORK5CYII=", "base64");
@@ -568,7 +568,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.equal(store.receipt(task.work!.eventId+":delivery")?.state,"unknown");
       providerRelease.resolve();
       const id=await providerDone.promise;
-      const expected=scenario==="quiet-close-final"||operation||nativeArtifact?"sent":scenario==="quiet-close-failed"?"failed":scenario==="quiet-close-pending"?"pending":"unknown";
+      const expected=scenario==="quiet-close-final"||scenario==="quiet-close-lead-draft"||operation||nativeArtifact?"sent":scenario==="quiet-close-failed"?"failed":scenario==="quiet-close-pending"?"pending":"unknown";
       for(let n=0;n<20 && (store.receipt(id)?.state!==expected ||
           expected==="sent" && ledger.task(task.id)?.phase!=="closed");n++)
         await new Promise(resolve=>setTimeout(resolve,10));

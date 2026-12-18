@@ -8,7 +8,7 @@ import test from "node:test";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const [kind,reviewAccepted] of [["named-progress",true],["progress",true],["progress",false],["task-message",true],["verification",true],["native-verification",true],["native-verification",false],["wrong-task-reply",true],["changed-reply",true],["changed-address",true]] as const)
+for (const [kind,reviewAccepted] of [["named-progress",true],["progress",true],["progress",false],["task-message",true],["verification",true],["native-verification",true],["native-verification",false],["wrong-task-reply",true],["changed-reply",true],["changed-address",true],["authorized-address",true]] as const)
 test("native outward review returns directly to the original Lead turn: " + kind + " " + reviewAccepted, {timeout:45000}, async t => {
   let question=kind==="named-progress"?"请按「Fixture sign-in」任务记录，说下当时的结果。":kind==="native-verification"?"核实的结果呢":"Did the fixture sign in?", draft="The previous attempt signed in; the current account was not checked.", approved=draft;
   const reviewerHistoryLens:number[]=[], reviewerReferences:string[]=[];
@@ -16,7 +16,8 @@ test("native outward review returns directly to the original Lead turn: " + kind
   const inlineVerification=(kind==="native-verification"||kind==="named-progress") && reviewAccepted;
   let inlineCalls=0, publicationTurns=0, leadYielded=false, inquiryNumber=1;
   let leadIdle=Promise.withResolvers<void>();
-  const deliverable=reviewAccepted && kind!=="wrong-task-reply" && kind!=="changed-reply" && kind!=="changed-address";
+  const deliverable=reviewAccepted && kind!=="wrong-task-reply" && kind!=="changed-address";
+  const handoffText=kind==="changed-reply"?"Different from the approved reply.":approved;
   const lessonText="> Fixture CLI setup and verification.\n\nSummary: The fixture has a verified read-only status command.";
   const lesson={evidenceQuote:"fixture-current-status",entry:"fixture-cli.md",text:lessonText};
   let sawDraft=false,sawVerdict=false,sawFreshEvidence=false,sawOriginalRouter=false,sawIndependentProof=false;
@@ -89,10 +90,10 @@ test("native outward review returns directly to the original Lead turn: " + kind
           const ref=verdictRef ? "lead-dispatch:"+verdictRef : sys.match(/with (lead-dispatch:[0-9a-f-]+) on the first line/)?.[1];
           assert.ok(to&&ref);
           return {type:"tool_use",id:sendId,name:"SendMessage",
-            input:{to,message:ref+"\n"+JSON.stringify({...(kind==="wrong-task-reply" && {taskId:"wrong-task"}),text:kind==="changed-reply"?"Different from the approved reply.":approved,route:kind==="changed-address"?"other-room":"room",privateEvidence:"Not part of the outward packet."}),summary:"Reviewed reply"}};
+            input:{to,message:ref+"\n"+JSON.stringify({...(kind==="wrong-task-reply" && {taskId:"wrong-task"}),text:kind==="changed-reply"?handoffText:approved,route:kind==="changed-address"||kind==="authorized-address"?"other-room":"room",privateEvidence:"Not part of the outward packet."}),summary:"Reviewed reply"}};
         }
         if(kind==="task-message")return {type:"tool_use",id:"toolu_native_task_reply",name:"StructuredOutput",
-          input:{kind:"status",action:"reply",replyRoute:"room",text:draft}};
+          input:{kind:"status",action:"observe"}};
         return {type:"text",text:reviewAccepted?approved:"No approved reply."};
       }
       if(all.includes(draftId)){
@@ -123,13 +124,13 @@ test("native outward review returns directly to the original Lead turn: " + kind
     const prepared=preparedRouterSend(request,"toolu_orig_router_inquiry");
     if(prepared)return prepared;
     if(last.includes("toolu_orig_router_inquiry"))return {type:"tool_use",id:"toolu_native_inquiry_consumed",name:"StructuredOutput",input:{action:"ignore"}};
-    return {type:"tool_use",id:"toolu_native_progress",name:"StructuredOutput",input:{action:verification?"task_verify":kind==="progress"?"task_progress":"task_message",taskId:"native-progress-original"}};
+    return {type:"tool_use",id:"toolu_native_progress",name:"StructuredOutput",input:{action:verification?"task_verify":kind==="task-message"?"task_message":"task_progress",taskId:"native-progress-original"}};
   });
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelGateway,ChannelStore,DingTalkChannel}=await import("../src/channels/index.ts");
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
-  const sent:{text:string;replyTo?:string}[]=[];
+  const sent:{text:string;replyTo?:string;conversationId?:string}[]=[];
   const dingTalk=kind==="native-verification" ? new DingTalkChannel({selfSenderId:"cc",transport:{
     async run(args){
       assert.ok(args.includes("+messages-reply"));
@@ -170,6 +171,10 @@ test("native outward review returns directly to the original Lead turn: " + kind
     if(verification)ledger.record("native-progress-original",{kind:"close",reason:"Original attempt ended."});
     const inbound=dingTalk?.message({type:"user_im_message_receive_group_all",conversation_id:"room",message_id:"progress",sender_open_dingtalk_id:"owner",create_time:Date.now(),content:question,quoted_message:{message_id:"original-request"}})
       ?? {...source,messageId:"progress",...(kind!=="named-progress"&&{replyTo:"original-request"}),senderId:"owner",kind:"message" as const,revision:"1",occurredAt:Date.now(),text:question};
+    if(kind==="authorized-address") {
+      channels.receive({...source,conversationId:"other-room",messageId:"outbound-anchor",kind:"message",revision:"1",senderId:"owner",text:"Authorized destination",occurredAt:Date.now()});
+      channels.acknowledge(store.nextBatch(1).map(row=>row.sequence));
+    }
     assert.equal(channels.receive(inbound),true);
     await app.poll();
     // The inbox is continuously polled in UAT while the original Lead waits for review.
@@ -188,7 +193,8 @@ test("native outward review returns directly to the original Lead turn: " + kind
     if (measureOverlap) assert.ok(leadOverlappedReview,"Lead prepares while independent Review is still starting");
     assert.equal(await app.poll(),0,"the answered or retained source is not re-routed");
     assert.equal(sent.length,deliverable?1:0);
-    if(deliverable)assert.deepEqual({text:sent[0]?.text,replyTo:sent[0]?.replyTo},{text:approved,replyTo:"progress"});
+    if(deliverable)assert.deepEqual({text:sent[0]?.text,replyTo:sent[0]?.replyTo},{text:kind==="changed-reply"?handoffText:approved,replyTo:kind==="authorized-address"?undefined:"progress"});
+    if(kind==="authorized-address") assert.equal(sent[0]?.conversationId,"other-room");
     if(dingTalk && deliverable) assert.deepEqual(store.outbound(dingTalk.id,"room",{messageId:"ding-receipt"})
       .map(r=>({state:r.state,text:r.sentText})),[{state:"sent",text:approved}],"DingTalk acknowledges the same approved reply once");
     assert.equal(ledger.task("native-progress-original")?.phase,verification?"closed":"queued");
@@ -303,7 +309,7 @@ test("Router's direct reply to a quoted task stays with Router in a batch", {tim
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")), ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
-  const sent:{text:string;replyTo?:string}[]=[];
+  const sent:{text:string;replyTo?:string;conversationId?:string}[]=[];
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){
     sent.push(i);return{id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent",messageId:"provider-reply"};
   }}]});
