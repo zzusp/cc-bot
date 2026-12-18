@@ -2971,9 +2971,10 @@ export class CCApplication {
       if (selected && selected !== ref.channel) {
         const observedName = row.senderName?.normalize("NFKC").trim();
         if (!name || name !== observedName) return;
-        return selected === fallback ? resolveFallback(name) : this.channels.resolveDirectAssistanceRecipient(selected, name).catch(() => undefined);
+        return selected === fallback && !request.privateOnly
+          ? resolveFallback(name) : this.channels.resolveDirectAssistanceRecipient(selected, name).catch(() => undefined);
       }
-      if (selected === fallback && fallbackRoute?.conversationId && ref.conversationId !== fallbackRoute.conversationId)
+      if (!request.privateOnly && selected === fallback && fallbackRoute?.conversationId && ref.conversationId !== fallbackRoute.conversationId)
         return name && sameName(row.senderName,name) ? resolveFallback(name) : undefined;
       return request.privateOnly || selected === fallback && !!fallback && !fallbackRoute?.conversationId
         ? this.channels.privateRecipient(ref.channel,row.senderId,ref.conversationId) ??
@@ -2983,7 +2984,7 @@ export class CCApplication {
     }
 
     if (!name || name.length > 100 || !task.sources.some(scope => inConversation(scope, source))) return;
-    if (selected && selected === fallback && fallbackRoute?.conversationId) return resolveFallback(name);
+    if (!request.privateOnly && selected && selected === fallback && fallbackRoute?.conversationId) return resolveFallback(name);
     const rooms = task.sources.filter((scope,index,all)=>all.findIndex(other=>inConversation(scope,other))===index);
     const people = new Map<string, AssistanceRecipient>();
     for (const {channel,conversationId} of rooms) {
@@ -3000,8 +3001,15 @@ export class CCApplication {
     if (people.size > 1) return;
     if (people.size === 1) return people.values().next().value;
     const direct = (channel: string) => this.channels.resolveDirectAssistanceRecipient(channel, name).catch(() => undefined);
-    const route = await direct(selected ?? source.channel);
-    return route ?? (!selected && fallback ? await resolveFallback(name) : undefined);
+    const primary = selected ?? source.channel;
+    const route = await direct(primary);
+    if (route || selected) return route;
+    // A ticket adapter need not be a people directory. Resolve through configured
+    // direct-message adapters; never substitute a group for a private request.
+    const directRoutes = (await Promise.all(this.channels.directAssistanceChannels()
+      .filter(channel => channel !== primary).map(direct))).filter((value): value is AssistanceRecipient => !!value);
+    if (directRoutes.length) return directRoutes.length === 1 ? directRoutes[0] : undefined;
+    return fallback ? resolveFallback(name) : undefined;
   }
 
   async #finishLeadMessage(taskId: string, entry: InboxEntry, prior?: ControlLookupResult, incoming?:NativeInquiry) {
@@ -3132,6 +3140,10 @@ export class CCApplication {
       return;
     }
     if (!target) {
+      // A native handoff already carries the exact independently reviewed text.
+      // Without a destination, report the routing fact to the owning Lead rather
+      // than substituting a new outward message to the ticket requester.
+      if (fromLead && approvedAsk !== undefined) return "route-unavailable" as const;
       const blocker = request.recipientName || (request.recipientRef && renewedFrom)
         ? "我还没确认怎么联系这位负责人。麻烦引用一条对方在相关会话里发过的消息，我核对后就能继续跟进。"
         : "我还没确认该找谁处理这件事。麻烦告诉我负责人是谁，或引用一条对方在相关会话里发过的消息，我核对后就能继续跟进。";
@@ -3490,6 +3502,7 @@ export class CCApplication {
       let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; delivery: () => Promise<void> | undefined; close: () => void } | undefined;
       let peerReview: InTurnReview | undefined;
       let usedNativeDraft=false;
+      let assistanceRouteUnavailable=false;
       let reviewAbort: AbortController | undefined;
       const persistWork = (result: RoleResult, verified = true) => {
         if (completed) return;
@@ -3528,9 +3541,9 @@ export class CCApplication {
             const latest=this.ledger.task(task.id);
             const request=approval.disposition.assistance;
             if (!latest?.source || latest.phase!=="running" || latest.requirementEventId!==current.requirementEventId ||
-                !request || !reviewedDisposition(approval.disposition,this.ledger)) return;
-            await this.#assist(latest, latest.source, request, workEventId + ":assistance", traceId,
-              undefined, undefined, true, undefined, approval.text);
+                !request) return;
+            assistanceRouteUnavailable = await this.#assist(latest, latest.source, request, workEventId + ":assistance", traceId,
+              undefined, undefined, true, undefined, approval.text) === "route-unavailable";
           });
         inputs.forEach(noteProgressRequest);
         const linkedImages = await this.#linkedWorkImages(current, inputs);
@@ -3735,7 +3748,7 @@ export class CCApplication {
           return;
         }
         const sentAssistance=dispatchIntent?.received() && peerReview?.handedOffAssistance;
-        if (sentAssistance && this.ledger.receipt(workEventId+":assistance")) {
+        if (sentAssistance && (assistanceRouteUnavailable || this.ledger.receipt(workEventId+":assistance"))) {
           // This exact independently reviewed question was already given to the
           // Router. Later Lead drafts cannot replace its wording or send it again.
           if (sentAssistance.reviewSession && recorded.requirementEventId===current.requirementEventId) {
@@ -3747,6 +3760,7 @@ export class CCApplication {
             if (reviewed.review?.eventId) this.ledger.record(task.id,{kind:"review-disposition",workEventId,reviewId:reviewed.review.eventId,
               requirements,decision:{...sentAssistance.disposition,text:sentAssistance.text},nativeReviewedText:sentAssistance.text});
           }
+          if (assistanceRouteUnavailable) this.#recordUnroutableAssistance(task.id,workEventId,traceId);
           return;
         }
         if (!hasLaterWork() && !recorded.followUp) {
@@ -4315,8 +4329,17 @@ export class CCApplication {
       }
     } else if (delivery.action === "assist" && task.source && delivery.assistance) {
       const approvedAsk=nativeReviewedReply ? requesterReadyText(delivery.text ?? "") : undefined;
-      await this.#assist(judged, task.source, delivery.assistance, work.eventId + ":assistance", traceId, undefined, undefined, true, undefined, approvedAsk);
+      if (await this.#assist(judged, task.source, delivery.assistance, work.eventId + ":assistance", traceId, undefined, undefined, true, undefined, approvedAsk) === "route-unavailable")
+        this.#recordUnroutableAssistance(task.id,work.eventId,traceId);
     }
+  }
+
+  #recordUnroutableAssistance(taskId: string, workEventId: string, traceId?: string) {
+    const task = this.ledger.task(taskId);
+    if (task?.phase !== "running" || task.candidateEventId !== workEventId) return;
+    const detail = "Router could not resolve an authorized destination for the Lead's reviewed assistance. No provider send was attempted.";
+    this.ledger.record(taskId,{id:workEventId+":assistance-route-unavailable",kind:"interrupted",reason:"assistance-failed",detail});
+    this.#event("channel.assistance",detail,"router",taskId,undefined,{traceId,state:"failed"});
   }
 
   #memoryContext(parts: readonly (string | undefined)[]) {
