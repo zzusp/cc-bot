@@ -109,7 +109,7 @@ const decisionSchema = {
   required: ["action"],
   properties: {
     action: { enum: ["reply", "task_progress", "task_verify", "task_message", "work", "control", "close", "follow_up", "assist", "correct", "ignore"] },
-    outline: outlineSchema, text: { type: "string" }, taskId: { type: "string" },
+    outline: outlineSchema, text: { type: "string", description: "For a direct Router answer or a distinct acknowledgment. Do not draft an answer for a message assigned to a Lead." }, taskId: { type: "string" },
     title: { type: "string", description: "New tasks only. A concise description of the actual goal from current and referenced messages. Do not use generic wording such as 这是你的工作 or merely copy an instruction." },
     operationGoal: {enum:["started","verified"], description:"For a Work assignment that explicitly asks you to cause an external effect (not research or status): use started only if the requested end point is initiation; otherwise require verified completion. Omit for a how-to question."},
     updatedTitle: { type: "string", description: "Only with work or controlAction=work on an existing task, when the current request clarifies its vague original title or materially changes its goal. Give a concise standalone title for the same task. Omit for status, ordinary evidence, routine follow-up and rework with unchanged goals." },
@@ -363,6 +363,7 @@ const externalAssistanceGuide = assistanceContentGuide + " Choose the person res
 const replyJudgment = "Read the current message, cited context and prior outcomes together. Answer a direct question, request, needed confirmation or undelivered result. A new request or material change needs handling; a follow-on with nothing new generally needs no reply.";
 const dispatchGuide = [
   replyJudgment, focusedReplyGuide, userAuthorizationGuide,
+  "Choose one owner per message. If you can answer it yourself, choose reply with the outward answer and do not delegate. If the Lead should handle it, choose the relevant Lead action with the original request and needed context; do not draft a parallel answer. An optional new-task acceptance is not the answer.",
   "Use authorized history when an older missing part of the conversation matters. Resolve references across recent messages or attachments. Ask one focused question only when the target remains unclear.",
   "Pass the whole matter to its Lead with the user’s words and relevant facts. Leave execution, content and audience decisions to the Lead. For an explicit request to execute now, select work with taskId and a concrete outcome. Recording, updating, or correcting reusable memory is an action, not a progress inquiry; assign the original Lead to read back and verify the saved entry and report what it records. If it is already correctly saved, verify it without writing a duplicate. Do not rerun the operation being remembered. Use task_verify when a matched task needs actual evidence to answer whether something succeeded or is true now, including a pointed follow-up asking why you have not checked it. For platform or repository research, assign the Lead to check documentation and authenticated sources. Do not answer directly from missing evidence or merely acknowledge a requester-supplied claim; the original Lead should verify before replying. A query-only check may use task_verify even if the previous task is closed; it does not reopen or repeat the original action. When someone follows up asking for a verification result, use task_progress only if a reliable completed check already answers that question. Otherwise use task_verify, even if the earlier task was closed. Use task_message for ambiguous updates. Do not send a direct Router reply as a substitute for the Lead checking the facts of an identified task. This distinction depends on the question and facts, not keywords. When new context resolves an earlier blocker, continue the original task. A changed goal can include updatedTitle for the same task; an update without a changed goal keeps its title.",
   "When the current input provides a native inquiry route for task_progress or task_verify, use it in this routing turn for that decision. Otherwise return a structured routing decision first; do not guess a Lead address. Use the supplied task and channel facts directly. If a matched task needs checks or history, assign its Lead; it may use its own Control. If there is no matching task and a concrete investigation is needed, assign one whole task, not a temporary Router Control.",
@@ -2232,20 +2233,6 @@ export class CCApplication {
     const platformReply=this.channels.usesPlatformReplies(entry.message.channel);
     if (platformReply && ["reply","task_message","task_progress","task_verify"].includes(decision.action))
       decision={...decision,action:"work",instruction:decision.instruction ?? entry.message.text};
-    // For an exact same-conversation task quote, keep an answer with the task
-    // Lead. Router's proposed text is not evidence and cannot replace the
-    // Lead's recorded findings. The Lead still decides what the question means.
-    const asksForTaskStatus = /[?？]/u.test(entry.message.text) &&
-      /(?:没有|了吗|进展|状态|结果|status|progress|done|finished)/iu.test(entry.message.text);
-    const asksForRecordedFinding = /(?:按|根据|依据).{0,72}(?:记录|原结论)|(?:刚才|之前|当时).{0,12}(?:查到|结论|结果)/u.test(entry.message.text) ||
-      /\b(?:from|based on) (?:the )?(?:record|previous result)\b/iu.test(entry.message.text);
-    const answerLead=quote.length===1?quote[0]:!quote.length && !exact.length && asksForRecordedFinding?named:undefined;
-    if (!this.#options.run && !assistanceTask &&
-        (decision.action==="reply" || decision.action==="task_message" && (asksForTaskStatus || asksForRecordedFinding)) &&
-        answerLead?.sessions.work && answerLead.sources.some(ref=>inConversation(ref,sourceOf(entry))) &&
-        (!decision.taskId || decision.taskId===answerLead.id)) {
-      decision={action:"task_progress",taskId:answerLead.id};
-    }
     if (assistanceTask && decision.action !== "ignore") {
       // An exact reply from the notified recipient already has a task; the Router
       // still judges whether the reply is useful or needs any response.

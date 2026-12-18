@@ -283,3 +283,47 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
     assert.ok(ledger.tasks()[0]?.interruption,"the failed assignment remains recoverable on the same task");
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
+
+test("Router's direct reply to a quoted task stays with Router in a batch", {timeout:30000}, async t => {
+  const answer="I meant the previous verification note.";
+  let routed=0, handedToLead=false;
+  const f=await fixture(t,request=>{
+    const last=JSON.stringify(request.messages.at(-1));
+    if(last.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
+    if(last.includes("<event>channel-batch</event>")){
+      routed++;
+      return {type:"tool_use",id:"toolu_quoted_router_choice",name:"StructuredOutput",
+        input:{action:"batch",decisions:[{position:1,decision:{action:"reply",outline:{conclusion:answer},text:answer}},
+          {position:2,decision:{action:"ignore"}}]}};
+    }
+    if(last.includes("assignment-publication")||last.includes("router-inquiry:"))handedToLead=true;
+    return {type:"text",text:"No reply requested."};
+  });
+  const {CCApplication}=await import("../src/application.ts");
+  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
+  const {TaskLedger}=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite")), ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const sent:{text:string;replyTo?:string}[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){
+    sent.push(i);return{id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent",messageId:"provider-reply"};
+  }}]});
+  const app=new CCApplication({...f,channels,ledger});
+  try{
+    const original={channel:"fixture",conversationId:"room",messageId:"origin"};
+    const message={...original,kind:"message" as const,senderId:"owner",revision:"1",occurredAt:Date.now(),text:"Verify the fixture."};
+    store.receive(message);
+    store.acknowledge(store.nextBatch(1).map(x=>x.sequence));
+    ledger.createTask({id:"prior-task",title:"Previous verification",source:original});
+    ledger.record("prior-task",{kind:"link-session",role:"work",sessionId:"318e94be-27a2-4963-ae4c-515eb79ab235"});
+    const incoming={...message,messageId:"follow-up",replyTo:"origin",text:"Which one?"};
+    channels.receive(incoming);
+    channels.receive({...message,messageId:"chatter",text:"Noted."});
+    await app.poll();
+    await app.waitForWork();
+    assert.equal(routed,1);
+    assert.equal(handedToLead,false);
+    assert.deepEqual(sent.map(({text,replyTo})=>({text,replyTo})),[{text:answer,replyTo:"follow-up"}]);
+    assert.equal(store.pendingCount(),0);
+    assert.equal(ledger.tasks().length,1);
+  }finally{await app.close();store.close();ledger.close();}
+});
