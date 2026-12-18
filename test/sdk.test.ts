@@ -649,7 +649,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     const prepared=preparedRouterSend(request,"toolu_route_001");
     if(prepared)return prepared;
     if(current.includes("toolu_route_001"))return {type:"tool_use",id:"toolu_route_end",name:"StructuredOutput",input:{action:"ignore"}};
-    return {type:"tool_use",id:"toolu_route_plan",name:"StructuredOutput",input:{action:"work",title:"Fixture",instruction:"Verify the fixture"}};
+    return {type:"tool_use",id:"toolu_route_plan",name:"StructuredOutput",input:{action:"work",title:"Fixture", text:"好，我来看看",instruction:"Verify the fixture"}};
   });
   const { CCApplication } = await import("../src/application.ts");
   const { ChannelGateway, ChannelStore } = await import("../src/channels/index.ts");
@@ -967,7 +967,7 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
     if(last.includes("toolu_busy_publish_") || last.includes("lead-dispatch:"))
       return {type:"tool_use",id:"toolu_busy_done_"+round,name:"StructuredOutput",input:{action:"ignore"}};
     return {type:"tool_use",id:"toolu_assign_"+round,name:"StructuredOutput",
-      input:{action:"work",...(taskId?{taskId}:{title:"Original task"}),instruction:"Verify independently"}};
+      input:{action:"work",...(taskId?{taskId}:{title:"Original task",text:"好，我来看看"}),instruction:"Verify independently"}};
   });
   const { CCApplication }=await import("../src/application.ts");
   const { ChannelGateway,ChannelStore }=await import("../src/channels/index.ts");
@@ -1990,7 +1990,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       assert.ok(!last.includes(learned));
       routerSawHint = true;
     }
-    return {type:"tool_use",id:"toolu_owned_plan",name:"StructuredOutput",input:{action:"work",...(file&&{resultDelivery:"artifact"}),title:"Verify signed status",instruction:"Check the signed result."}};
+    return {type:"tool_use",id:"toolu_owned_plan",name:"StructuredOutput",input:{action:"work",...(file&&{resultDelivery:"artifact"}),title:"Verify signed status", text:"好，我来看看",instruction:"Check the signed result."}};
   });
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");

@@ -367,7 +367,7 @@ const dispatchGuide = [
   "When the current input provides a native inquiry route for task_progress or task_verify, use it in this routing turn for that decision. Otherwise return a structured routing decision first; do not guess a Lead address. Use the supplied task and channel facts directly. If a matched task needs checks or history, assign its Lead; it may use its own Control. If there is no matching task and a concrete investigation is needed, assign one whole task, not a temporary Router Control.",
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
   "When asked to stop existing work, close the matching tasks without claiming delivery. For correction or recall use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
-  "For new tasks give a short, natural acceptance. Supply any supported completion estimate in expectedAt or estimateMinutes, not as prose in text; the service adds the local time. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
+  "For a new task or assistance request, decide from the conversation whether acknowledging it would help. Consider the likely wait, prior replies and the requester’s preference. Include one short natural sentence in text if useful, otherwise omit text and proceed silently. The service adds the estimated completion time or, if unknown, the next progress check to every acceptance. Supply any supported completion estimate in expectedAt or estimateMinutes, not as prose in text; the service adds the local time. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
   "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record durable user corrections even without a remember request. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
@@ -2361,7 +2361,7 @@ export class CCApplication {
       }
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
       if (!task.source) task = this.ledger.record(task.id, {kind:"add-source",source});
-      task = this.#acknowledgeWork(task, source, operation, decision, traceId);
+      task = this.#acknowledgeWork(task, source, operation, decision, traceId, task.id === operation);
       await this.#assist(task, task.source ?? source, decision.assistance, operation + ":assistance", traceId);
     } else if (decision.action === "close") {
       const blockedReport = formatBlockedReply(decision);
@@ -2460,15 +2460,17 @@ export class CCApplication {
     const expectedAt = Number.isFinite(instant) && (!newAcceptance || instant > now) ? new Date(instant).toISOString()
       : newAcceptance ? task.expectedAt ?? (Number.isFinite(new Date(rough).getTime()) ? new Date(rough).toISOString() : undefined) : undefined;
     // A progress check is a commitment to report, not an invented completion estimate.
-    const checkInAt = newAcceptance && !expectedAt ? task.checkInAt ?? new Date(now + 5 * 60_000).toISOString() : undefined;
     let reply = decision.text?.trim();
-    if (newAcceptance) {
-      if (!reply || /\p{Script=Han}/u.test(reply)) {
-        const body = (reply || "好，我来看看").replace(/[。.!]+$/u, "");
+    const checkInAt = newAcceptance && reply && !expectedAt
+      ? task.checkInAt && Date.parse(task.checkInAt) > now ? task.checkInAt : new Date(now + 5 * 60_000).toISOString()
+      : undefined;
+    if (newAcceptance && reply) {
+      if (/\p{Script=Han}/u.test(reply)) {
+        const body = reply.replace(/[。.!]+$/u, "");
         const join = /[？?！!]$/u.test(body) ? "" : "，";
         if (expectedAt) {
           const time = replyTimeLabel(expectedAt, now);
-          reply = reply?.includes(time) ? reply : body + join + "应该 " + time + " 前能做完。";
+          reply = reply.includes(time) ? reply : body + join + "应该 " + time + " 前能做完。";
         } else if (checkInAt) {
           reply = body + join + replyTimeLabel(checkInAt, now) + " 前跟你说下进展。";
         }

@@ -37,7 +37,7 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
           plan:{kind:"person",assignee:"alice",receiptId,nextStep:"核对剩余摘要",checkAt:"2090-01-01T00:00:00Z"}}});
       }
       if(sys.includes("You are Router"))return last.includes("toolu_publish")
-        ? answer("published",{action:"ignore"}) : answer("assign",{action:"work",title:"核查记录",instruction:"核查记录，完成后安静关闭"});
+        ? answer("published",{action:"ignore"}) : answer("assign",{action:"work",title:"核查记录", text:"好，我来看看",instruction:"核查记录，完成后安静关闭"});
       if(sys.includes("Control's internal publisher")){
         if(all.includes("toolu_clock"))return {type:"text",text:"sent"};
         published++;

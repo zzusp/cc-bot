@@ -648,7 +648,7 @@ test("review failure preserves the task and notifies the original Lead without d
     }
     if (turn.objective.includes("passed temporary review"))
       assert.fail("Unreviewed Work must never reach the delivery decision");
-    return result("router", "", { action: "work", title: "Original task" });
+    return result("router", "", { action: "work", title: "Original task", text:"好，我来看看" });
   });
   f.channels.receive(message("review-source", "Make the change"));
   assert.equal(await f.app.poll(), 1);
@@ -852,7 +852,7 @@ test("progress reports observed Work permission denials without repeating the de
         kind: "time", checkAt: "2027-01-01T12:00:00.000Z", assignee: "Bot", nextStep: "Check whether authorized evidence became available."
       } });
     }
-    if (turn.message === "Start fixture inspection") return result("router", "", { action: "work", title: "Fixture inspection" });
+    if (turn.message === "Start fixture inspection") return result("router", "", { action: "work", title: "Fixture inspection", text:"好，我来看看" });
     assert.match(options.guidance ?? "", /never ask the requester to look for an approval screen or record/i);
     assert.match(options.guidance ?? "", /past denial cannot prove present access/i);
     assert.match(options.guidance ?? "", /distinguish a missing link, a missing identity, a missing permission, and missing data/i);
@@ -1132,7 +1132,7 @@ test("a missing review disposition is recorded once and patrol resumes the saved
         kind: "time", nextStep: "Check the signed acceptance evidence", assignee: "Bot", checkAt: "2030-01-01T09:00:00Z"
       }});
     }
-    return result("router", "", { action: "work", title: "Unfinished review fixture" });
+    return result("router", "", { action: "work", title: "Unfinished review fixture", text:"好，我来看看" });
   });
 
   f.channels.receive(message("review-fixture", "Continue the internal comparison; do not send it."));
@@ -1561,7 +1561,7 @@ test("new task gives an explicit or rough estimate, or a distinct progress check
   const f = await fixture(t, async ({role}, turn) => {
     if (role === "router") return result("router", "", {
       action:"work", taskId:existingTask, title:"A fixture task", instruction:turn.message,
-      ...(turn.message === "With estimate" ? {text:"ok，我来看看到底哪里卡住了。"} : {}),
+      ...(turn.message === "With estimate" ? {text:"ok，我来看看到底哪里卡住了。"} : existingTask || turn.message === "Silent" ? {} : {text:"好，我来看看"}),
       ...(turn.message === "With estimate" ? {expectedAt} : turn.message === "Check log access" ? {estimateMinutes: 3} : {})
     });
     if (role === "work") return result("work", "fixture note");
@@ -1609,6 +1609,12 @@ test("new task gives an explicit or rough estimate, or a distinct progress check
   assert.ok(Date.parse(rough.expectedAt!) >= before + 180_000);
   assert.ok(Date.parse(rough.expectedAt!) <= Date.now() + 180_000);
   assert.equal(rough.checkInAt, undefined);
+  f.channels.receive(message("silent", "Silent"));
+  await f.app.poll(); await f.app.waitForWork();
+  const silent = f.ledger.tasks().find(task => task.source?.messageId === "silent")!;
+  assert.equal(Date.parse(silent.checkInAt!), Date.parse(silent.createdAt) + 300_000);
+  assert.ok(silent.sessions.work);
+  assert.equal(acks().length, 3);
 });
 
 
@@ -2534,7 +2540,7 @@ test("a fresh action does not wait for Control on the superseded disposition", {
 test("a declined or delayed acceptance reply cannot prevent the Lead from starting", {timeout:5000}, async t=>{
   const reviewing=Promise.withResolvers<void>(), started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
   const f=await fixture(t, async (o,turn)=>{
-    if(o.role==="router") return result("router","",{action:"work",title:"Authorized action",instruction:"Run the official client.",operationGoal:"verified",estimateMinutes:4});
+    if(o.role==="router") return result("router","",{action:"work",title:"Authorized action",text:"我来处理。",instruction:"Run the official client.",operationGoal:"verified",estimateMinutes:4});
     if(o.role==="review") return result("review","",{accepted:true,finalApproved:false,reason:"Fixture confirmed an outstanding user action."});
     if(o.readOnlyProgress) return result("lead","",{action:"close",instruction:"Fixture stopped."});
     started.resolve();

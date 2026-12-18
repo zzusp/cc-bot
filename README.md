@@ -2,6 +2,8 @@
 
 CC Bot is a new application that uses the official Claude Agent SDK as its only agent runtime. Router decides what to do. Control gathers facts for it. Work carries out the assignment. Temporary Review can return a result to the same Work session or pass it back to Router. The channel adapters deliver messages and the ledger records what actually happened.
 
+建任务时默认在 5 分钟后检查，有预计完成时间时改用该时间。Router 根据对话决定是否简短回应接手。回应时必须带上预计完成时间，暂时估不准就说明何时反馈进展。静默接手也会记录检查时间，只有确认送达的时间承诺才触发到期反馈。无需新增部署配置。
+
 原生交接时，Lead 随本轮消息收到任务上下文，Review 随送审稿收到原始要求与补充要求。协助到期后，Lead 可查询回复、续办或转请他人。文件只有在声明与审核通过的相对路径、类型都一致时才可交付。详见[模型请求规范](docs/MODEL-REQUEST-BODY.md)。这些变化不需要新的部署参数。
 
 Lead 和临时审核在恢复 SDK 会话时按本轮职责重新生成系统提示，保留原会话历史。只读决策与实际执行可以在同一会话中切换。要求执行时，单独的续办指令不能作为完成证据。无需新增部署配置。

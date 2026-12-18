@@ -368,6 +368,7 @@ export class TaskLedger {
     if (previous) return previous;
     const task: Task = {
       id, title: input.title, phase: "queued", source: input.source,
+      checkInAt: new Date(Date.parse(at) + 5 * 60_000).toISOString(),
       sources: input.source ? [input.source] : [], sessions: {}, createdAt: at, updatedAt: at
     };
     this.#db.prepare("INSERT INTO tasks (id,body) VALUES (?,?)").run(id, JSON.stringify(task));
