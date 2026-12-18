@@ -1970,10 +1970,12 @@ export class CCApplication {
   async #dispatchLead(entry:InboxEntry, candidates:readonly Task[], decision:Decision, traceId:string, publishInTurn?:ReadyLeadPublisher) {
     const source = sourceOf(entry), operation = operationOf(entry);
     const task = decision.taskId ? this.ledger.task(decision.taskId) : this.ledger.task(operation);
-    if (decision.taskId && decision.taskId !== operation && !candidates.some(item=>item.id===decision.taskId)) return false;
+    const inConversationScope=task?.sources.some(ref=>inConversation(ref,source));
+    // The search shortlist is not an authorization list for a task already in this conversation.
+    if (decision.taskId && decision.taskId !== operation && !inConversationScope && !candidates.some(item=>item.id===decision.taskId)) return false;
     if (decision.action !== "work" && !task) return false;
-    if (task && (decision.action==="task_progress" || decision.action==="task_verify") &&
-        !task.sources.some(ref=>inConversation(ref,source))) return false;
+    if (task && (decision.action==="task_progress" || decision.action==="task_verify") && !inConversationScope) return false;
+    const targets=task && inConversationScope && !candidates.some(item=>item.id===task.id) ? [...candidates,task] : candidates;
     if (!this.channels.store.currentControlSource(entry.sequence) || this.channels.store.receipt(operation+":reply")) return false;
     const ref=randomUUID(),suffix=ref.replaceAll("-",""),reference="router-inquiry:"+ref;
     const live = task && this.#liveWork.get(task.id);
@@ -2033,7 +2035,7 @@ export class CCApplication {
       const incoming:NativeInquiry={recipient,reference,signal,routerSessionId,bindContext:turn=>{context=turn;},ready:(arm,wait)=>{onSending=arm;onWait=wait;ready.resolve(true);},received:markReceived,attachments,
         ...(decision.action==="work"&&{bindWorkReply:(workflow:WorkReplyWorkflow)=>{workReply=workflow;},committed:()=>this.channels.acknowledge([entry.sequence]),
           unsentAssignment:()=>senderFinished&&!sent ? {source,revision:entry.message.revision,instruction:decision.instruction??entry.message.text} : undefined})};
-      if (decision.action==="work") running=this.#applyDecision(entry,[...candidates],decision,undefined,incoming);
+      if (decision.action==="work") running=this.#applyDecision(entry,[...targets],decision,undefined,incoming);
       else if (task && decision.action==="task_message") running=this.#finishLeadMessage(task.id,entry,undefined,incoming);
       else if (task) running=this.#trackWork(task.id,async()=>{
         try {
