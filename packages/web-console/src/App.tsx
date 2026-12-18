@@ -7,7 +7,6 @@ import { Badge, Button, EmptyState, IconButton, Logo } from './components/BoardP
 import { Loading, Notice } from './components/Shared';
 import ChatPage, { createDrafts, type Drafts } from './ChatPage';
 import { TaskDetail, TaskList } from './TasksPage';
-import {createTaskInputDrafts} from './task-input-drafts';
 import ChannelsPage from './ChannelsPage';
 import EvolutionPage from './EvolutionPage';
 import {SettingsModal} from './components/SettingsModal';
@@ -76,11 +75,9 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [historyOffset, setHistoryOffset] = useState(0);
   const [sessionIdentity, resetSessionIdentity] = useState(() => ({ csrfToken: session.csrfToken, epoch: 0 }));
-  const [taskInputDrafts, replaceTaskInputDrafts] = useState(createTaskInputDrafts);
-  // 重挂渠道表单与自进化快照，清除旧任务输入作用域；聊天草稿保留。
+  // 重挂渠道表单与自进化快照；聊天草稿保留。
   if (sessionIdentity.csrfToken !== session.csrfToken) {
     resetSessionIdentity({ csrfToken: session.csrfToken, epoch: sessionIdentity.epoch + 1 });
-    replaceTaskInputDrafts(createTaskInputDrafts());
   }
   const olderChats = useResource<Page<RecentConversation>>(historyOffset ? `/recent-conversations?offset=${historyOffset}&limit=20` : null);
   const drawer = useRef<HTMLDialogElement>(null);
@@ -129,7 +126,7 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
     <div className="main-frame" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{workspaceHeader}
       {!!logoutError && <Notice error={logoutError} />}
       <ReadErrorScope key={`${route.pathname}:${sessionIdentity.epoch}`}><div className={`workspace-body${isConversation ? ' conversation-workspace' : ''}`}>{currentChats.error && <Notice read error={currentChats.error} source="/recent-conversations" onRetry={currentChats.refresh}/>}<main id="main-content" tabIndex={-1} className={`main-panel ${isConversation ? 'chat-panel' : section === 'tasks' && id ? 'task-workspace-panel' : section === 'router' && !id ? 'router-workspace-panel' : ''}`}><ReadErrorOutlet/><div className={isConversation ? 'conversation-content' : 'page-content-slot'}><PageBoundary resetKey={route.pathname}>
-        {section === 'chat' ? <ChatPage id={id} drafts={drafts} onAccepted={refresh} /> : section === 'tasks' ? id ? <TaskDetail key={id} id={id} drafts={taskInputDrafts} /> : <TaskList route={route} /> : section === 'router' && !id ? <RouterPage key={sessionIdentity.epoch} overview={overview} /> : section === 'schedules' && !id ? <SchedulesPage key={sessionIdentity.epoch} route={route} /> : section === 'channels' ? <ChannelsPage key={`${sessionIdentity.epoch}:${channelGroup ?? ''}`} id={id} initialChannel={channelGroup ?? undefined} onConversationRenamed={refresh} /> : section === 'feedback' && !id ? <FeedbackPage key={sessionIdentity.epoch}/> : section === 'evolution' && !id ? <EvolutionPage key={sessionIdentity.epoch} route={route} /> : <EmptyState title="页面不存在" action={<a href="#/chat">返回对话</a>} />}
+        {section === 'chat' ? <ChatPage id={id} drafts={drafts} onAccepted={refresh} /> : section === 'tasks' ? id ? <TaskDetail key={id} id={id} /> : <TaskList route={route} /> : section === 'router' && !id ? <RouterPage key={sessionIdentity.epoch} overview={overview} /> : section === 'schedules' && !id ? <SchedulesPage key={sessionIdentity.epoch} route={route} /> : section === 'channels' ? <ChannelsPage key={`${sessionIdentity.epoch}:${channelGroup ?? ''}`} id={id} initialChannel={channelGroup ?? undefined} onConversationRenamed={refresh} /> : section === 'feedback' && !id ? <FeedbackPage key={sessionIdentity.epoch}/> : section === 'evolution' && !id ? <EvolutionPage key={sessionIdentity.epoch} route={route} /> : <EmptyState title="页面不存在" action={<a href="#/chat">返回对话</a>} />}
       </PageBoundary></div></main>
 
       </div></ReadErrorScope>

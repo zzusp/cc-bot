@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { RiArrowRightLine, RiLayoutRightLine } from '@remixicon/react';
 import { ApiError, type Page, type Task } from './api';
 import { dateTime, navigate, textOf, useResource } from './hooks';
@@ -12,8 +12,6 @@ import { taskConclusion, taskConclusionDuration, taskConclusionEntryId } from '.
 import { ContextWindow, type ContextWindowSnapshot } from './components/ContextWindow';
 import { TaskFollowUpTime, TaskOverview } from './components/TaskOverview';
 import { TASK_SIDEBAR_REFRESH_MS } from './task-sidebar-refresh';
-import { TaskInputComposer } from './components/TaskInputComposer';
-import type {TaskInputDrafts} from './task-input-drafts';
 import { taskPresentation, TaskLifecycleStatus, TaskLifecycleGlyph } from './components/TaskState';
 
 const taskListFilters = [
@@ -63,7 +61,7 @@ export function TaskList({ route }: { route: URL }) {
   </div>;
 }
 
-export function TaskDetail({ id, header, drafts }: { id: string; header?: ReactNode; drafts: TaskInputDrafts }) {
+export function TaskDetail({ id, header }: { id: string; header?: ReactNode }) {
   const query = useResource<Task>(`/tasks/${encodeURIComponent(id)}`, TASK_SIDEBAR_REFRESH_MS, {pauseWhenHidden:true,quiet:true});
   const forbidden = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   const [denied, setDenied] = useState(false);
@@ -76,35 +74,13 @@ export function TaskDetail({ id, header, drafts }: { id: string; header?: ReactN
   const task = forbidden || denied ? undefined : query.data;
   const context = useResource<ContextWindowSnapshot>(rail && task && !query.error
     ? `/tasks/${encodeURIComponent(id)}/context-window` : null, task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden:true,quiet:true,refreshKey:task?.session?.sessionId});
-  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(id));
-  const accepted = useRef(draft.accepted);
-  useEffect(() => {
-    if (draft.accepted && draft.accepted !== accepted.current) query.refresh();
-    accepted.current = draft.accepted;
-  }, [draft.accepted, query.refresh]);
-  const writableSession = !query.error && task?.taskId === id && task.session?.sessionId
-    && (!task.session.role || task.session.role === 'execution') && !task.archivedAt && !['archived', 'closed', 'paused'].includes(task.state)
-    && (!task.controlState || ['active', 'completed'].includes(task.controlState)) ? task.session.sessionId : undefined;
   return <div className={`task-workspace${rail ? '' : ' task-rail-hidden'}`}>
     <ConversationFrame label="任务执行记录">
       {header}
       <div className="conversation-tools task-panel-tools"><div className="topbar-actions"><div ref={setCommitStatus} className="execution-sync-status" role="status"/><div className="conversation-search-slot" ref={setSearchToolbar}/><IconButton label={rail ? '隐藏任务面板' : '显示任务面板'} aria-expanded={rail} aria-controls="task-info-panel" onClick={() => setRail(value => !value)}><RiLayoutRightLine size={18} /></IconButton></div></div>
       {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!task} />}
       {!task ? query.loading ? <Loading>正在读取任务…</Loading> : query.error ? null : <EmptyState title="无法读取任务" /> :
-        <div className="task-dialogue"><ExecutionSearchToolbar.Provider value={searchToolbar}><ExecutionHistory key={id} endpoint={`/tasks/${encodeURIComponent(id)}/session`} status={task.session?.status} taskTitle={task.title} taskState={task.state} controlsTarget={null} commitStatusTarget={commitStatus} tokenTarget={tokenTarget} taskError={query.error} taskRetry={query.refresh} conclusion={!query.error ? taskConclusion(task) : null} conclusionEntryId={taskConclusionEntryId(task)} conclusionDuration={taskConclusionDuration(task)} refreshAfterInput={draft.accepted}
-          inputPreviews={!query.error && task.session?.sessionId ? [
-            ...(draft.previews ?? []).filter(value => value.sessionId === task.session?.sessionId),
-            ...(draft.attempt?.sessionId === task.session?.sessionId && draft.attempt ? [{
-              requestId: draft.attempt.requestId, text: draft.attempt.text, createdAt: draft.attempt.createdAt,
-              status: draft.attempt.state === 'sending' ? 'sending' : 'unknown',
-              attachments: draft.attempt.files.map(file => ({name: file.name, mediaType: file.type, bytes: file.size})),
-            }] : []),
-          ].map(value => ({...value, id: `web-input:${value.requestId}`, role: 'user' as const, kind: 'local-task-input', text: value.text.trim() ? value.text : '[附件]'})) : []}
-          onInputsRecorded={requestIds => drafts.update(id, previous => {
-            const previews = previous.previews?.filter(value => !requestIds.has(value.requestId));
-            return previews?.length === previous.previews?.length ? previous : {...previous, previews};
-          })} /></ExecutionSearchToolbar.Provider>
-          <TaskInputComposer taskId={id} sessionId={writableSession} draft={draft} drafts={drafts} />
+        <div className="task-dialogue"><ExecutionSearchToolbar.Provider value={searchToolbar}><ExecutionHistory key={id} endpoint={`/tasks/${encodeURIComponent(id)}/session`} status={task.session?.status} taskTitle={task.title} taskState={task.state} controlsTarget={null} commitStatusTarget={commitStatus} tokenTarget={tokenTarget} taskError={query.error} taskRetry={query.refresh} conclusion={!query.error ? taskConclusion(task) : null} conclusionEntryId={taskConclusionEntryId(task)} conclusionDuration={taskConclusionDuration(task)} /></ExecutionSearchToolbar.Provider>
         </div>}
     </ConversationFrame>
     <aside id="task-info-panel" hidden={!rail} className="task-info-rail" aria-label="任务详情">

@@ -51,7 +51,7 @@ export function executionTurns(messages: Message[], earlierNotLoaded = false): E
         output.push({kind:'standalone', row});
         // Compaction and interruptions split process folds without counting
         // a partial suffix as a complete turn.
-        anchor = message; anchored = message.role === 'user' && message.kind !== 'local-task-input'
+        anchor = message; anchored = message.role === 'user'
           || ['task-result', 'router-reply', 'reply-revision'].includes(message.kind || '');
         continue;
       }

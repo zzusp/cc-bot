@@ -500,7 +500,7 @@ function TurnProcess({turn, focusId, children}: {turn: ExecutionTurn; focusId?: 
   </details>;
 }
 
-export function MessageList({ messages, pending, empty, footer, footerVersion, userLabel = '你', history, presentation = 'chat', older, live, followInput, focusRecord, onRecordUnavailable }: { onRecordUnavailable?: (id: string) => void; focusRecord?: {id: string; version: number}; followInput?: string; live?: ExecutionLive; presentation?: 'chat' | 'execution'; messages: Message[]; pending?: boolean; empty?: ReactNode; footer?: ReactNode; footerVersion?: string | null; userLabel?: string; history?: HistoryReader; older?: OlderHistory }) {
+export function MessageList({ messages, pending, empty, footer, footerVersion, userLabel = '你', history, presentation = 'chat', older, live, focusRecord, onRecordUnavailable }: { onRecordUnavailable?: (id: string) => void; focusRecord?: {id: string; version: number}; live?: ExecutionLive; presentation?: 'chat' | 'execution'; messages: Message[]; pending?: boolean; empty?: ReactNode; footer?: ReactNode; footerVersion?: string | null; userLabel?: string; history?: HistoryReader; older?: OlderHistory }) {
   const disclosures = useRef(new Map<string, boolean>()).current;
   const brand = useAssistantBrand();
   const compact = presentation === 'execution';
@@ -550,7 +550,6 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
   const restoring = useRef<typeof anchor.current>(null);
   const restoreFrame = useRef(0);
   const previousFirst = useRef<string | undefined>(undefined);
-  const previousFollowInput = useRef(followInput);
   useEffect(() => () => cancelAnimationFrame(restoreFrame.current), []);
   const cancelRestore = () => { restoring.current = null; cancelAnimationFrame(restoreFrame.current); };
   const captureAnchor = () => {
@@ -569,12 +568,6 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    if (followInput && followInput !== previousFollowInput.current) {
-      cancelRestore();
-      following.current = true;
-      setShowLatest(false);
-    }
-    previousFollowInput.current = followInput;
     const prepended = previousFirst.current !== undefined && messages.findIndex(message => message.id === previousFirst.current) > 0;
     previousFirst.current = messages[0]?.id;
     if (prepended && !following.current && anchor.current) {
@@ -602,7 +595,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
       else element.scrollTop = saved.scroll + element.scrollHeight - saved.height;
     }
     captureAnchor();
-  }, [signature, pending, footerVersion, followInput]);
+  }, [signature, pending, footerVersion]);
   useEffect(() => {
     const element = ref.current;
     // Collapsed tool runs can turn 200 records into only a few lines. Fill the
@@ -671,7 +664,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
         </article>;
         if (compact && message.kind === 'compaction') return <CompactionRecord key={key} message={message} history={history} onUnavailable={() => onRecordUnavailable?.(message.id)} />;
         return <article data-message-id={message.id} className={`message message-${message.role}${['scheduled-trigger','router-trigger','peer-handoff'].includes(message.kind || '') ? ' message-scheduled' : message.kind === 'task-result' || message.kind === 'router-reply' ? ' execution-result' : ''}${message.transient ? ' pi-live-message' : ''}${message.transient && live?.active && ((message.kind === 'thinking' && live.phase === 'thinking') || (message.kind !== 'thinking' && live.phase === 'text')) ? ' pi-model-streaming' : ''}`} key={key}>
-          {compact ? <div className="execution-message-role"><span className="sr-only">{message.role === 'assistant' ? '助手' : message.senderName || userLabel}</span>{message.kind === 'local-task-input' && message.status && <span className="execution-tool-state">{message.status === 'sending' ? '发送中' : message.status === 'queued' ? '等待执行' : '待核实'}</span>}{message.status && ['error', 'failed', 'aborted', 'length'].includes(message.status) && <span className="execution-tool-state is-error">{states[message.status]?.[0] || message.status}</span>}</div> : <div className="message-meta"><span className={`message-avatar ${message.role === 'assistant' ? 'bot-avatar' : ''}`}>{message.role === 'assistant' ? (brand.icon === 'moon' ? 'N' : brandGlyph(brand.icon)) : (message.senderName?.slice(0, 1) || userLabel.slice(0, 1))}</span>
+          {compact ? <div className="execution-message-role"><span className="sr-only">{message.role === 'assistant' ? '助手' : message.senderName || userLabel}</span>{message.status && ['error', 'failed', 'aborted', 'length'].includes(message.status) && <span className="execution-tool-state is-error">{states[message.status]?.[0] || message.status}</span>}</div> : <div className="message-meta"><span className={`message-avatar ${message.role === 'assistant' ? 'bot-avatar' : ''}`}>{message.role === 'assistant' ? (brand.icon === 'moon' ? 'N' : brandGlyph(brand.icon)) : (message.senderName?.slice(0, 1) || userLabel.slice(0, 1))}</span>
             <strong>{message.role === 'assistant' ? brand.name : (message.senderName || userLabel)}</strong>
             {message.createdAt && <time dateTime={message.createdAt}>{dateTime(message.createdAt)}</time>}
             {message.status && message.status !== 'delivered' && message.status !== 'sent' && <Status value={message.status} />}

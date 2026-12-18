@@ -19,7 +19,7 @@ const emptyWithConclusion = <></>;
 const HistoryMessageList = memo(MessageList);
 
 // 聊天与任务共用连续执行流、提交等待和版本冲突处理。
-export function ExecutionHistory({ endpoint, router = false, sessionKind, commitStatusTarget, status, taskTitle, taskState, controlsTarget, conclusion, conclusionEntryId, conclusionDuration, tokenTarget, taskError, taskRetry, refreshAfterInput, inputPreviews, onInputsRecorded }: { refreshAfterInput?: string; inputPreviews?: Message[]; onInputsRecorded?: (requestIds: Set<string>) => void; tokenTarget?: HTMLElement | null; taskError?: Error | null; taskRetry?: () => void; conclusionDuration?: string | null; conclusionEntryId?: string; conclusion?: string | null; taskTitle?: string; taskState?: string; endpoint: string; router?: boolean; sessionKind?: 'router'; commitStatusTarget?: HTMLElement | null; status?: string; controlsTarget?: HTMLElement | null }) {
+export function ExecutionHistory({ endpoint, router = false, sessionKind, commitStatusTarget, status, taskTitle, taskState, controlsTarget, conclusion, conclusionEntryId, conclusionDuration, tokenTarget, taskError, taskRetry }: { tokenTarget?: HTMLElement | null; taskError?: Error | null; taskRetry?: () => void; conclusionDuration?: string | null; conclusionEntryId?: string; conclusion?: string | null; taskTitle?: string; taskState?: string; endpoint: string; router?: boolean; sessionKind?: 'router'; commitStatusTarget?: HTMLElement | null; status?: string; controlsTarget?: HTMLElement | null }) {
   const routerPage = sessionKind === 'router';
   const query = useExecutionStream(endpoint, routerPage ? 30 : undefined);
   const [focusRecord, setFocusRecord] = useState<{id: string; version: number; scope: string}>();
@@ -37,29 +37,14 @@ export function ExecutionHistory({ endpoint, router = false, sessionKind, commit
     return committed.map(row => row.kind === 'tool-call' && row.callId && clocks.has(row.callId)
       ? {...row, status: 'running', timing: {...row.timing, startedAt: clocks.get(row.callId)}} : row);
   }, [committed, live?.tools]);
-  const recorded = useMemo(() => new Set(committed.flatMap(message => message.role === 'user' && message.requestId ? [message.requestId] : [])), [committed]);
-  const localInputs = useMemo(() => !blocked && !query.error && inputPreviews?.length
-    ? inputPreviews.filter(message => message.requestId && !recorded.has(message.requestId))
-      .map(message => !message.status && !live?.active && (taskState === 'not-running' || taskState === 'queued' || taskState === 'scheduled')
-        ? {...message, status:'queued'} : message)
-    : noMessages, [blocked, query.error, inputPreviews, recorded, live?.active, taskState]);
-  const messages = useMemo(() => !live?.items.length && !localInputs.length ? rendered
-    : [...rendered, ...(live?.items ?? []), ...localInputs], [rendered, live?.items, localInputs]);
-  useEffect(() => {
-    if (!blocked && !query.error && inputPreviews?.some(message => message.requestId && recorded.has(message.requestId))) onInputsRecorded?.(recorded);
-  }, [blocked, query.error, recorded, inputPreviews, onInputsRecorded]);
+  const messages = useMemo(() => live?.items.length ? [...rendered,...live.items] : rendered, [rendered,live?.items]);
   const emptyTitle = sessionKind === 'router' ? '还没有路由记录' : '暂无会话记录';
   const sessionEmpty = !!sessionKind && !query.error && !blocked && (query.data?.status === 'pending' && query.data.reason === 'SESSION_NOT_STARTED' || query.data?.status === 'ready' && query.data.total === 0 && !query.data.items.length && !query.data.live?.items.length && !live?.active && !live?.notice);
   const hasRecords = !blocked && query.data?.status === 'ready' && !!query.data.items.length;
   const readFailed = blocked || !!query.error && !hasRecords || query.data?.status === 'unavailable';
-  const routerCommitWaiting = router && !readFailed && !query.error && !localInputs.length && !hasRecords
+  const routerCommitWaiting = router && !readFailed && !query.error && !hasRecords
     && (query.committing || query.data?.status === 'pending' && query.data.reason === 'SESSION_COMMIT_PENDING');
   const latest = query.refresh;
-  const refreshedInput = useRef(refreshAfterInput);
-  useEffect(() => {
-    if (refreshAfterInput && refreshAfterInput !== refreshedInput.current) latest();
-    refreshedInput.current = refreshAfterInput;
-  }, [refreshAfterInput, latest]);
   const [readerEpoch, setReaderEpoch] = useState(0);
   const searchScope = `${endpoint}:${query.epoch}:${readerEpoch}`;
   const [unavailableSearch, setUnavailableSearch] = useState<{scope: string; ids: Set<string>}>({scope: '', ids: new Set()});
@@ -92,7 +77,7 @@ export function ExecutionHistory({ endpoint, router = false, sessionKind, commit
   const older = useMemo(() => ({hasMore:hasEarlier, loading:query.loadingOlder, error:query.olderError, disabled:hasError, onLoad:query.loadOlder, manual:routerPage}),
     [hasEarlier, query.loadingOlder, query.olderError, hasError, query.loadOlder, routerPage]);
   const footerVersion = !hasError && !query.committing && !query.data?.live?.active ? conclusion : null;
-  const hasConclusion = !!footerVersion && !localInputs.length && query.data?.status === 'ready';
+  const hasConclusion = !!footerVersion && query.data?.status === 'ready';
   // Result messages already carry each committed conclusion, including long paged bodies.
   // Keep the footer only as a fallback for older histories without result messages.
   const footer = useMemo(() => {
@@ -112,14 +97,14 @@ export function ExecutionHistory({ endpoint, router = false, sessionKind, commit
     {!router && !blocked && query.data?.status === 'ready' && query.data.todos && <AgentProgress key={endpoint} items={query.data.todos.items} title={taskTitle} status={taskState} />}
 
     {!blocked && !query.error && query.data?.status === 'ready' && <ExecutionSearch key={`search:${endpoint}:${query.epoch}:${readerEpoch}`} messages={searchable} onLocate={locate} />}
-    {query.loading && !query.data && !localInputs.length ? <Loading>{router ? '正在读取会话记录…' : '正在读取正式执行记录…'}</Loading>
+    {query.loading && !query.data ? <Loading>{router ? '正在读取会话记录…' : '正在读取正式执行记录…'}</Loading>
       : readFailed ? <Notice read source={!query.error ? endpoint : undefined} error={query.error ?? unavailableRecord} title={blocked ? '无权查看会话记录' : sessionKind === 'router' ? '路由记录加载失败' : '执行记录加载失败'} onRetry={query.loading ? undefined : latest} />
       : routerCommitWaiting ? <Loading description="新记录写入后会自动显示。">正在同步路由记录</Loading>
-      : sessionEmpty && !localInputs.length ? <EmptyState title={emptyTitle} />
-      : query.data?.status === 'pending' && !localInputs.length ? <EmptyState title={query.data.reason === 'SESSION_NOT_STARTED' ? router ? emptyTitle : '执行尚未开始' : '执行记录正在提交'} />
+      : sessionEmpty ? <EmptyState title={emptyTitle} />
+      : query.data?.status === 'pending' ? <EmptyState title={query.data.reason === 'SESSION_NOT_STARTED' ? router ? emptyTitle : '执行尚未开始' : '执行记录正在提交'} />
       : <HistoryMessageList key={`messages:${endpoint}:${query.epoch}:${readerEpoch}`} messages={messages} live={live} userLabel="用户" presentation="execution"
         focusRecord={!blocked && !query.error && focusRecord?.scope === searchScope && !excludedSearch.has(focusRecord.id) ? focusRecord : undefined}
-        onRecordUnavailable={onRecordUnavailable} followInput={localInputs.find(message => message.status === 'sending')?.requestId}
+        onRecordUnavailable={onRecordUnavailable}
         older={older} history={history} footerVersion={footerVersion} footer={footer} empty={conclusion ? emptyWithConclusion : historyEmpty} />}
   </div>;
 }
