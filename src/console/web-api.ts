@@ -184,7 +184,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const subscribed = configuredRooms(channel).some(room => room.id === conversationId);
       const connection = options.conversationConnected?.(channel, conversationId);
       const saved = channel === "dingtalk" ? options.dingtalkSubscriptions?.rows().find(row => row.subscription.conversationId === conversationId) : undefined;
-      return { id, channelId: channel, type: roomType(channel, conversationId), name: aliases[id] || saved?.name || roomName(channel, conversationId),
+      return { id, channelId: channel, type: roomType(channel, conversationId), name: (channel === "fixer" && (!aliases[id] || aliases[id] === "Fixer") && conversationId.match(/(?<![A-Z0-9])FX-\d+(?![A-Z0-9])/i)?.[0]?.toUpperCase()) || aliases[id] || saved?.name || roomName(channel, conversationId),
         customName: aliases[id] ?? null, updatedAt: updatedAt === undefined ? undefined : new Date(updatedAt).toISOString(),
         ...(subscribed && { subscriptionState: channels.store.intake(channel).paused ? "paused" : connection === true ? "ready" : connection === false ? "reconnecting" : "unknown" }) };
     });
@@ -484,9 +484,17 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
     }
     if (get && path === "/chat-current") return ok({ conversationId: webRoom, groupId: webKey, channelId: webChannel, customName: (await names())[webKey] ?? null });
     if (get && (path === "/chat" || path === "/recent-conversations")) {
-      const rooms = path === "/recent-conversations" ? (await listRooms()).flatMap(x => x.updatedAt ? [{
-        id: x.id, title: x.name, updatedAt: x.updatedAt, kind: "channel"
-      }] : []) : [];
+      const rooms: {id: string; title: string; updatedAt: string; kind: "web" | "channel" | "channel-group"}[] = [];
+      let fixerUpdatedAt = "";
+      if (path === "/recent-conversations") for (const room of await listRooms()) {
+        if (!room.updatedAt) continue;
+        if (room.channelId === "fixer") {
+          if (room.updatedAt > fixerUpdatedAt) fixerUpdatedAt = room.updatedAt;
+        } else {
+          rooms.push({ id: room.id, title: room.name, updatedAt: room.updatedAt, kind: "channel" });
+        }
+      }
+      if (fixerUpdatedAt) rooms.push({ id: "fixer", title: "Fixer", updatedAt: fixerUpdatedAt, kind: "channel-group" });
       const web = channels.store.conversationSummaries().find(x => x.channel === webChannel && x.conversationId === webRoom);
       if (web) rooms.push({ id: webRoom, title: (await names())[webKey] || "Web", updatedAt: new Date(web.updatedAt).toISOString(), kind: "web" });
       return ok(page(rooms.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)), offset, limit));
