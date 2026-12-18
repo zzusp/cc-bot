@@ -3931,7 +3931,7 @@ export class CCApplication {
             "The host has bound the private account-holder route. The notice directs that holder to the official confirmation page, asks them to verify using the provider's presented information, and does not ask them to return a code."
           ]
         } : interruptedCandidate ? {
-          objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: "Resume the previously received native review handoff."
+          objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: "The previously received native review handoff remains unfinished."
         } : {
           objective: "Independently review the current candidate against the latest user-authorized requirements and actual provider evidence. This is a new candidate; prior verdicts and role-supplied approaches cannot override those requirements.",
           message: original ? original.message.text || (original.message.attachments?.length
@@ -3946,11 +3946,11 @@ export class CCApplication {
             ...deliverable, ...memoryBasis,
             ...(work.permissionDenials?.length ? ["Observed Work SDK permission denials (not approval requests): " + JSON.stringify(work.permissionDenials)] : []),
             ...(current.operationGoal || work.operation?.authorization ? [
-              "Required operation outcome: " + (current.operationGoal ?? "verified"),
-              "This candidate’s operation checkpoint (not the state of an earlier attempt; validate it against this candidate’s native receipts): " + JSON.stringify(operationSummary(work.operation)),
+              "Recorded operation goal: " + (current.operationGoal ?? "verified"),
+              "Current candidate’s recorded operation checkpoint: " + JSON.stringify(operationSummary(work.operation)),
               "Observed native tool receipts for that candidate: " + JSON.stringify(work.toolReceipts ?? []),
               ...challengeEvidence,
-              ...(challengeCanBeApproved ? ["The host has bound the private account-holder route. The fixed message asks the user to open the official confirmation URL, compare the current user-facing code (with the initiating client when required), confirm personally, and reply without returning the code. The host inserts only the observed fields. This is an authorization notification, not a verified sign-in."] : [])
+              ...(challengeCanBeApproved ? ["Private account-holder route verified. Notification type: authorization request; sign-in unverified."] : [])
             ] : []),
             ...(current.operationGoal && !work.operation ? ["No current operation checkpoint is recorded."] : []),
             ...(verificationTrace ? ["Current Lead native evidence file: " + verificationTrace] : []),
@@ -4130,12 +4130,12 @@ export class CCApplication {
         + (judged.resultDelivery ? " A final reply uses the recorded request's delivery mode. Supply the reply text; do not repeat the file path." : verdict.artifact ? " If delivering the checked artifact, use the recorded review artifact." : ""),
       message: original?.message.text || task.title,
       currentFacts: ["Latest Work report: " + work.result, "Review conclusion: " + verdict.reason,
-        ...(judged.operationGoal ? ["Required operation outcome: " + judged.operationGoal,
+        ...(judged.operationGoal ? ["Recorded operation goal: " + judged.operationGoal,
           "Recorded checkpoint: " + JSON.stringify(operationSummary(work.operation)),
           ...(canDeliverOperation ? [] : ["Requested operation outcome is not established by this evidence."])] : []),
         ...(work.permissionDenials?.length ? ["Confirmed Work SDK permission denials (not approval requests): " + JSON.stringify(work.permissionDenials)] : [])],
       evidence: [
-        source ? "Original delivery binding (reply to this message): " + JSON.stringify(source) : describe(judged),
+        source ? "Original message delivery reference: " + JSON.stringify(source) : describe(judged),
         ...(original ? [requestReference(original)] : []),
         ...(progress ? ["Direct request that triggered this Work: " + JSON.stringify({ source: sourceOf(progress), text: progress.message.text })] : []),
         ...(priorFollowUp ? ["Previous follow-up (historical; not active after Work resumed): " + JSON.stringify(priorFollowUp)] : []),
@@ -4446,8 +4446,8 @@ export class CCApplication {
         ...(accountHolderAuthorization ? ["Verified private recipient; provider confirmation presentation: " + accountHolderAuthorization] : []),
         ...(deadline ? ["Deadline shown in the draft: " + replyTimeLabel(deadline)] : []),
         ...(accountHolderAuthorization ? this.#deviceChallengeEvidence(task?.work) : []),
-        ...(task?.operationGoal ? ["Required operation outcome: " + task.operationGoal, "Recorded operation checkpoint: " + JSON.stringify(operationSummary(task.work?.operation))] : []),
-        ...(task?.work ? ["Lead's recorded result (claims must stay within its evidence): " + task.work.result] : []),
+        ...(task?.operationGoal ? ["Recorded operation goal: " + task.operationGoal, "Recorded operation checkpoint: " + JSON.stringify(operationSummary(task.work?.operation))] : []),
+        ...(task?.work ? ["Lead's recorded result: " + task.work.result] : []),
         ...(task?.work?.toolReceipts ? ["Host-observed native tool receipts for that Lead result (not provider outcomes): " + JSON.stringify(task.work.toolReceipts)] : []),
         ...(task?.work?.permissionDenials?.length ? ["SDK-observed permission denials for that result (tool names only): " + JSON.stringify(task.work.permissionDenials.map(item => item.tool))] : [])
       ]
