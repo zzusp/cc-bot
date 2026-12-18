@@ -12,7 +12,7 @@ export const settlementSchema = object({
   },["kind","assignee","nextStep","checkAt"])})
 },["decision"]);
 
-export const settlementGuide = "Return the current decision via StructuredOutput. wait requires update.action follow_up and a time plan (trigger, condition, assignee, nextStep, checkAt with timezone). No outward report for internal waits. For an independently reviewed assistance sent through Router use blocked with a person plan and its exact receiptId. complete requires confirmed reviewed delivery. quiet_close closes without sending. Never repeat a confirmed action.";
+export const settlementGuide = "Return the current decision via StructuredOutput. wait requires update.action follow_up and a time plan (trigger, condition, assignee, nextStep, checkAt with timezone). No outward report for internal waits. For an independently reviewed assistance sent through Router use blocked with a person plan and its exact receiptId. For a partial answer, reuse the preceding confirmed receiptId only for the unanswered part of that same request to the same recipient. complete requires confirmed reviewed delivery. quiet_close closes without sending. Never repeat a confirmed action.";
 
 type Decision = NonNullable<LeadSettlement["decision"]>;
 function fields(value:unknown, keys:string[]):value is Record<string,unknown> {

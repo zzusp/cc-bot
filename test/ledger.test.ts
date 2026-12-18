@@ -492,3 +492,42 @@ test("求助回执和等待计划任意顺序恢复，提前回复、失败、�
     }
   }
 });
+
+test("续等只认上一笔仍有效的求助，同人旧事项、错人、过期和新求助均不能替代",()=>{
+  const db=new TaskLedger(":memory:");
+  try {
+    const checkAt="2090-01-01T00:00:00Z";
+    for(const taskId of ["partial","expired","replaced"]){
+      db.createTask({id:taskId,title:"核对版本和摘要",source});
+      db.record(taskId,{kind:"start",roundId:taskId});
+      const sent=(id:string,deadline=checkAt)=>db.recordReceipt({taskId,id,source,purpose:"assistance",
+        recipientId:"alice",outcome:"sent",messageId:id,assistance:{channel:"demo",conversationId:"room",
+          checkAt:deadline,nextStep:"核对回复"}});
+      const receiptId=taskId+":assistance";
+      const blocked=(id:string,assignee="alice")=>({decision:{kind:"blocked",reason:"缺摘要"},
+        update:{action:"follow_up",plan:{kind:"person",receiptId:id,assignee,nextStep:"查摘要",checkAt}}});
+      sent(taskId+":older");
+      sent(receiptId,taskId==="expired" ? "2020-01-01T00:00:00Z" : checkAt);
+      assert.ok(db.leadResult(taskId,taskId,0,"initial",blocked(receiptId)));
+      assert.equal(db.checkLead(taskId,taskId,0)?.state,"passed");
+      const next=taskId+"-next";
+      db.record(taskId,{kind:"start",roundId:next});
+      if(taskId==="replaced")sent(next+":assistance");
+      assert.equal(db.leadResult(taskId,next,0,"old",blocked(taskId+":older")),false);
+      assert.match(db.task(taskId)!.settlement!.rejection!,/receiptId/);
+      if(taskId==="partial"){
+        db.leadResult(taskId,next,0,"wrong",blocked(receiptId,"bob"));
+        assert.equal(db.task(taskId)?.followUp,undefined);
+        assert.match(db.task(taskId)!.settlement!.rejection!,/assignee/);
+        assert.ok(db.leadResult(taskId,next,0,"fixed",blocked(receiptId)));
+        assert.equal(db.checkLead(taskId,next,0)?.state,"passed");
+        assert.equal(db.leadInput(taskId,next,"answer"),1);
+        assert.ok(db.leadResult(taskId,next,1,"remaining",blocked(receiptId)));
+        assert.equal(db.checkLead(taskId,next,1)?.state,"passed");
+      } else {
+        assert.equal(db.leadResult(taskId,next,0,"stale",blocked(receiptId)),false);
+        assert.equal(db.task(taskId)?.followUp,undefined);
+      }
+    }
+  } finally { db.close(); }
+});
