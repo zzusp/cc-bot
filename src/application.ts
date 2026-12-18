@@ -457,7 +457,7 @@ const batchObjective =
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
 type NativeAssistanceHandoff = { disposition: Decision; text: string; candidate: string; evidence?: string; reviewSession?: string; reason?: string };
-type NativeReport = { route: string; text: string; finalText?: true };
+type NativeReport = { route: string; text: string; final?: true; artifact?: WorkArtifact };
 type InTurnReview = {
   verdictSent?: Promise<void>;
   releaseReviewWait?: () => void;
@@ -504,7 +504,7 @@ function reviewedWorkDraft(team:InTurnReview|undefined) {
     if(draft?.candidate!==team.candidate || !text || !assistance && !report && verdict.finalApproved!==true) return;
     const artifact:WorkArtifact|undefined=typeof draft.artifact?.name==="string" &&
       (draft.artifact.kind==="file" || draft.artifact.kind==="image") ? {name:draft.artifact.name,kind:draft.artifact.kind} : undefined;
-    return {candidate:team.candidate,text,assistance,route,report,artifact,evidence:typeof draft.evidence==="string"?draft.evidence:undefined,
+    return {candidate:team.candidate,text,assistance,route,report,artifact,approvedArtifact:approvedArtifact(artifact,verdict.artifact),evidence:typeof draft.evidence==="string"?draft.evidence:undefined,
       reason:typeof verdict.reason==="string"?verdict.reason:undefined};
   } catch {return;}
 }
@@ -3779,9 +3779,12 @@ export class CCApplication {
               const target=this.#leadDestination(latest,approval.route);
               if (target && this.channels.isReceiveOnly(target.source.channel)) return;
               if (!target) throw new RoleRunError("unavailable-reply-destination");
-              if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation))
-                await this.#reply(target.source,approval.text,operation,latest,false,undefined,traceId,undefined,undefined,false,true,undefined,
-                  !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.finalText);
+              if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation)) {
+                const file=approval.artifact && await this.#artifact(task.id,approval.artifact);
+                if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
+                await this.#reply(target.source,approval.text,operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
+                  !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.final);
+              }
               return;
             }
             const request=approval.disposition.assistance;
@@ -4769,7 +4772,7 @@ export class CCApplication {
   }
 
   async #reply(source: SourceRef, body: ReplyBody, operation: string, task?: Task, delivery = false,
-    file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false, nativeFinalText = false) {
+    file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false, nativeFinal = false) {
     if (this.channels.isReceiveOnly(source.channel))
       return {id:operation,channel:source.channel,conversationId:source.conversationId,state:"failed" as const,reason:"channel-receive-only"};
     let text = typeof body === "string" ? body : body.text;
@@ -4799,13 +4802,14 @@ export class CCApplication {
     }
     if (task) this.ledger.recordReceipt({
       id: operation, taskId: task.id, source, outcome: "unknown", ...(promisedAt && {promisedAt}),
+      ...(nativeFinal && file && {fileAttached:true}),
       ...(delivery && { final: true, workEventId: task.work?.eventId, fileAttached: file !== undefined })
     });
     this.#event("channel.send", "Channel send requested", "router", task?.id, undefined,
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
-      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || nativeFinalText || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
+      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || nativeFinal || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
     });
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
@@ -4815,7 +4819,7 @@ export class CCApplication {
       messageId: receipt.messageId, ...(delivery && { final: true, workEventId: task.work?.eventId, fileAttached: file !== undefined })
     }, true);
     const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
-    this.#observedReceipt(receipt.id, delivery || nativeFinalText ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
+    this.#observedReceipt(receipt.id, delivery || nativeFinal ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
     if (task && !delivery && observed==="sent") this.#settleConfirmedReply(task.id,receipt.id);
     return receipt;
   }
@@ -4833,8 +4837,8 @@ export class CCApplication {
         packets.set(text,accepted);
         const assistance=approval && "disposition" in approval;
         if (assistance) assistanceReceived=false;
-        const finalText=approval && "route" in approval && approval.finalText;
-        const operation=workEventId+(assistance ? ":assistance" : !approval || finalText ? ":delivery" :
+        const final=approval && "route" in approval && approval.final;
+        const operation=workEventId+(assistance ? ":assistance" : !approval || final ? ":delivery" :
           reports++ === 0 ? ":round-outcome" : ":round-outcome:"+id([text]));
         this.#routerPeers.set(text,()=>{
           this.#routerPeers.delete(text);
@@ -4842,7 +4846,7 @@ export class CCApplication {
           if (assistance) assistanceReceived=true;
           this.#event("router.delivery.received","Resident Router received the original Lead's outward message","router",
             taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
-          if (approval && deliver) (finalText ? finalDeliveries : deliveries).push(deliver(approval,operation).catch(error=>{
+          if (approval && deliver) (final ? finalDeliveries : deliveries).push(deliver(approval,operation).catch(error=>{
             this.#event(assistance ? "channel.assistance" : "channel.reply", "Router could not complete the reviewed handoff", "router",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
           }));
           accepted.resolve();
@@ -5061,14 +5065,10 @@ export class CCApplication {
                       (!reply.route || typeof reply.route!=="string" || reply.route!==approved.route))
                     return {decision:"block",reason:"Hand off the approved text and destination unchanged."};
                   if (!approved.report && team.handedOffAssistance) return {decision:"block",reason:"Only a separately reviewed progress update may accompany a pending request for help."};
-                  const owner=this.ledger.task(nativeIntent.taskId);
-                  const destination=owner && this.#destination(owner,reply.route);
-                  // Ordinary reviewed text belongs to Router at receipt, not at task settlement.
-                  // Artifact and verified-operation delivery retain their existing evidence path.
-                  const finalText=owner && !owner.operationGoal && owner.resultDelivery?.kind!=="artifact" && !approved.artifact &&
-                    !this.channels.usesPlatformReplies(owner.source?.channel ?? "");
-                  approval=approved.report ?? (destination && this.channels.isLocalOnly(destination.source.channel)
-                    ? {route:reply.route,text:approved.text} : finalText ? {route:reply.route,text:approved.text,finalText:true} : undefined);
+                  if (approved.artifact && !approved.approvedArtifact)
+                    return {decision:"block",reason:"The attachment in this draft was not approved."};
+                  // A reviewed handoff is a send, independent of how the task will settle.
+                  approval=approved.report ?? {route:reply.route,text:approved.text,final:true,artifact:approved.approvedArtifact};
                   team.approvedRoute=reply.route;
                   message=nativeIntent.reference+"\n"+JSON.stringify({taskId:nativeIntent.taskId,text:approved.text,route:reply.route});
                 }
