@@ -38,6 +38,7 @@ export interface LeadSettlement {
   sessionId?: string;
   resultId?: string;
   decision?: {kind:"wait"|"blocked"|"quiet_close"|"complete"; reason:string};
+  rejection?: string;
   pending?: Extract<FollowUp,{kind:"person"}>;
   waitEventId?: string;
   attempts: number;

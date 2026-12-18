@@ -492,3 +492,37 @@ test("求助回执和等待计划任意顺序恢复，提前回复、失败、�
     }
   }
 });
+
+test("Lead 自选本任务的求助回执，跨轮次、有新求助或原期限已过均按新计划续等",()=>{
+  const db=new TaskLedger(":memory:");
+  try {
+    const checkAt="2090-01-01T00:00:00.000Z";
+    const sent=(taskId:string,id:string,deadline=checkAt)=>db.recordReceipt({taskId,id,source,purpose:"assistance",
+      recipientId:"alice",outcome:"sent",messageId:id,assistance:{channel:"demo",conversationId:"room",
+        checkAt:deadline,nextStep:"核对回复"}});
+    const blocked=(receiptId:string,assignee="alice")=>({decision:{kind:"blocked",reason:"缺摘要"},
+      update:{action:"follow_up",plan:{kind:"person",receiptId,assignee,nextStep:"查摘要",checkAt}}});
+    for(const id of ["t","other"]){
+      db.createTask({id,title:"核对版本和摘要",source});
+      db.record(id,{kind:"start",roundId:id});
+    }
+    sent("other","foreign");
+    sent("t","original","2020-01-01T00:00:00Z");
+    sent("t","t:assistance");
+    db.leadResult("t","t",0,"initial",blocked("t:assistance"));
+    assert.equal(db.checkLead("t","t",0)?.state,"passed");
+    db.record("t",{kind:"start",roundId:"next"});
+    sent("t","next:assistance");
+    assert.equal(db.leadResult("t","next",0,"foreign",blocked("foreign")),false);
+    assert.match(db.task("t")!.settlement!.rejection!,/for this task/);
+    db.leadResult("t","next",0,"wrong",blocked("original","bob"));
+    assert.equal(db.task("t")?.followUp,undefined);
+    assert.match(db.task("t")!.settlement!.rejection!,/assignee/);
+    assert.ok(db.leadResult("t","next",0,"selected",blocked("original")));
+    assert.equal(db.checkLead("t","next",0)?.state,"passed");
+    assert.deepEqual(db.task("t")?.followUp?.plan,blocked("original").update.plan);
+    assert.equal(db.leadInput("t","next","answer"),1);
+    assert.ok(db.leadResult("t","next",1,"remaining",blocked("t:assistance")));
+    assert.equal(db.checkLead("t","next",1)?.state,"passed");
+  } finally { db.close(); }
+});

@@ -467,20 +467,26 @@ export class TaskLedger {
 
   leadResult(taskId:string, roundId:string, inputSeq:number, resultId:string, output:unknown) {
     const parsed=parseSettlement(output);
-    if (!parsed) return false;
     return this.#transaction(()=>{
       const task=this.#requireTask(taskId), s=task.settlement;
       const id="lead-result:"+roundId+":"+resultId;
       if (!s || s.state!=="open" || s.roundId!==roundId || s.inputSeq!==inputSeq ||
           task.requirementEventId!==s.requirement || isTerminal(task) || this.event(id) ||
           task.followUp || s.pending) return false;
+      const reject=(rejection:string)=>{
+        if (s.rejection!==rejection) this.#record(task,{kind:"settlement",value:{...s,rejection}});
+        return false;
+      };
+      if (!parsed) return reject("Invalid decision or missing follow_up plan. Check kind, required fields and checkAt with timezone.");
       const {plan,decision}=parsed;
-      const assistanceId=roundId+":assistance";
-      const receipt=this.receipt(assistanceId);
-      if (plan && !this.canScheduleFollowUp(plan)) return false;
-      if (plan?.kind==="time" && (!validTimedCondition(plan) || receipt && !inputSeq)) return false;
-      if (plan?.kind==="person" && (plan.receiptId!==assistanceId || receipt?.outcome==="failed")) return false;
-      const value={...s,decision,resultId};
+      if (plan && !this.canScheduleFollowUp(plan)) return reject("Invalid follow-up or checkAt is not in the future.");
+      if (plan?.kind==="time" && !validTimedCondition(plan)) return reject("Missing time trigger or condition.");
+      // Lead 选择续等哪一笔求助，账本只按提交的 ID 查证投递事实。
+      const receipt=plan?.kind==="person" ? this.receipt(plan.receiptId) : undefined;
+      if (receipt && (receipt.taskId!==taskId || receipt.purpose!=="assistance"))
+        return reject("receiptId is not an assistance receipt for this task.");
+      if (receipt?.outcome==="failed") return reject("Assistance delivery failed.");
+      const value={...s,decision,resultId,rejection:undefined};
       if (plan?.kind==="person") value.pending=plan;
       if (plan?.kind==="time") {
         value.waitEventId=id+":wait";
@@ -502,7 +508,8 @@ export class TaskLedger {
         Date.parse(plan.checkAt)>Date.now()) {
       value.waitEventId="lead-result:"+s.roundId+":"+s.resultId+":wait";
       this.#record(task,{kind:"follow-up",id:value.waitEventId,plan},receipt);
-    }
+    } else value.rejection=target!==plan.assignee ? "assignee does not match the assistance recipient." :
+      "Assistance is not confirmed with a valid deadline and future checkAt.";
     this.#record(task,{kind:"settlement",value});
   }
 
@@ -519,6 +526,7 @@ export class TaskLedger {
         // 只在发送路径已结束后验收。无投递记录的计划不能永远等一张不存在的回执。
         if (this.receipt(s.pending.receiptId)?.outcome==="unknown") return;
         delete value.pending;
+        value.rejection="No delivery receipt for the submitted assistance receiptId.";
       }
       else if (task.followUp && task.followUp.eventId===s.waitEventId && !task.interruption ||
           s.decision?.kind==="quiet_close" && task.closure ||
@@ -1085,7 +1093,7 @@ export class TaskLedger {
           if ((receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined)) !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
           if (!assistanceDeadline(receipt.assistance?.checkAt)) throw new Error("Assistance requires a recorded deadline");
           // 首次等待沿用发送期限。原 Lead 根据后续回复决定的复核时间独立保留。
-          if (receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);
+          if (!task.settlement && receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);
           delete task.expectedAt;
           delete task.checkInAt;
           if (task.interruption?.reason === "assistance-failed" || task.interruption?.eventId === assistanceBreakpointId(plan.receiptId)) task.interruption = undefined;

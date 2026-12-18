@@ -17,12 +17,25 @@ const answer=(id:string,input:object)=>tool(id,"StructuredOutput",input);
 for (const mode of ["timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart"]) {
   test("Lead settlement "+mode,{timeout:80000},async t=>{
     let lead="",published=0,repairs=0,received=0,leaf=false;
+    let continued="",partial=0;
     const gate=Promise.withResolvers<void>();
     const reminder=Promise.withResolvers<void>();
     const f=await fixture(t,body=>{
       const sys=JSON.stringify(body.system),last=JSON.stringify(body.messages.at(-1)),all=JSON.stringify(body.messages);
       const send=preparedRouterSend(body,"toolu_publish");
       if (send) {lead=send.input.to;return send;}
+      if(continued && sys.includes("You are Router") && last.includes("版本已确认") && !last.includes("toolu_publish"))
+        return answer("continue"+partial,{action:"work",taskId:continued,instruction:"版本已确认，继续等原求助中缺少的摘要"});
+      if(continued && !sys.includes("You are Router")){
+        const fixing=last.includes("No delivery receipt for the submitted assistance receiptId");
+        if(fixing) {
+          assert.ok(last.includes("interrupted:assistance"));
+          repairs++;
+        }
+        const receiptId=partial===2 && !fixing ? "other:assistance" : "interrupted:assistance";
+        return answer("partial"+partial+repairs,{decision:{kind:"blocked",reason:"原求助只答了一部分"},update:{action:"follow_up",
+          plan:{kind:"person",assignee:"alice",receiptId,nextStep:"核对剩余摘要",checkAt:"2090-01-01T00:00:00Z"}}});
+      }
       if(sys.includes("You are Router"))return last.includes("toolu_publish")
         ? answer("published",{action:"ignore"}) : answer("assign",{action:"work",title:"核查记录",instruction:"核查记录，完成后安静关闭"});
       if(sys.includes("Control's internal publisher")){
@@ -141,6 +154,27 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
           assert.equal(repairs,1);
           assert.equal(sends.length,1);
           assert.match(sends[0]!,/:ack$/);
+          continued=task.id;
+          for(partial of [1,2]){
+            const before=row()!;
+            channels.receive({channel:"fixture",conversationId:"room",messageId:"partial"+partial,senderId:"requester",
+              kind:"message",revision:"1",occurredAt:Date.now(),text:"版本已确认，摘要还没给，接着等。"+partial});
+            await app.poll();await app.waitForWork();
+            const after=row()!;
+            assert.notEqual(after.settlement?.roundId,before.settlement?.roundId);
+            assert.equal(after.settlement?.state,"passed",JSON.stringify(after.settlement));
+            assert.equal(after.settlement.attempts,partial-1);
+            assert.equal(after.sessions.work,task.sessions.work);
+            assert.equal(after.settlement.rejection,undefined);
+            const due=ledger.nextDue("2090-01-01T00:00:00Z");
+            assert.equal(due?.id,"follow-up:"+after.followUp?.eventId);
+            assert.equal(after.interruption,undefined);
+            assert.notEqual(after.followUp?.eventId,before.followUp?.eventId);
+            assert.equal(after.followUp?.plan.kind,"person");
+            assert.equal(after.followUp.plan.receiptId,"interrupted:assistance");
+            assert.equal(ledger.tasks().length,1);
+            assert.ok(sends.every(id=>id.endsWith(":ack")));
+          }
           return;
         }
         if(mode==="timer"){
