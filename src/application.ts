@@ -1792,7 +1792,7 @@ export class CCApplication {
     if (pending) this.ledger.recordReceipt({
       ...pending, outcome: state, messageId: receipt.messageId, at: undefined
     });
-    this.#observedReceipt(receipt.id, receipt.id.endsWith(":ack") ? "ack" : "reply", state, pending?.taskId);
+    this.#observedReceipt(receipt.id, receipt.id.endsWith(":delivery") ? "delivery" : receipt.id.endsWith(":ack") ? "ack" : "reply", state, pending?.taskId);
   }
 
   async waitForControl() {
@@ -3767,7 +3767,7 @@ export class CCApplication {
               if (!target) throw new RoleRunError("unavailable-reply-destination");
               if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation))
                 await this.#reply(target.source,approval.text,operation,latest,false,undefined,traceId,undefined,undefined,false,true,undefined,
-                  !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true);
+                  !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.finalText);
               return;
             }
             const request=approval.disposition.assistance;
@@ -4755,7 +4755,7 @@ export class CCApplication {
   }
 
   async #reply(source: SourceRef, body: ReplyBody, operation: string, task?: Task, delivery = false,
-    file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false) {
+    file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false, nativeFinalText = false) {
     if (this.channels.isReceiveOnly(source.channel))
       return {id:operation,channel:source.channel,conversationId:source.conversationId,state:"failed" as const,reason:"channel-receive-only"};
     let text = typeof body === "string" ? body : body.text;
@@ -4791,7 +4791,7 @@ export class CCApplication {
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
-      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
+      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || nativeFinalText || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
     });
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
@@ -4801,7 +4801,7 @@ export class CCApplication {
       messageId: receipt.messageId, ...(delivery && { final: true, workEventId: task.work?.eventId, fileAttached: file !== undefined })
     }, true);
     const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
-    this.#observedReceipt(receipt.id, delivery ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
+    this.#observedReceipt(receipt.id, delivery || nativeFinalText ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
     return receipt;
   }
 
