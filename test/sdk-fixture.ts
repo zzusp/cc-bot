@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>, options?: { skipThreadPublisher?: boolean; alterThreadDraft?: boolean }) {
+export async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>, options?: { skipThreadPublisher?: boolean; alterThreadDraft?: boolean; customReplyReview?: boolean }) {
   const dataDir = await mkdtemp(join(await realpath(tmpdir()), "cc-bot-sdk-"));
   const workspace = join(dataDir, "work");
   await mkdir(workspace);
@@ -32,7 +32,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
       const incoming = JSON.stringify(body.system);
       const transportOnly = /You are (?:Lead|Review)\x27s internal publisher/.test(incoming);
       const directThread = current.includes("Native Thread handoff to ") || current.includes('toolu_direct_thread');
-      const output = directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft) : transportOnly && !options?.skipThreadPublisher ? fixtureThreadPeer(current) : isReplyReview && !incoming.includes('reply-verdict:') ? fixtureReplyReview(body) : response(body, n);
+      const output = directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft) : transportOnly && !options?.skipThreadPublisher ? fixtureThreadPeer(current) : isReplyReview && !options?.customReplyReview && !incoming.includes('reply-verdict:') ? fixtureReplyReview(body) : response(body, n);
       const { inputTokens, hold, wait, ...content } = output;
       if (wait) await wait;
       const textBlock = content.type === "text";
@@ -90,7 +90,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
 
 function fixtureReplyReview(body: any): Record<string, any> {
   const names = (body.tools ?? []).map((tool: {name:string}) => tool.name);
-  assert.ok(!names.some((name: string) => ["Bash","Write","SendMessage"].includes(name)), "Unexpected reply-review tools: " + names.join(", "));
+  assert.ok(!names.some((name: string) => ["Bash","Write","Edit"].includes(name)), "Unexpected reply-review tools: " + names.join(", "));
   const current = JSON.stringify(body.messages.at(-1));
   if (current.includes("Structured output provided successfully")) return { type:"text", text:"Reply checked." };
   const contents = body.messages.at(-1)?.content;

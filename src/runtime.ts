@@ -81,6 +81,7 @@ export interface SessionOptions {
   nativeReplyPeer?: boolean;
   liveVerification?: boolean;
   replyReview?: boolean;
+  reviewRouterQuestion?: boolean;
   reviewScope?: "outward"|"memory";
   role: Role;
   workspace: string;
@@ -104,22 +105,23 @@ export interface SessionOptions {
 }
 
 export function buildSessionOptions({
-  role, workspace, dataDir, model, effort, resume, forkSession, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readAttachments, nativeReplyPeer, liveVerification, replyReview, reviewScope, resources, hooks, agents, guidance
+  role, workspace, dataDir, model, effort, resume, forkSession, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readAttachments, nativeReplyPeer, liveVerification, replyReview, reviewRouterQuestion, reviewScope, resources, hooks, agents, guidance
 }: Omit<SessionOptions, "input">): Options {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
   }
   const { CC_BOT_OPENAI_BRIDGE_TOKEN: _bridgeToken, CC_BOT_GITHUB_READ_TOKEN_FILE: githubReadTokenFile, ...sessionEnv } = env;
   const memoryOnly=reviewScope==="memory";
-  const githubCredential = !memoryOnly && role !== "router" && !relayOnly && (liveVerification || !readOnlyProgress && !replyReview && !reviewScope)
+  const outwardOnly = replyReview || reviewScope === "outward";
+  const githubCredential = !memoryOnly && role !== "router" && !relayOnly && (liveVerification || outwardOnly || !readOnlyProgress && !reviewScope)
     ? loadGitHubReadCredential(githubReadTokenFile) : undefined;
   const profile = roles[role];
   const hasGitHubBearer = !!(sessionEnv.GH_TOKEN || sessionEnv.GITHUB_TOKEN);
   const githubCapability = githubCredential ? "Current connected capability: authenticated GitHub read-only MCP is configured in this session (get_file_contents, issue_read, pull_request_read and actions_list). Use it first for repository work, including private repositories. Missing git or gh does not prevent this access. An anonymous 404 is not an access check. Report what the authenticated request actually returned." :
     !memoryOnly && hasGitHubBearer && role !== "router" && (!readOnlyProgress || liveVerification) && (!replyReview || liveVerification)
       ? "Current runtime capability: an authenticated GitHub credential is available through environment variables. For authorized repository reads, use the official authenticated GitHub API with that existing credential if a native GitHub tool is not available. Do not read out, log, or copy the credential. An anonymous 404 is not an access check." : undefined;
-  const outwardOnly = replyReview || reviewScope === "outward";
   const githubTools = githubCredential ? githubReadTools.map(tool => `mcp__${githubReadServer}__${tool}`) : [];
+  const replyEvidenceTools = ["Read", "Glob", "Grep", ...githubTools];
   const progressTools = nativeReplyPeer ? ["Agent", ...peer, ...(readAttachments ? ["Read"] : [])] : ["Agent"];
   const verificationTools = ["Read","Glob","Grep","Bash",...(nativeReplyPeer ? peer : []),...githubTools];
   const secretReadRules = githubReadTokenFile && isAbsolute(githubReadTokenFile)
@@ -129,7 +131,7 @@ export function buildSessionOptions({
     ? "You are the original Thread teammate in a send-only turn. Use your own conversation history to write the peer handoff. Call native SendMessage to the specified teammate. Do not repeat the operation or request tools other than SendMessage."
     : relayOnly
     ? "You are " + ({work:"Lead",review:"Review",control:"Control",router:"Router"} as const)[role] + "'s internal publisher. The application selected the internal recipient. Call SendMessage with the supplied recipient and handoff reference, then stop after the native tool result."
-    : [memoryOnly ? "Independently extract durable knowledge from supplied evidence. Only inspect shared Markdown. Return the structured decision." : outwardOnly ? "You are the independent outward reply reviewer. Challenge the exact draft against the facts. Return only a verdict and concrete findings. Never write a replacement reply. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts to decide the next step. Do not execute business actions or contact the channel during this decision." : profile.instructions, compactionGuidance(role), githubCapability, guidance].filter(Boolean).join("\n");
+    : [memoryOnly ? "Independently extract durable knowledge from supplied evidence. Only inspect shared Markdown. Return the structured decision." : outwardOnly ? "You are the independent outward reply reviewer. Challenge the exact draft against the facts. When a material claim is not supported by what you were given, check the relevant authorized original record yourself with the available read-only tools before deciding. If the record already settles it, do not repeat the check. If you cannot verify it, say exactly what you tried and what remains unsupported. Return only a verdict and concrete findings. Never write a replacement reply. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts to decide the next step. Do not execute business actions or contact the channel during this decision." : profile.instructions, compactionGuidance(role), githubCapability, guidance].filter(Boolean).join("\n");
   return {
     cwd: workspace,
     env: { ...sessionEnv, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
@@ -139,11 +141,11 @@ export function buildSessionOptions({
       ...["Read", "Edit", "Write", "Grep"].map(tool => tool + "(" + join(dataDir, "credentials.model-settings.json").replaceAll("\\", "/") + ")")
     ] } },
     ...(resources && { plugins: resources.plugins, skills: resources.skills }),
-    ...(!outwardOnly && resources && { additionalDirectories: resources.additionalDirectories }),
+    ...(!relayOnly && resources && { additionalDirectories: resources.additionalDirectories }),
     // The current role settings are supplied separately even for a resumed SDK session.
     systemPrompt: { type: "preset", preset: "claude_code", append: instructions, snapshot: false },
-    tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : nativeReplyPeer ? [...peer] : ["StructuredOutput"]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
-    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : nativeReplyPeer ? [...peer] : []) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel),
+    tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : [...(reviewRouterQuestion ? ["SendMessage"] : []), "StructuredOutput"])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
+    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : reviewRouterQuestion ? ["SendMessage"] : [])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel),
       ...githubTools],
     ...(githubCredential && {
       mcpServersDelivery: "initialize", // Keep HTTP credentials out of argv and the subprocess environment.
