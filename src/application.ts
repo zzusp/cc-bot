@@ -2826,7 +2826,9 @@ export class CCApplication {
   #assistanceDeliveryFact(taskId: string): string {
     const attempts = this.ledger.recentAssistanceReceipts(taskId).map(receipt => {
       const {outcome, channelState, at, messageId} = this.#receiptEvidence(receipt);
-      return {channel:receipt.assistance?.channel, outcome, channelState, at, confirmed:outcome==="sent" && !!messageId};
+      return {receiptId:receipt.id,assignee:receipt.recipientId ?? receipt.assistance?.conversationId,
+        nextStep:receipt.assistance?.nextStep,checkAt:receipt.assistance?.checkAt,
+        channel:receipt.assistance?.channel, outcome, channelState, at, confirmed:outcome==="sent" && !!messageId};
     });
     return attempts.length
       ? "Recorded Router assistance delivery attempts: " + JSON.stringify(attempts)
@@ -3468,8 +3470,7 @@ export class CCApplication {
       this.#closeQuietly(task);
       const checked=this.ledger.checkLead(taskId,round,s.inputSeq);
       if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
-      const help=this.ledger.receipt(round+":assistance") ??
-        (s.previousAssistanceId ? this.ledger.receipt(s.previousAssistanceId) : undefined);
+      const help=this.ledger.receipt(s.pending?.receiptId ?? round+":assistance");
       if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result") return;
       if (help?.outcome==="unknown" || this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
           this.ledger.finalReceiptsForWork(round).some(r=>r.outcome==="unknown")) return;
@@ -3484,8 +3485,7 @@ export class CCApplication {
         currentFacts:[s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
           ...(claim.rejection ? [claim.rejection] : []),
           "No active follow-up. Current time: "+new Date().toISOString(),
-          ...(help ? [JSON.stringify({receiptId:help.id,outcome:help.outcome,assignee:help.recipientId??help.assistance?.conversationId,
-            request:help.assistance?.requestText,nextStep:help.assistance?.nextStep,checkAt:help.assistance?.checkAt})] : [])]
+          this.#assistanceDeliveryFact(taskId)]
       },{taskId,traceId:claim.claimed,ledgerReminder:true,resume:s.sessionId,readOnlyProgress:true,
         schema:settlementSchema,guidance:settlementGuide}).catch(error=>{
           // SDK 内部重试耗尽只结束当前一次补做，不把断网或限额当作业务失败。
@@ -3507,7 +3507,7 @@ export class CCApplication {
       if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
       const live=this.#liveWork.get(task.id);
       const ref="ledger-notice:"+s.roundId+":"+s.inputSeq;
-      const pending=this.ledger.receipt(s.roundId+":assistance");
+      const pending=this.ledger.receipt(s.pending?.receiptId ?? s.roundId+":assistance");
       if (pending?.outcome==="unknown") {
         if (now-Date.parse(pending.at)>=60000) void this.#reportTaskBlockage(task,ref,"求助投递结果仍未确认");
         continue;
@@ -4998,7 +4998,6 @@ export class CCApplication {
       let inputSeq=0;
       let terminal:{id:string;seq:number;output:unknown}|undefined;
       const round=input.settlementRound;
-      const previousHelp=round && input.taskId && this.ledger.task(input.taskId)?.settlement?.previousAssistanceId;
       const advance=(inputId:string,waitId?:string)=>{
         if (!round || !input.taskId) return;
         const seq=this.ledger.leadInput(input.taskId,round,inputId,waitId);
@@ -5023,8 +5022,7 @@ export class CCApplication {
             role === "router" && batchObjective,
             role === "router" && "Event channel-batch is a numbered optional batch, not another user request. Event assignment-publication contains only a ready destination and firstLine. Use native SendMessage with those values; the referenced packet contains the original message. Return ignore after transmission. Event reply-revision contains the original request and an independent finding: revise the Router draft, do not delegate. Event control-result or reviewed-result carries the completed facts, not a new request. route on a current user message is an available native inquiry target for task_progress or task_verify; use firstLine then JSON {action,taskId} when taking that route. For a ledger-notice, use the recorded facts rather than treating them as execution instructions.",
             workTaskId && assignmentContinuityGuide, workTaskId && !input.readOnlyProgress && !input.liveVerification && leadTaskRecordGuide(join(workspace, leadTaskRecordName)), input.guidance,
-            round && settlementGuide+" Current assistance receiptId: "+round+":assistance.",
-            previousHelp && "Preceding person wait receiptId: "+previousHelp].filter(Boolean).join("\n"),
+            round && settlementGuide+" Current assistance receiptId: "+round+":assistance. This ID is for a new send only. For an existing request select its recorded receiptId."].filter(Boolean).join("\n"),
           indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         agents: workTaskId ? { [workControlAgent]: {

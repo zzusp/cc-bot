@@ -454,13 +454,12 @@ export class TaskLedger {
       const id="lead-input:"+roundId+":"+inputId;
       if (!s || s.roundId!==roundId || s.state==="cancelled" || isTerminal(task) || this.event(id) ||
           waitId && task.followUp?.eventId!==waitId) return;
-      const previousAssistanceId=task.followUp?.plan.kind==="person" ? task.followUp.plan.receiptId : undefined;
       if (task.followUp) {
         this.#acknowledgeDue("follow-up:"+task.followUp.eventId,timestamp());
         this.#record(task,{kind:"follow-up",plan:null});
       }
       const value:LeadSettlement={roundId,sessionId:s.sessionId,requirement:task.requirementEventId,
-        inputSeq:s.inputSeq+1,attempts:0,state:"open",previousAssistanceId};
+        inputSeq:s.inputSeq+1,attempts:0,state:"open"};
       this.#record(task,{id,kind:"settlement",value});
       return value.inputSeq;
     });
@@ -480,23 +479,13 @@ export class TaskLedger {
       };
       if (!parsed) return reject("Invalid decision or missing follow_up plan. Check kind, required fields and checkAt with timezone.");
       const {plan,decision}=parsed;
-      const assistanceId=roundId+":assistance";
-      let receipt=this.receipt(assistanceId);
       if (plan && !this.canScheduleFollowUp(plan)) return reject("Invalid follow-up or checkAt is not in the future.");
-      if (plan?.kind==="time" && (!validTimedCondition(plan) || receipt && !inputSeq))
-        return reject("A time plan requires an independent timed event and cannot replace a pending assistance.");
-      if (plan?.kind==="person") {
-        // 仅允许续等刚被本次输入消费的求助。新求助优先，不能按人遍历历史回执。
-        if (plan.receiptId!==assistanceId) {
-          if (receipt || plan.receiptId!==s.previousAssistanceId)
-            return reject("receiptId does not match the current assistance or the preceding person wait.");
-          receipt=this.receipt(plan.receiptId);
-          if (receipt?.taskId!==taskId || receipt.purpose!=="assistance" || receipt.outcome!=="sent" ||
-              !receipt.messageId || !receipt.assistance || !(Date.parse(receipt.assistance.checkAt)>Date.now()))
-            return reject("Previous assistance is unconfirmed or its deadline has passed.");
-        }
-        if (receipt?.outcome==="failed") return reject("Assistance delivery failed.");
-      }
+      if (plan?.kind==="time" && !validTimedCondition(plan)) return reject("Missing time trigger or condition.");
+      // Lead 选择续等哪一笔求助，账本只按提交的 ID 查证投递事实。
+      const receipt=plan?.kind==="person" ? this.receipt(plan.receiptId) : undefined;
+      if (receipt && (receipt.taskId!==taskId || receipt.purpose!=="assistance"))
+        return reject("receiptId is not an assistance receipt for this task.");
+      if (receipt?.outcome==="failed") return reject("Assistance delivery failed.");
       const value={...s,decision,resultId,rejection:undefined};
       if (plan?.kind==="person") value.pending=plan;
       if (plan?.kind==="time") {
@@ -962,7 +951,6 @@ export class TaskLedger {
         return;
       case "start":
         task.settlement=event.roundId ? {roundId:event.roundId,requirement:task.requirementEventId,
-          previousAssistanceId:task.followUp?.plan.kind==="person" ? task.followUp.plan.receiptId : undefined,
           inputSeq:0,attempts:0,state:"open"} : undefined;
         delete task.candidateEventId;
         if (isTerminal(task)) throw new Error("Resume the closed task before starting");
@@ -1105,7 +1093,7 @@ export class TaskLedger {
           if ((receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined)) !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
           if (!assistanceDeadline(receipt.assistance?.checkAt)) throw new Error("Assistance requires a recorded deadline");
           // 首次等待沿用发送期限。原 Lead 根据后续回复决定的复核时间独立保留。
-          if (receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);
+          if (!task.settlement && receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);
           delete task.expectedAt;
           delete task.checkInAt;
           if (task.interruption?.reason === "assistance-failed" || task.interruption?.eventId === assistanceBreakpointId(plan.receiptId)) task.interruption = undefined;

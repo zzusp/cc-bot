@@ -27,12 +27,12 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
       if(continued && sys.includes("You are Router") && last.includes("版本已确认") && !last.includes("toolu_publish"))
         return answer("continue"+partial,{action:"work",taskId:continued,instruction:"版本已确认，继续等原求助中缺少的摘要"});
       if(continued && !sys.includes("You are Router")){
-        const fixing=last.includes("No valid settlement");
+        const fixing=last.includes("No delivery receipt for the submitted assistance receiptId");
         if(fixing) {
           assert.ok(last.includes("interrupted:assistance"));
           repairs++;
-        } else assert.ok(sys.includes("Preceding person wait receiptId: interrupted:assistance"));
-        const receiptId=partial===2 && !last.includes("receiptId does not match") ? "other:assistance" : "interrupted:assistance";
+        }
+        const receiptId=partial===2 && !fixing ? "other:assistance" : "interrupted:assistance";
         return answer("partial"+partial+repairs,{decision:{kind:"blocked",reason:"原求助只答了一部分"},update:{action:"follow_up",
           plan:{kind:"person",assignee:"alice",receiptId,nextStep:"核对剩余摘要",checkAt:"2090-01-01T00:00:00Z"}}});
       }

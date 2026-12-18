@@ -92,7 +92,7 @@ test("Lead checks external dependencies and expiry before waiting, including rea
     assert.match(work,/Independent event or agreed checkpoint:.*explicit appointment/);
     assert.match(work,/Human action:.*fewest people.*responsibilities/);
     assert.match(work,/identity, authority, channel and conversation/);
-    assert.match(work,/partial answer.*same outstanding request and recipient/);
+    assert.match(work,/partial answer.*confirmed receipt even across rounds/);
     assert.match(work,/reply deadline from your next check/);
   }
   assert.doesNotMatch(formatRoleGuidance({role:"review"}),/Lead follow-up checklist/);
