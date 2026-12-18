@@ -9,15 +9,21 @@ export function attachmentKey(source: AttachmentSource, directory?: string): str
   ])).digest("hex");
 }
 
-function suffix(attachment: Attachment, data: Uint8Array): string {
+export function imageMediaType(data: Uint8Array) {
   const header = Buffer.from(data.subarray(0, 12));
   const signature = header.toString("hex");
-  if (signature.startsWith("89504e470d0a1a0a")) return ".png";
-  if (signature.startsWith("ffd8ff")) return ".jpg";
-  if (header.subarray(0, 6).toString("ascii").match(/^GIF8[79]a$/)) return ".gif";
+  if (signature.startsWith("89504e470d0a1a0a")) return "image/png";
+  if (signature.startsWith("ffd8ff")) return "image/jpeg";
+  if (header.subarray(0, 6).toString("ascii").match(/^GIF8[79]a$/)) return "image/gif";
   if (header.subarray(0, 4).toString("ascii") === "RIFF" &&
-      header.subarray(8, 12).toString("ascii") === "WEBP") return ".webp";
-  if (header.subarray(0, 5).toString("ascii") === "%PDF-") return ".pdf";
+      header.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
+}
+
+function suffix(attachment: Attachment, data: Uint8Array): string {
+  const mime = imageMediaType(data);
+  if (mime) return mime === "image/jpeg" ? ".jpg" : "." + mime.slice(6);
+  const header = Buffer.from(data.subarray(0, 5));
+  if (header.toString("ascii") === "%PDF-") return ".pdf";
   return extname(attachment.name ?? "").match(/^\.[a-zA-Z0-9]{1,8}$/)?.[0].toLowerCase() ?? ".bin";
 }
 

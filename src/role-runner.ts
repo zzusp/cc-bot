@@ -442,7 +442,15 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       const sentId = inputId ?? (options.role==="router" ? randomUUID() : undefined);
       return new Promise<RoleResult>((resolve, reject) => {
         pending = { start: performance.now(), inputId:options.role==="router"?sentId:undefined, dependencies: new Map(), observe, resolve, reject };
-        handle.send(formatTurn(turn), false, sentId);
+        const text = formatTurn(turn);
+        const images = turn.event === "reply-review" && options.role === "review" && turn.reviewImages;
+        handle.send(images && images.length ? [
+          {type:"text", text},
+          ...images.flatMap(({origin, ...image}) => [
+            {type:"text" as const, text:origin},
+            {type:"image" as const, source:{type:"base64" as const, ...image}}
+          ])
+        ] : text, false, sentId);
       });
     },
     reserveSupplement(reference: string, onReceived?: () => void) {

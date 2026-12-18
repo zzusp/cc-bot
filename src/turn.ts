@@ -17,6 +17,7 @@ export interface Turn {
   memoryHints?: readonly string[];
   sharedMemoryIndex?: string;
   attachments?: readonly string[];
+  reviewImages?: readonly {media_type:"image/png"|"image/jpeg"|"image/gif"|"image/webp"; data:string; origin:string}[];
   citations?: readonly string[];
   history?: readonly string[];
   evidence?: readonly string[];

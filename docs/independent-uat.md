@@ -14,6 +14,10 @@ For an [Anthropic Messages gateway](https://code.claude.com/docs/en/llm-gateway-
 
 Text alone does not verify tools. Place a file containing a fixed, non-secret marker in the isolated workspace, then use the same probe to ask for the marker via native `Read`. Verify the returned marker, first and final stream events, tool result, selected model and usage in the authorized runtime and gateway records. Do not copy credentials or payloads to the report.
 
+### 图片审核验收
+
+在新镜像中用临时工作目录、模拟收发和真实模型验证。给 Router 一张只在图中包含随机标记的 PNG，核对初审收到图片且正确回复只发送一次。再注入错误图中文字，检查独立审核驳回、复审仍有原图、仅修正稿发送。控制台应只显示一次用户消息，改稿显示审核意见。不要重放真实来信。
+
 ## Optional GitHub evidence reads
 
 Control can read issues, pull requests, and Actions runs or job records through the [official GitHub read-only MCP server](https://github.com/github/github-mcp-server/blob/main/docs/server-configuration.md#read-only-mode). The runtime needs HTTPS access to `https://api.githubcopilot.com/mcp/readonly`. No GitHub tool is configured by default; Router, Work, Review, and the Control reply relay do not receive this connector.
