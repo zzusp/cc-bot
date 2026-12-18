@@ -5,9 +5,11 @@ import type { Knowledge } from "./index.ts";
 import { history, sensitive, type Observation } from "./history.ts";
 import { reviewMemory, type ReviewResult } from "./review.ts";
 import type { RoleRunOptions } from "../role-runner.ts";
+import { dailyEvidence, type ReviewDay } from "./daily-learning.ts";
 
-type Job = { id: number; task: string; seq: number; source: string; session?: string; attempt: number };
+type Job = { id: number; task: string; seq: number; source: string; session?: string; attempt: number; result?: string };
 type Options = () => RoleRunOptions;
+type Reviewer = typeof reviewMemory;
 const settled = "('changes','unchanged','insufficient-evidence','covered')";
 export class Learning {
   #db: DatabaseSync;
@@ -49,6 +51,10 @@ export class Learning {
         task,
       );
   }
+  enqueueDaily(date: string, timezone: string) {
+    this.#db.prepare("INSERT OR IGNORE INTO learning(task,seq,source,marker,result) VALUES(?,0,?,?,?)")
+      .run("day:"+date,"daily-review","daily-review:"+date,JSON.stringify({day:{date,timezone}}));
+  }
   snapshot() {
     const counts = this.#db
       .prepare(
@@ -69,7 +75,7 @@ export class Learning {
     const { positions, ...summary } = JSON.parse(json);
     return summary;
   }
-  tick(k: Knowledge, options: Options, review = reviewMemory) {
+  tick(k: Knowledge, options: Options, review: Reviewer = reviewMemory) {
     if (this.#active) return this.#active;
     const db = this.#db;
     const job = db
@@ -115,10 +121,18 @@ export class Learning {
   async idle() {
     await this.#active;
   }
-  async #run(k: Knowledge, options: RoleRunOptions, batch: Job[], review: typeof reviewMemory) {
+  async #run(k: Knowledge, options: RoleRunOptions, batch: Job[], review: Reviewer) {
     const db = this.#db,
       last = batch.at(-1)!,
       task = last.task;
+    if (last.source === "daily-review") {
+      const day = (JSON.parse(last.result ?? "{}") as {day: ReviewDay}).day;
+      const evidence = dailyEvidence(db,day);
+      const result = evidence.length >= 2 ? await review(k,options,evidence,undefined,true) : undefined;
+      db.prepare("UPDATE learning SET state=?,result=?,error=NULL WHERE id=?")
+        .run(result?.outcome ?? "insufficient-evidence", JSON.stringify({...result,day,use:"unknown",sampledTasks:evidence.length}),last.id);
+      return;
+    }
     const since = Number(
       db.prepare("SELECT coalesce(max(seq),0) seq FROM learning WHERE task=? AND state IN " + settled).get(task)!.seq,
     );

@@ -133,6 +133,7 @@ export async function reviewMemory(
   options: RoleRunOptions,
   evidence: Observation[],
   run = runRole,
+  daily = false,
 ): Promise<ReviewResult> {
   const root = await realpath(k.memoryDir);
   const reads = new Map<string, string>();
@@ -152,7 +153,7 @@ export async function reviewMemory(
       reviewScope: "memory",
       workspace: root,
       resources: { additionalDirectories: [root] },
-      guidance: guide,
+      guidance: guide + (daily ? "\nDaily cross-task synthesis: look for patterns in independent tasks, including what worked, avoidable rework and verified checks. Do not copy a work log or individual task result. Only propose a lasting difference in how comparable future tasks should be done, and cite evidence from at least two distinct task records for each change. If the existing entry already covers it, return unchanged. These records do not demonstrate later use; set use to unknown." : ""),
       maxTurns: 16,
       hooks: {
         PreToolUse: [
@@ -207,7 +208,7 @@ export async function reviewMemory(
       outputFormat: { type: "json_schema", schema: schema(inputs.map((x) => x.id)) },
     },
     {
-      objective: "Review verified task evidence for reusable knowledge. Output the structured decision.",
+      objective: daily ? "Synthesize reusable cross-task experience from the day’s recorded evidence." : "Review verified task evidence for reusable knowledge. Output the structured decision.",
       message: JSON.stringify(inputs),
       memoryHints: await k.findMemoryHints(evidence.map((x) => x.text).join("\n")),
       sharedMemoryIndex: await k.readMemoryIndex(),
@@ -229,12 +230,13 @@ export async function reviewMemory(
       ].join("\n\n"),
     })),
   };
+  if (daily && decision.changes.some(change=>new Set(change.evidenceRefs).size < 2)) throw Error("invalid-lesson");
   const writes = await applyDecision(k, decision, inputs, reads);
   const sources = new Map(inputs.map((e, i) => [e.id, evidence[i].id]));
   const references = decision.changes.map((c) => c.evidenceRefs.map((id) => sources.get(id)!));
   return {
     outcome: decision.outcome,
-    use: decision.use,
+    use: daily ? "unknown" : decision.use,
     writes,
     references,
     reads: reads.size,

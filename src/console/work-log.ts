@@ -32,7 +32,8 @@ function local(clock: Intl.DateTimeFormat, at: Date) {
 }
 const code = (value: string) => value.replace(/[\r\n`\\]/g, " ").trim();
 
-export async function createWorkLog(dataDir: string, ledger: Pick<TaskLedger, "workLogEvents">) {
+export async function createWorkLog(dataDir: string, ledger: Pick<TaskLedger, "workLogEvents">,
+  onWorkDay?: (date: string, timezone: string) => void) {
   const config = join(dataDir, "console-work-log.json");
   const directory = join(dataDir, "work-log");
   let saved = await readFile(config, "utf8")
@@ -92,7 +93,12 @@ export async function createWorkLog(dataDir: string, ledger: Pick<TaskLedger, "w
         const here = local(clock, now), start = Date.parse(here.date + "T00:00:00.000Z");
         const previous = new Date(start - day).toISOString().slice(0, 10);
         const date = here.time < saved.time ? previous : here.date;
-        if (date === inspected || date === lastRecorded) return;
+        if (date === inspected) return;
+        if (date === lastRecorded) {
+          onWorkDay?.(date,saved.timezone);
+          inspected = date;
+          return;
+        }
         const nominal = Date.parse(date + "T00:00:00.000Z");
         const events = ledger.workLogEvents(new Date(nominal - day).toISOString(), new Date(nominal + 2 * day).toISOString())
           .filter(event => local(clock, new Date(event.at)).date === date);
@@ -124,6 +130,7 @@ export async function createWorkLog(dataDir: string, ledger: Pick<TaskLedger, "w
             });
           }
           if (!lastRecorded || lastRecorded < date) lastRecorded = date;
+          onWorkDay?.(date,saved.timezone);
         }
         inspected = date;
       });

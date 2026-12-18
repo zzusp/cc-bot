@@ -50,7 +50,7 @@ export async function startService(options: ServiceOptions) {
   const ledger = new TaskLedger(join(dataDir, "tasks.sqlite"));
   const learning=ledger.enableLearning();
   learning.recover();
-  const workLog = await createWorkLog(dataDir, ledger);
+  const workLog = await createWorkLog(dataDir, ledger, (date,timezone)=>learning.enqueueDaily(date,timezone));
   for (const task of ledger.tasks()) if (task.phase === "running" && !task.candidateEventId && !task.interruption && !task.followUp) {
     const sessionId = task.sessions.work;
     ledger.record(task.id, { kind: "interrupted", sessionId, reason: sessionId ? "unknown-effect" : "disconnected" });
@@ -117,7 +117,7 @@ export async function startService(options: ServiceOptions) {
 
   const tick = (inboxOnly = false) => {
     if(!inboxOnly&&!stop.signal.aborted&&ledger.modelAvailability()==="available"){
-      void learning.tick(knowledge,()=>({role:"review",workspace,dataDir,...modelSettings.forRole("review"),abortController:stop}),options.run ? (k,o,e)=>reviewMemory(k,o,e,options.run) : undefined);
+      void learning.tick(knowledge,()=>({role:"review",workspace,dataDir,...modelSettings.forRole("review"),abortController:stop}),options.run ? (k,o,e,_run,daily)=>reviewMemory(k,o,e,options.run,daily) : undefined);
     }
     if (stop.signal.aborted) return;
     if (!inboxOnly) void app.startRouter().catch(() => {});

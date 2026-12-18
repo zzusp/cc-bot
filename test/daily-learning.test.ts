@@ -1,0 +1,97 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TaskLedger } from "../src/ledger/index.ts";
+import { createWorkLog } from "../src/console/work-log.ts";
+import { openKnowledge } from "../src/knowledge/index.ts";
+import { reviewMemory } from "../src/knowledge/review.ts";
+import { DatabaseSync } from "node:sqlite";
+
+const date = "2026-12-18";
+const before = new Date("2026-12-18T15:58:59Z");
+const cutoff = new Date("2026-12-18T15:59:00Z");
+const afterRestart = new Date("2026-12-18T16:01:00Z");
+const target = "categories/deployments/entries/bluebird-receipt.md";
+const options = (dir: string) => ({ role: "review" as const, workspace: dir, dataDir: dir });
+const run = (references: string[]) => async () => ({
+  sessionId: "test-daily", text: "", durationMs: 1,
+  usage: {inputTokens: 4, outputTokens: 4},
+  output: {outcome:"changes", use:"applied", changes:[{
+    action:"create", entry:target, evidenceRefs:references, reason:"Both independent tasks exposed the same verification gap.",
+    content:{
+      lookup:"Bluebird deployment receipt verification for release acceptance.",
+      summary:"Confirm the Bluebird receipt before treating a deployment as ready.",
+      why:"A queued job in both release checks was not proof of readiness.",
+      how:"Open the original Bluebird receipt and check its terminal status.",
+      clues:"Bluebird release Alpha and Bluebird release Beta, acceptance records on 2026-12-18.",
+    },
+  }]},
+});
+function seed(ledger: TaskLedger, id: string, at: string, result: string) {
+  ledger.createTask({id, title:"Bluebird release "+id, source:{channel:"fixture",conversationId:id,messageId:"assignment"}});
+  ledger.record(id,{kind:"start",at});
+  const workEventId=id+"-work";
+  ledger.record(id,{id:workEventId,kind:"work-complete",sessionId:id,at,result});
+  ledger.record(id,{kind:"review",sessionId:id,accepted:true,workEventId,reason:"Readback supported",at});
+}
+
+test("daily review uses the work-log cutoff, resumes once, and exposes a cross-task lesson to later work", async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cc-daily-"));
+  t.after(()=>rm(dir,{recursive:true,force:true,maxRetries:5}));
+  const path=join(dir,"tasks.sqlite");
+  let ledger=new TaskLedger(path);
+  seed(ledger,"Alpha","2026-12-17T16:00:00.000Z","Bluebird Alpha queued but the original receipt later confirmed success.");
+  seed(ledger,"Beta","2026-12-18T15:50:00.000Z","Bluebird Beta needed the same terminal receipt readback.");
+  seed(ledger,"Previous","2026-12-17T15:59:59.000Z","Outside the Beijing work date.");
+  seed(ledger,"Next","2026-12-18T16:00:00.000Z","Outside the Beijing work date.");
+  seed(ledger,"Sensitive","2026-12-18T07:00:00.000Z","password=example-private-value");
+  let learning=ledger.enableLearning();
+  const k=await openKnowledge(dir);
+  let log=await createWorkLog(dir,ledger,(d,z)=>learning.enqueueDaily(d,z));
+  await log.tick(before); // previous day has just one reviewed task; it should not run the model
+  await learning.tick(k,()=>options(dir),async()=>{throw Error("single task cannot run daily synthesis");});
+  assert.equal(learning.snapshot().recent[0].state,"insufficient-evidence");
+  await log.tick(cutoff);
+  const diary=await readFile(join(dir,"work-log",date+".md"),"utf8");
+  assert.match(diary,/Bluebird release Alpha/);
+  assert.doesNotMatch(diary,/Bluebird release Next/);
+  await log.close();
+  // Simulate termination during the review before any memory file is written.
+  const db=new DatabaseSync(path);
+  db.prepare("UPDATE learning SET state='reviewing' WHERE marker=?").run("daily-review:"+date);
+  db.close();
+  ledger.close();
+  ledger=new TaskLedger(path);
+  try {
+    learning=ledger.enableLearning();
+    learning.recover();
+    log=await createWorkLog(dir,ledger,(d,z)=>learning.enqueueDaily(d,z));
+    await log.tick(afterRestart);
+    let calls=0;
+    await learning.tick(k,()=>options(dir),async (knowledge,role,evidence,_runner,daily)=>{
+      calls++;
+      assert.equal(daily,true);
+      assert.deepEqual(new Set(evidence.map(x=>x.id)),new Set(["Alpha","Beta"]));
+      assert.ok(evidence.every(x=>!x.text.includes("password")));
+      await assert.rejects(reviewMemory(knowledge,role,evidence,run(["E1","E1"]),true),/invalid-lesson/);
+      assert.doesNotMatch(await knowledge.readMemoryIndex(),/deployments/);
+      return reviewMemory(knowledge,role,evidence,run(["E1","E2"]),true);
+    });
+    await log.tick(new Date("2026-12-18T16:02:00Z"));
+    assert.equal(learning.tick(k,()=>options(dir)),undefined);
+    assert.equal(calls,1);
+    const daily=learning.snapshot().recent.find(r=>r.task==="day:"+date)!;
+    assert.equal(daily.state,"changes");
+    assert.equal(daily.result?.use,"unknown");
+    assert.equal(daily.result?.writes[0].status,"created");
+    assert.equal(ledger.tasks().length,5,"do not create or change business tasks");
+    const fresh=await openKnowledge(dir);
+    const hints = (await fresh.findMemoryHints("Is the Bluebird deployment ready for release acceptance?")).map(x=>JSON.parse(x) as {path: string});
+    assert.ok(hints.some(x=>x.path.replaceAll("\\","/").endsWith(target)),JSON.stringify(hints));
+    assert.match(await readFile(join(fresh.memoryDir,target),"utf8"),/terminal status/);
+    await log.close();
+  } finally { ledger.close(); }
+});
+
