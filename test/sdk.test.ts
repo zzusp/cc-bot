@@ -1851,7 +1851,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       return {type:"tool_use",id:"toolu_owned_verdict",name:"SendMessage",input:{to:lead,message:(scenario==="revision"?last.match(/review-verdict:[0-9a-f-]+/)![0]:"review-verdict:"+reference)+"\n"+JSON.stringify({accepted:true,...(scenario!=="help-pending" && {finalApproved:!blocked}),reason:"Accepted: scope and evidence match.",artifact:scenario==="mismatch"?{name:"unrelated.txt",kind:"file"}:file,...(editedBlocker && {requesterReply:finalReply})}),summary:"Independent verdict"}};
     }
     if(sys.includes("You are Work") || scenario==="deadline" && all.includes("Your Thread Review is available")){
-      sawContext=(sys+all).includes("Current conversation for a task response:");
+      sawContext=/Conversation facts:.*conversationId.*room.*senderId.*owner/.test(sys+all);
       if (needsClarification && !all.includes("toolu_lead_asks")) {
         const raw=request.messages.at(-1)?.content;
         const texts=typeof raw==="string" ? raw : Array.isArray(raw) ? raw.flatMap(b=>b.type==="text" ? [b.text] : []).join("\n") : "";
