@@ -241,6 +241,7 @@ export interface DingTalkOptions {
   profile?: string;
   selfSenderId: string;
   directPeers?: Readonly<Record<string, string>>;
+  groups?: readonly string[];
   transport?: DingTalkTransport;
 }
 
@@ -282,6 +283,7 @@ export class DingTalkChannel implements ChannelAdapter {
   readonly id: string;
   readonly #transport: DingTalkTransport;
   readonly #self: string;
+  readonly #groups: Set<string>;
   readonly #peers: Map<string, string>;
   readonly #receiveOnly = new Set<string>();
   readonly #outboundDirectPeers: Set<string>;
@@ -290,6 +292,7 @@ export class DingTalkChannel implements ChannelAdapter {
   constructor(options: DingTalkOptions) {
     this.id = options.id ?? "dingtalk";
     this.#self = options.selfSenderId;
+    this.#groups = new Set(options.groups);
     this.#peers = new Map(Object.entries(options.directPeers ?? {}));
     this.#outboundDirectPeers = new Set(this.#peers.keys());
     this.#transport = options.transport ?? processTransport(options.binary ?? "dws", options.profile);
@@ -308,6 +311,7 @@ export class DingTalkChannel implements ChannelAdapter {
   registerReceiveOnly(subscription: ScopedDingTalkSubscription): void {
     this.setOutboundAuthorization(subscription.conversationId, false);
     if (subscription.kind === "direct") this.#peers.set(subscription.conversationId, subscription.peerId);
+    else this.#groups.add(subscription.conversationId);
   }
 
   privateRecipient(recipientId: string, preferredConversationId: string) {
@@ -369,6 +373,8 @@ export class DingTalkChannel implements ChannelAdapter {
     const conversationId = text(m.conversation_id, m.conversationId, m.openConversationId, data.conversation_id, fallbackConversation);
     const messageId = text(m.message_id, m.messageId, m.openMessageId, data.message_id);
     if (!conversationId || !messageId) return undefined;
+    if (trackPeers && (type === "user_im_message_receive_group" || type === "user_im_message_receive_group_all"))
+      this.#groups.add(conversationId);
     const sender = fields(m.sender);
     const senderId = text(m.sender_open_dingtalk_id, m.senderId, m.senderOpenDingTalkId,
       m.recaller_open_dingtalk_id, m.operator_open_dingtalk_id, sender.openDingTalkId, data.sender_open_dingtalk_id) ?? "";
@@ -394,6 +400,7 @@ export class DingTalkChannel implements ChannelAdapter {
       : text(m.event_id, m.eventId) ?? JSON.stringify([senderId, m.reaction_name, m.operation_type, m.operation_time, m.recall_time]);
     return {
       channel: this.id, conversationId, messageId, senderId, kind, revision,
+      ...(type.includes("_o2o") && { privateConversation: true }),
       ...(senderName && senderName !== "null" && senderName !== senderId ? { senderName } : {}),
       text: forward?.text ?? messageBody(m.content ?? m.text ?? data.content),
       ...(forward === undefined ? {} : { forwardedChat: true, forwardedChatCount: forward.count }),
@@ -419,6 +426,7 @@ export class DingTalkChannel implements ChannelAdapter {
   } = {}): Promise<void> {
     const args = ["event", "consume"];
     if (subscription.kind === "group") {
+      this.#groups.add(subscription.conversationId);
       args.push("user_im_message_receive_group", "user_im_message_recall_group", "user_im_message_reaction_group",
         "--group", subscription.conversationId);
     } else if (subscription.kind === "direct") {
@@ -493,9 +501,19 @@ export class DingTalkChannel implements ChannelAdapter {
     return peer ? ["--open-dingtalk-id", peer] : ["--group", conversationId];
   }
 
+  fileTarget(conversationId: string) {
+    if (this.#receiveOnly.has(conversationId)) return;
+    const peer = this.#peers.get(conversationId) ?? this.#resolvedDirectPeers.get(conversationId);
+    if (this.#groups.has(conversationId)) return peer ? undefined : {};
+    if (peer && this.privateRecipient(peer, conversationId)?.conversationId === conversationId)
+      return { privateRecipientId: peer };
+  }
+
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const base: DeliveryReceipt = { id: intent.id, channel: this.id, conversationId: intent.conversationId, state: "unknown" };
-    if (this.#receiveOnly.has(intent.conversationId)) return { ...base, state: "failed" };
+    const fileTarget = intent.file && this.fileTarget(intent.conversationId);
+    if (this.#receiveOnly.has(intent.conversationId) || intent.file && (!fileTarget || fileTarget.privateRecipientId !== intent.file.privateRecipientId))
+      return { ...base, state: "failed" };
     const target = this.#recipient(intent.conversationId);
     const key = dedupeKey(intent.id);
     const groupMentions = target[0] === "--group" ? [...new Set(intent.mentions ?? [])] : [];

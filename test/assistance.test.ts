@@ -176,7 +176,7 @@ test("a reviewed blocker without a named contact reports to the original request
   assert.equal(await app.patrol(date(35)),undefined);
 });
 
-for (const mode of ["report", "continue", "silent"] as const) test("assistance deadline: " + mode, async t => {
+for (const mode of ["report", "text", "continue", "silent"] as const) test("assistance deadline: " + mode, async t => {
   const timely=mode==="continue", silent=mode==="silent";
   const dir=await mkdtemp(join(tmpdir(),"cc-assist-deadline-"));
   const ledger=new TaskLedger(join(dir,"tasks.sqlite"));
@@ -257,6 +257,7 @@ for (const mode of ["report", "continue", "silent"] as const) test("assistance d
     assert.match(evidence,/只读入口登录未完成/);
     assert.doesNotMatch(turn.objective,/tell the task owner|choose close|Use assist/i);
     assert.match(guidance ?? "", /first person \(I or 我\)/);
+    if(mode==="text") return decision({action:"close",text:"示例同事还没有回复迁移前的角色和当前报表权限。"});
     return decision({action:"close",blockedSummary:{blocker:"我请示例同事 18:30 前核对，到点还没收到迁移前的角色和当前报表权限。",ask:""}});
   })});
   assert.equal(await app.patrol(date(29)),undefined);

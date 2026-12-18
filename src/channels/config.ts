@@ -9,7 +9,8 @@ export function configuredDingTalk(env: NodeJS.ProcessEnv) {
     ? [[sub.conversationId, sub.peerId]] : []));
   const adapter = new DingTalkChannel({
     selfSenderId: env.CC_DINGTALK_SELF_ID, binary: env.CC_DINGTALK_BINARY,
-    profile: env.CC_DINGTALK_PROFILE, directPeers
+    profile: env.CC_DINGTALK_PROFILE, directPeers,
+    groups: subscriptions.flatMap(sub => sub.kind === "group" ? [sub.conversationId] : [])
   });
   const rooms = subscriptions.flatMap(sub => "conversationId" in sub ? [sub.conversationId] : []);
   return { adapter, subscriptions, rooms };

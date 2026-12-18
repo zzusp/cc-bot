@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {setTimeout as delay} from "node:timers/promises";
+import {join} from "node:path";
+import {CCApplication} from "../src/application.ts";
+import {ChannelGateway,ChannelStore} from "../src/channels/index.ts";
+import {TaskLedger} from "../src/ledger/index.ts";
+import {fixture,preparedRouterSend} from "./sdk-fixture.ts";
+
+const timer=(checkAt:string)=>({decision:{kind:"wait",reason:"等待核查结果"},update:{action:"follow_up",plan:{
+  kind:"time",assignee:"Lead",condition:"核查返回",trigger:"automatic",nextStep:"检查结果",checkAt
+}}});
+const close={decision:{kind:"quiet_close",reason:"核查已结束，无需再通知"}};
+const tool=(id:string,name:string,input:object)=>({type:"tool_use",id:"toolu_"+id,name,input});
+const answer=(id:string,input:object)=>tool(id,"StructuredOutput",input);
+
+for (const mode of ["timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart"]) {
+  test("Lead settlement "+mode,{timeout:80000},async t=>{
+    let lead="",published=0,repairs=0,received=0,leaf=false;
+    const gate=Promise.withResolvers<void>();
+    const reminder=Promise.withResolvers<void>();
+    const f=await fixture(t,body=>{
+      const sys=JSON.stringify(body.system),last=JSON.stringify(body.messages.at(-1)),all=JSON.stringify(body.messages);
+      const send=preparedRouterSend(body,"toolu_publish");
+      if (send) {lead=send.input.to;return send;}
+      if(sys.includes("You are Router"))return last.includes("toolu_publish")
+        ? answer("published",{action:"ignore"}) : answer("assign",{action:"work",title:"核查记录",instruction:"核查记录，完成后安静关闭"});
+      if(sys.includes("Control's internal publisher")){
+        if(all.includes("toolu_clock"))return {type:"text",text:"sent"};
+        published++;
+        if(mode==="timeout")return {type:"text",text:"not sent"};
+        const notice=tool("clock","SendMessage",{to:lead,message:"ledger-notice",summary:"Ledger notice"});
+        return mode==="premature" ? {...notice,wait:reminder.promise} : notice;
+      }
+      if(sys.includes("independent team member")){
+        if(all.includes("toolu_reply"))return {type:"text",text:"sent"};
+        leaf=true;
+        return {...tool("reply","SendMessage",{to:lead,message:"verified-leaf",summary:"Return evidence"}),wait:gate.promise};
+      }
+      if(all.includes("leaf-probe")&&!all.includes("核查记录")){
+        leaf=true;
+        return {type:"text",text:"verified-leaf",wait:gate.promise};
+      }
+      if(last.includes("verified-leaf"))return answer("closed",close);
+      if(last.includes("ledger-notice:")){
+        received++;
+        return answer("second",timer(new Date(Date.now()+90000).toISOString()));
+      }
+      if(mode==="restart" && last.includes("No valid settlement")){
+        repairs++;
+        return answer("resume",{decision:{kind:"blocked",reason:"等待原求助回复"},update:{action:"follow_up",
+          plan:{kind:"person",assignee:"alice",receiptId:"interrupted:assistance",nextStep:"读回复",checkAt:"2090-01-01T00:00:00Z"}}});
+      }
+      if(mode==="timer" && all.includes("toolu_first"))return answer("closed",close);
+      if(mode==="repair" || mode==="exhaust"){
+        if(last.includes("No valid settlement") || last.includes("Ledger notice")){
+          repairs++;
+          if(mode==="repair")return answer("fixed",close);
+        }
+        return answer("missing"+repairs,{decision:{kind:"wait",reason:"缺计划"}});
+      }
+      if(!all.includes("toolu_launch")){
+        if(mode==="peer" || mode==="timeout")return tool("launch","SendMessage",{to:sys.match(/cc-member-[a-f0-9-]+-/)![0]+"test",message:"leaf-probe",summary:"Check"});
+        if(mode==="agent" || mode==="premature")return tool("launch","Agent",{description:"Check",prompt:"leaf-probe",run_in_background:true});
+        if(mode==="workflow")return tool("launch","Workflow",{script:'export const meta={name:"probe",description:"verify"};return await agent("leaf-probe",{label:"check"});'});
+      }
+      if(mode==="premature")return answer("first",close);
+      return answer("first",mode==="workflow"?{decision:{kind:"wait",reason:"未填计划"}}:timer(new Date(Date.now()+60000).toISOString()));
+    });
+    const store=new ChannelStore(join(f.dataDir,"in.sqlite"));
+    const db=join(f.dataDir,"tasks.sqlite");
+    let ledger=new TaskLedger(db);
+    const sends:string[]=[];
+    const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){
+      sends.push(i.id);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent"};
+    }}]});
+    let app=new CCApplication({...f,ledger,channels});
+    const row=()=>ledger.tasks()[0];
+    async function until(check:()=>boolean) {
+      for(let n=0;n<350;n++) {if(check())return;await delay(100);}
+      assert.fail(JSON.stringify({mode,leaf,published,received,repairs,settlement:row()?.settlement,errors:app.snapshot().events?.filter(e=>e.state==="failed").slice(0,4)}));
+    }
+    try {
+      channels.receive({channel:"fixture",conversationId:"room",messageId:"one",senderId:"requester",kind:"message",revision:"1",occurredAt:Date.now(),text:"核查记录，结束后不用回复。"});
+      if(mode==="exhaust" || mode==="timeout")assert.ok(app.setAssistanceFallbackChannel("fixture","operations"));
+      const poll=app.poll();
+      if(["agent","peer","timeout","workflow","premature"].includes(mode)){
+        await until(()=>leaf && !!row()?.sessions.work && (mode==="workflow" || mode==="premature" || !!row()?.followUp));
+        const initial=row()!,due=initial.followUp?.plan.checkAt;
+        if(mode==="premature"){
+          await until(()=>{app.dispatchPatrol();return published>0;});
+          assert.equal(row()?.settlement?.decision,undefined);
+          assert.equal(row()?.phase,"running");
+          reminder.resolve();
+          await until(()=>!!row()?.followUp);
+        }else if(mode==="timeout"){
+          await until(()=>{app.dispatchPatrol(due);return published>0;});
+          const later=new Date(Date.parse(due!)+31000).toISOString();
+          await until(()=>{app.dispatchPatrol(later);return sends.length===2;});
+          app.dispatchPatrol(later);
+          assert.equal(row()?.followUp?.eventId,initial.followUp?.eventId);
+          assert.equal(received,0);
+          assert.equal(published,1);
+          assert.match(sends[1]!,/^task-blockage:/);
+        }else if(mode!=="agent"){
+          await until(()=>{app.dispatchPatrol(due);return !!row()?.followUp && row()?.followUp?.eventId!==initial.followUp?.eventId;});
+          assert.equal(received,1);
+          assert.equal(published,1);
+        }
+        gate.resolve();
+        await poll; await app.waitForWork();
+        assert.equal(row()?.sessions.work,initial.sessions.work);
+      } else {
+        await poll; await app.waitForWork();
+        if(mode==="restart"){
+          const task=row()!;
+          assert.equal(task.settlement?.state,"passed");
+          await app.close();
+          // 断电点：下一次检查已经开始，渠道确认了求助，领取补做后尚未启动。
+          const notice=ledger.nextDue(task.followUp!.plan.checkAt);
+          assert.ok(notice?.kind==="follow-up");
+          ledger.startDueWork(notice,"interrupted");
+          ledger.record(task.id,{kind:"link-session",role:"work",sessionId:task.sessions.work!});
+          ledger.recordReceipt({id:"interrupted:assistance",taskId:task.id,source:task.source!,purpose:"assistance",
+            outcome:"sent",messageId:"already-sent",recipientId:"alice",
+            assistance:{channel:"fixture",conversationId:"room",nextStep:"读回复",checkAt:"2090-01-01T00:00:00Z"}});
+          assert.equal(ledger.checkLead(task.id,"interrupted",0,"claim")?.attempts,1);
+          ledger.close();
+          ledger=new TaskLedger(db);
+          app=new CCApplication({...f,ledger,channels});
+          ledger.setModelAvailability("quota");
+          await app.poll();app.dispatchPatrol();app.dispatchPatrol();
+          assert.equal(repairs,0);
+          assert.equal(row()?.settlement?.attempts,1);
+          ledger.setModelAvailability("available");
+          await app.poll();app.dispatchPatrol();await app.waitForWork();
+          assert.equal(row()?.settlement?.state,"passed",JSON.stringify(row()?.settlement));
+          assert.equal(row()?.settlement?.attempts,1);
+          assert.equal(row()?.sessions.work,task.sessions.work);
+          assert.equal(row()?.followUp?.plan.kind,"person");
+          assert.equal(repairs,1);
+          assert.equal(sends.length,1);
+          assert.match(sends[0]!,/:ack$/);
+          return;
+        }
+        if(mode==="timer"){
+          const initial=row()!;
+          assert.equal(initial.settlement?.state,"passed");
+          assert.ok(initial.followUp);
+          const at=initial.followUp.plan.checkAt;
+          assert.ok(await app.patrol(at));
+          await app.waitForWork();
+          assert.equal(initial.sessions.work,row()?.sessions.work);
+          assert.equal(await app.patrol(at),undefined);
+        }
+      }
+      const task=row()!;
+      assert.equal(task.settlement?.state,mode==="exhaust"?"exhausted":"passed",JSON.stringify({mode,repairs,s:task.settlement,interruption:task.interruption,history:f.requests.slice(-3).map(r=>JSON.stringify(r.messages.at(-1)).slice(-200))}));
+      if(mode==="repair"||mode==="exhaust")assert.equal(repairs,mode==="repair"?1:2);
+      if(mode!=="exhaust")assert.equal(task.phase,"closed");
+      assert.equal(task.followUp,undefined);
+      assert.equal(ledger.nextDue("2099-01-01T00:00:00Z")?.kind,mode==="exhaust"?"interruption":undefined);
+      assert.equal(ledger.tasks().length,1);
+      assert.match(sends[0]!,/:ack$/,"仅 Router 首次接单的回执");
+      if(mode==="exhaust"){
+        assert.match(sends[1]!,/^task-blockage:/);
+        app.dispatchPatrol();
+        await app.waitForWork();
+        assert.equal(repairs,2);
+      }
+      assert.equal(sends.length,mode==="exhaust"||mode==="timeout"?2:1,"等待及安静关闭不额外外发");
+    }finally{reminder.resolve();gate.resolve();await app.close();store.close();ledger.close();}
+  });
+}

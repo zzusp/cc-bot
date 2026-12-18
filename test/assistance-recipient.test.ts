@@ -169,7 +169,7 @@ test("Lead asks the named person for specific missing evidence, not a general in
     if(!readOnlyProgress){
       if(++executions===1) return result(undefined,"The direct error is confirmed; the calculation output and frozen publish payload have not been compared.");
       assert.equal(resume,"session");
-      return result(undefined,"The total existed in the calculation output but was absent from the publish payload.\n<lead-verified>Compared the two values from the named recipient’s fixture reply.</lead-verified>");
+      return result(undefined,"The total existed in the calculation output but was absent from the publish payload.\n<lead-verified>Compared the two values from the named recipient’s fixture reply.</lead-verified>\n<reply-route>request-room</reply-route>");
     }
     assert.match(turn.objective,/smallest specific record, field, value or yes\/no confirmation/);
     assert.match(turn.objective,/what its answer will distinguish/);

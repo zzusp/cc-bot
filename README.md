@@ -49,6 +49,12 @@ The Dockerfile packages the runtime and console. The console listens on containe
 
 Use the [independent UAT runbook](docs/independent-uat.md) for setup, acceptance, and rollback.
 
+Lead 根据上下文独立判断向谁求助、是否需要同步进展。两条消息可以同轮按任意顺序交给 Router，各自审核、投递和记录回执。汇报不代替求助，也不会把未完成的任务标为已交付。
+
+## Attachment delivery
+
+Lead decides what to send and who should receive it from the conversation history. The draft carries the destination conversationId in route. Review checks the content and audience together. Router uses the same address for text and attachments. An unavailable or ambiguous destination stops delivery. DingTalk resolves the peer from the conversation, independently of the sender of the last message. Failed or uncertain delivery never switches conversations.
+
 ## What is checked
 
 The default tests use local fixtures for channel transports and model responses. They exercise the real SDK process, native peer messages, Workflow completion, ordered ingress, review and rework, and delivery receipt handling. They do not claim acceptance by a live DingTalk or Feishu tenant.
@@ -71,7 +77,7 @@ The default tests use local fixtures for channel transports and model responses.
 
 Lead 送审成功后，在 SDK 工具回调里等审核方发信或结束，最多 30 秒。只有原 Lead 收到匹配的原生回信才算消费。改稿沿用审核会话，使用新的回信标识。非最终结论需要跟进时，原 Lead 要给出类型、负责人、下一步和检查时间。
 
-Lead 在决定等待前先检查依赖和时间。新跟进计划无需依赖任务 ID。等待他人反馈需要已送达的协助回执和期限。需要经办人授权、提供材料或操作时，Lead 先用 assist 发起求助。责任人不明时按实例配置求助定位，不能把发起人当作经办人。原生 Lead 对外任务只有在本轮状态已确认送达且存在自动事件或已约定复查点时才能定时等待。
+Lead 在决定等待前先检查依赖和时间。新跟进计划无需依赖任务 ID。等待他人反馈需要已送达的协助回执和期限。求助正文由 Lead 写明必要的回复期限，系统不会再追加时间。到期后，原 Lead 明确选择关闭且无需外发时，账本记录原因并结束等待。需要经办人授权、提供材料或操作时，Lead 先用 assist 发起求助。责任人不明时按实例配置求助定位，不能把发起人当作经办人。等待队友、后台结果或已约定的检查点无需先对外汇报。Lead 用结构化决定提交计划，原会话实收回件或到期提醒后继续。求助回执晚到时计划暂存，确认发送后才生效。新轮次的收尾记录随任务保存在 SQLite，重启沿用原会话和最多两次补做的预算，旧任务不批量迁移。
 
 ### Lead 外部求助兜底
 

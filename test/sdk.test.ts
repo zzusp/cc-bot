@@ -8,18 +8,7 @@ import test, { describe } from "node:test";
 import { buildSessionOptions, startSession } from "../src/runtime.ts";
 import { reviewAgents } from "../src/review/roles.ts";
 import { openConversation } from "../src/conversation.ts";
-import { fixture } from "./sdk-fixture.ts";
-
-function preparedRouterSend(request:{messages:unknown[]}, id:string) {
-  const current=request.messages.at(-1) as {content?:string|{text?:string}[]}|undefined;
-  const text=typeof current?.content==="string"?current.content:current?.content?.map(x=>x.text??"").join("\n")??"";
-  if(!text.includes("<event>assignment-publication</event>"))return;
-  const body=/<message>([\s\S]*?)<\/message>/.exec(text)?.[1];
-  assert.ok(body,"publication turn supplies a prepared packet");
-  const packet=JSON.parse(body.replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&"));
-  assert.match(packet.message,/^router-(?:inquiry|scheduled):/);
-  return {type:"tool_use" as const,id,name:"SendMessage",input:{...packet,summary:"Send to prepared Lead"}};
-}
+import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
 test("all four roles use native SDK bypass without widening their tool lists", () => {
   const workspace = tmpdir();
@@ -634,13 +623,13 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         assert.ok(to&&reference);
         sentDuringExecution=true;
         return {type:"tool_use",id:"toolu_work_intent_001",name:"SendMessage",
-          input:{to,message:reference+"\n"+JSON.stringify({text:reviewedReply,route:"current"}),summary:"Reviewed fixture reply"}};
+          input:{to,message:reference+"\n"+JSON.stringify({text:reviewedReply,route:"fixture-room"}),summary:"Reviewed fixture reply"}};
       }
       if (all.includes("toolu_work_review")) { premature++; return {type:"text",text:candidate}; }
       const to=(system+all).match(/Your Thread Review is available at (cc-review-[a-f0-9]+)/)?.[1],
         ref=(system+all).match(/(review-request:[a-f0-9-]+) on the first line/)?.[1];
       assert.ok(to&&ref);
-      return {type:"tool_use",id:"toolu_work_review",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,evidence:"The signed fixture passed."}),summary:"Review fixture"}};
+      return {type:"tool_use",id:"toolu_work_review",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,route:"fixture-room",evidence:"The signed fixture passed."}),summary:"Review fixture"}};
     }
     if (system.includes("You are a temporary reviewer")) {
       if(all.includes("toolu_fixture_result_return")) return {type:"text",text:"Verdict sent."};
@@ -940,7 +929,7 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
       if(last.includes("toolu_busy_dispatch"))return {type:"text",text:"已交接。"};
       if(last.includes(flow.review.waitFor) && last.includes("Verified independently")){
         return {type:"tool_use",id:"toolu_busy_dispatch",name:"SendMessage",input:{to:flow.deliver.to,
-          message:flow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"original"}),summary:"Deliver verified result"}};
+          message:flow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"work-room"}),summary:"Deliver verified result"}};
       }
       if(history.includes("toolu_busy_review_"+round))return {type:"text",text:candidate};
       assert.match(last,/Complete the original task/);
@@ -952,7 +941,7 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
         enteredOriginalWork.resolve();
       }
       return {type:"tool_use",id:"toolu_busy_review_"+round,name:"SendMessage",input:{to:flow.review.to,
-        message:flow.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,evidence:"Signed receipt."}),summary:"Check result"},
+        message:flow.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,route:"work-room",evidence:"Signed receipt."}),summary:"Check result"},
         ...(taskId && {wait:releaseWork.promise})};
     }
     if(system.includes("You are a temporary reviewer")){
@@ -1264,7 +1253,7 @@ test("an unsent native Thread handoff preserves the Lead result without approvin
     const task=ledger.tasks()[0];
     assert.equal(task?.work?.result,"Durable result pending independent review.");
     assert.equal(task?.review,undefined);
-    assert.equal(task?.interruption?.reason,"unreviewed-result");
+    assert.equal(task?.interruption?.reason,"unreviewed-result",JSON.stringify({settlement:task?.settlement,events:app.snapshot().events.filter(e=>e.state==="failed").map(e=>e.label)}));
     assert.equal(sent.includes("Durable result pending independent review."),false);
     assert.ok(!app.snapshot().events.some(e=>e.kind==="review.input.received"));
     assert.equal(ledger.events(task!.id).filter(e=>e.kind==="work-complete").length,1);
@@ -1301,7 +1290,7 @@ test("the original Lead and Control exchange a scoped question and answer direct
       if(JSON.stringify(request.messages).includes(finding)){
         leadSawFinding=true;
         if(last.includes(review.waitFor) && last.includes("No further evidence."))
-          return {type:"text",text:finding+'\n<lead-disposition>{"action":"close","instruction":"No further evidence."}</lead-disposition>'};
+          return {type:"tool_use",id:"toolu_facts_closed",name:"StructuredOutput",input:{decision:{kind:"quiet_close",reason:"No further evidence."}}};
         if(JSON.stringify(request.messages).includes("toolu_facts_review"))return {type:"text",text:"等待审核。"};
         return {type:"tool_use",id:"toolu_facts_review",name:"SendMessage",input:{to:review.to,summary:"Check the finding",
           message:review.firstLine+"\n"+JSON.stringify({outline:{conclusion:finding},candidate:finding,evidence:"Control checked task receipts."})}};
@@ -1426,7 +1415,7 @@ test("native outward review cannot approve a different draft than Lead selected"
   } finally {await app.close();store.close();ledger.close();}
 });
 
-for (const [kind,reviewAccepted] of [["named-progress",true],["progress",true],["progress",false],["task-message",true],["verification",true],["native-verification",true],["native-verification",false],["wrong-task-reply",true],["changed-reply",true]] as const)
+for (const [kind,reviewAccepted] of [["named-progress",true],["progress",true],["progress",false],["task-message",true],["verification",true],["native-verification",true],["native-verification",false],["wrong-task-reply",true],["changed-reply",true],["changed-address",true]] as const)
 test("native outward review returns directly to the original Lead turn: " + kind + " " + reviewAccepted, {timeout:45000}, async t => {
   let question=kind==="named-progress"?"请按「Fixture sign-in」任务记录，说下当时的结果。":kind==="native-verification"?"核实的结果呢":"Did the fixture sign in?", draft="The previous attempt signed in; the current account was not checked.", approved=draft;
   const reviewerHistoryLens:number[]=[], reviewerReferences:string[]=[];
@@ -1434,7 +1423,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
   const inlineVerification=(kind==="native-verification"||kind==="named-progress") && reviewAccepted;
   let inlineCalls=0, publicationTurns=0, leadYielded=false, inquiryNumber=1;
   let leadIdle=Promise.withResolvers<void>();
-  const deliverable=reviewAccepted && kind!=="wrong-task-reply" && kind!=="changed-reply";
+  const deliverable=reviewAccepted && kind!=="wrong-task-reply" && kind!=="changed-reply" && kind!=="changed-address";
   const lessonText="> Fixture CLI setup and verification.\n\nSummary: The fixture has a verified read-only status command.";
   const lesson={evidenceQuote:"fixture-current-status",entry:"fixture-cli.md",text:lessonText};
   let sawDraft=false,sawVerdict=false,sawFreshEvidence=false,sawOriginalRouter=false,sawIndependentProof=false;
@@ -1507,10 +1496,10 @@ test("native outward review returns directly to the original Lead turn: " + kind
           const ref=verdictRef ? "lead-dispatch:"+verdictRef : sys.match(/with (lead-dispatch:[0-9a-f-]+) on the first line/)?.[1];
           assert.ok(to&&ref);
           return {type:"tool_use",id:sendId,name:"SendMessage",
-            input:{to,message:ref+"\n"+JSON.stringify({...(kind==="wrong-task-reply" && {taskId:"wrong-task"}),text:kind==="changed-reply"?"Different from the approved reply.":approved,route:"current",privateEvidence:"Not part of the outward packet."}),summary:"Reviewed reply"}};
+            input:{to,message:ref+"\n"+JSON.stringify({...(kind==="wrong-task-reply" && {taskId:"wrong-task"}),text:kind==="changed-reply"?"Different from the approved reply.":approved,route:kind==="changed-address"?"other-room":"room",privateEvidence:"Not part of the outward packet."}),summary:"Reviewed reply"}};
         }
         if(kind==="task-message")return {type:"tool_use",id:"toolu_native_task_reply",name:"StructuredOutput",
-          input:{kind:"status",action:"reply",replyRoute:"current",text:draft}};
+          input:{kind:"status",action:"reply",replyRoute:"room",text:draft}};
         return {type:"text",text:reviewAccepted?approved:"No approved reply."};
       }
       if(all.includes(draftId)){
@@ -1526,7 +1515,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
       const to=sys.match(/SendMessage to (cc-reply-review-[0-9a-f]+)/)?.[1],ref=sys.match(/Put (reply-draft:[0-9a-f-]+)/)?.[1];
       assert.ok(to&&ref&&all.includes(question));
       return {type:"tool_use",id:draftId,name:"SendMessage",
-        input:{to:kind==="task-message"?"cc-reply-review-deadbeef":to,message:(kind==="task-message"?"reply-draft:deadbeef":ref)+"\n"+JSON.stringify({outline:{conclusion:draft},text:draft,route:"current",evidence:"Scoped evidence for the reply.",...(kind==="native-verification" && {roundMemory:lesson})}),summary:"Draft for independent review"}};
+        input:{to:kind==="task-message"?"cc-reply-review-deadbeef":to,message:(kind==="task-message"?"reply-draft:deadbeef":ref)+"\n"+JSON.stringify({outline:{conclusion:draft},text:draft,route:"room",evidence:"Scoped evidence for the reply.",...(kind==="native-verification" && {roundMemory:lesson})}),summary:"Draft for independent review"}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:")) return {type:"tool_use",id:"toolu_native_no_reply",name:"StructuredOutput",input:{action:"ignore"}};
     if (inlineVerification && last.includes("router-decision:")) {
@@ -1702,12 +1691,13 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
 
-for (const scenario of ["artifact","mismatch","deadline","deadline-close","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+for (const scenario of ["artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
   const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved";
-  const help=scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
+  const paired=scenario.startsWith("help-report") || scenario==="report-help";
+  const help=paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||scenario==="blocked"||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing", editedBlocker=scenario==="edited";
@@ -1718,6 +1708,8 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
   const candidate=help?"Could you send the timestamp on the signed status?":blocked?"The current status could not be verified from the available signed fixture.":miss==="structured"
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
   const assistance={action:"assist",assistance:{...(groupFallback?{channelId:"helper"}:{recipientName:"Alice",...((crossChannel && !explicitChannel) || unresolved ? {privateOnly:true} : {}),...(explicitPrivate || explicitChannel ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
+  const update=scenario==="help-report-same"?candidate:"Verification is waiting on the signed timestamp. I will check again once it arrives.";
+  const reviewedMessages:string[]=[];
   let helpFlow:{deliver:{to:string;firstLine:string}}|undefined;
   const helpSends:string[]=[], blockageReports:string[]=[];
   const routerSentHelp=Promise.withResolvers<void>();
@@ -1759,13 +1751,13 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         const to=sys.match(/call native SendMessage to (cc-[0-9a-f]{12})/)?.[1];
         const ref="lead-dispatch:"+latest.match(/reply-verdict:([0-9a-f-]+)/)?.[1];
         assert.ok(to&&ref);
-        return {type:"tool_use",id:"toolu_due_close_send",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:report,route:"original"}),summary:"Send approved reply to Router"}};
+        return {type:"tool_use",id:"toolu_due_close_send",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:report,route:"room"}),summary:"Send approved reply to Router"}};
       }
       if(all.includes("toolu_due_close_draft"))return {type:"text",text:"Submitted for review."};
       const to=sys.match(/SendMessage to (cc-reply-review-[0-9a-f]+)/)?.[1],ref=sys.match(/Put (reply-draft:[0-9a-f-]+)/)?.[1];
       assert.ok(to&&ref,sys.slice(0,280)+" | "+latest.slice(0,500));
       actions=request.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.action.enum ?? [];
-      return {type:"tool_use",id:"toolu_due_close_draft",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:report},text:report,route:"original",evidence:"The recorded request deadline passed."}),summary:"Review closure for the original requester"}};
+      return {type:"tool_use",id:"toolu_due_close_draft",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:report},text:report,route:"room",evidence:"The recorded request deadline passed."}),summary:"Review closure for the original requester"}};
     }
     if((scenario==="deadline"||scenario==="assist") && request.tools.some(tool=>tool.name==="StructuredOutput") &&
         latest.includes("<event>ledger-notice</event>") && latest.includes("Recorded request and deadline:")){
@@ -1845,14 +1837,22 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       const v=resumedFlow!;
       if(last.includes("toolu_resumed_dispatch"))return {type:"text",text:"已交接。"};
       if(last.includes("Current continuation evidence agrees.") && last.includes(v.review.waitFor)){
-        return {type:"tool_use",id:"toolu_resumed_dispatch",name:"SendMessage",input:{to:v.deliver.to,message:v.deliver.firstLine+"\n"+JSON.stringify({text:resumedCandidate,route:"current"}),summary:"Send the approved continuation result"}};
+        return {type:"tool_use",id:"toolu_resumed_dispatch",name:"SendMessage",input:{to:v.deliver.to,message:v.deliver.firstLine+"\n"+JSON.stringify({text:resumedCandidate,route:"room"}),summary:"Send the approved continuation result"}};
       }
       if(all.includes("toolu_resumed_review"))return {type:"text",text:"已提交审核。"};
       assert.ok(last.includes(v.review.firstLine)&&last.includes(v.deliver.firstLine),"the resumed Lead receives the new contract with the actual native request: "+last.slice(0,3200)+" expected "+JSON.stringify(v));
-      return {type:"tool_use",id:"toolu_resumed_review",name:"SendMessage",input:{to:v.review.to,message:v.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:resumedCandidate},candidate:resumedCandidate,evidence:"Latest signed continuation fixture."}),summary:"Review current result"}};
+      return {type:"tool_use",id:"toolu_resumed_review",name:"SendMessage",input:{to:v.review.to,message:v.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:resumedCandidate},candidate:resumedCandidate,route:"room",evidence:"Latest signed continuation fixture."}),summary:"Review current result"}};
     }
     if(resumedTask && last.includes(supplement) && !last.includes("<cross-session-message"))
       return {type:"tool_use",id:"toolu_resumed_plan",name:"StructuredOutput",input:{action:"work",taskId:resumedTask,instruction:"Record the updated signed observation."}};
+    function waitForHelper(){
+      const receiptId=sys.match(/Current assistance receiptId: ([a-f0-9-]+:assistance)/)?.[1];
+      assert.ok(receiptId);
+      return {type:"tool_use",id:"toolu_wait_for_help",name:"StructuredOutput",wait:unresolved?undefined:routerSentHelp.promise,
+        input:{decision:{kind:"blocked",reason:"Missing timestamp"},update:{action:"follow_up",plan:{
+          kind:"person",assignee:groupFallback?"helper-room":"alice",receiptId,
+          checkAt:assistance.assistance.checkAt,nextStep:assistance.assistance.nextStep}}}};
+    }
     if(sys.includes("You are a temporary reviewer")){
       if(last.includes("toolu_owned_verdict"))return {type:"text",text:"Verdict sent."};
       assert.ok(!request.tools?.some(tool=>tool.name==="StructuredOutput"));
@@ -1860,6 +1860,15 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       const lead=sys.match(/SendMessage to (cc-(?:lead|inquiry|scheduled)-[0-9a-f]+)/)?.[1];
       if(scenario==="revision" && last.includes("Unclear status.")) {
         return {type:"tool_use",id:"toolu_owned_verdict_reject",name:"SendMessage",input:{to:lead,message:"review-verdict:"+reference+"\n"+JSON.stringify({accepted:false,finalApproved:false,reason:"Specify the exact status."}),summary:"Reject vague draft"}};
+      }
+      if (paired) {
+        const report=scenario==="help-report-same"?reviewedMessages.length===1:last.includes(update);
+        assert.ok(report ? last.includes("room") && last.includes(update) && (update===candidate || !last.includes(candidate)) : last.includes(candidate) && last.includes("Alice"));
+        reviewedMessages.push(report?"update":"question");
+        const accepted=!report || scenario!=="help-report-rejected";
+        const ref=last.match(/review-verdict:[0-9a-f-]+/)![0];
+        reviewed=true;
+        return {type:"tool_use",id:"toolu_owned_verdict_"+reviewedMessages.length,name:"SendMessage",input:{to:lead,message:ref+"\n"+JSON.stringify({accepted,finalApproved:false,reason:accepted?"Checked this audience.":"Missing evidence."}),summary:"Check one message"}};
       }
       assert.ok(reference && lead && all.includes(candidate),"Review receives the original Lead's candidate through the SDK");
       if(help) assert.ok(last.includes(groupFallback?"helper":"Alice") && last.includes("Verify the timestamp"),"Review sees the recipient, not just the question");
@@ -1870,7 +1879,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       return {type:"tool_use",id:"toolu_owned_verdict",name:"SendMessage",input:{to:lead,message:(scenario==="revision"?last.match(/review-verdict:[0-9a-f-]+/)![0]:"review-verdict:"+reference)+"\n"+JSON.stringify({accepted:true,...(scenario!=="help-pending" && {finalApproved:!blocked}),reason:"Accepted: scope and evidence match.",artifact:scenario==="mismatch"?{name:"unrelated.txt",kind:"file"}:file,...(editedBlocker && {requesterReply:finalReply})}),summary:"Independent verdict"}};
     }
     if(sys.includes("You are Work") || scenario==="deadline" && all.includes("Your Thread Review is available")){
-      sawContext=(sys+all).includes("Current conversation for a task response:");
+      sawContext=/Conversation facts:.*conversationId.*room.*senderId.*owner/.test(sys+all);
       if (needsClarification && !all.includes("toolu_lead_asks")) {
         const raw=request.messages.at(-1)?.content;
         const texts=typeof raw==="string" ? raw : Array.isArray(raw) ? raw.flatMap(b=>b.type==="text" ? [b.text] : []).join("\n") : "";
@@ -1921,20 +1930,44 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         assert.ok(address&&ref);
         normalHandoff=true;
         return {type:"tool_use",name:"SendMessage",id:"toolu_normal_approved_handoff",input:{to:address,message:ref+"\n"+
-          JSON.stringify({text:finalReply,route:"original"}),summary:"Deliver the reviewed result to Router"}};
+          JSON.stringify({text:finalReply,route:"room"}),summary:"Deliver the reviewed result to Router"}};
       }
-      if(closingNote&&last.includes("toolu_normal_approved_handoff"))return {type:"text",text:"复核通过。"};
+      if(closingNote&&last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:"complete",reason:"复核通过。"}}};
       if(scenario==="revision" && !all.includes("toolu_initial_request")) return {type:"tool_use",id:"toolu_initial_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:"Unclear status."},candidate:"Unclear status.",evidence:"Fixture"}),summary:"First review"}};
-      if(help && last.includes("toolu_help_handoff")) return {type:"text",text:"The question was handed to Router.",wait:unresolved?undefined:routerSentHelp.promise};
+      if (paired) {
+        assert.ok(helpFlow?.deliver);
+        const second=all.includes("toolu_handoff_1");
+        const report=(scenario==="report-help")!==second;
+        const n=second?2:1;
+        const text=report?update:candidate;
+        if(scenario==="help-report-repeat" && last.includes("toolu_handoff_2"))
+          return {type:"tool_use",id:"toolu_duplicate_report",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:update,route:"room"}),summary:"Duplicate handoff"}};
+        if(last.includes("toolu_duplicate_report") || last.includes("toolu_handoff_2") || last.includes("Missing evidence."))return waitForHelper();
+        if(last.includes("Checked this audience.")){
+          verdictReceived=true;
+          return {type:"tool_use",id:"toolu_handoff_"+n,name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text,route:report?"room":"assist"}),summary:"Deliver this approved message"}};
+        }
+        if(last.includes("toolu_paired_review_"))return {type:"text",text:"Awaiting verdict."};
+        requested=true;
+        return {type:"tool_use",id:"toolu_paired_review_"+n,name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:text},candidate:text,evidence:"Checked status",...(report?{route:"room"}:{disposition:assistance})}),summary:"Review this message"}};
+      }
+      if(help && last.includes("toolu_help_handoff")) return waitForHelper();
       if(help && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
         assert.ok(helpFlow?.deliver);
         return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"assist"}),summary:"Hand off the reviewed question"}};
       }
-      if(scenario==="plan" && (last.includes("Accepted: scope and evidence match.") || last.includes("Lead disposition could not be recorded"))) {
+      if (scenario==="blocked" && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
-        const followUp={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),...(last.includes("Lead disposition could not be recorded") && {kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"})};
-        return {type:"text",text:candidate+"\n<lead-disposition>"+JSON.stringify({action:"follow_up",followUp})+"</lead-disposition>"};
+        const [,to,ref]=/native SendMessage to (cc-[a-f0-9]{12}) with (lead-dispatch:[a-f0-9-]+)/i.exec(sys) ?? [];
+        assert.ok(to&&ref);
+        return {type:"tool_use",id:"toolu_report_only",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:candidate,route:"room"}),summary:"Report the blocker"}};
+      }
+      if (scenario==="blocked" && last.includes("toolu_report_only")) return {type:"tool_use",id:"toolu_close_report",name:"StructuredOutput",input:{decision:{kind:"quiet_close",reason:"No independent status record available."}}};
+      if(scenario==="plan" && last.includes("Accepted: scope and evidence match.")) {
+        verdictReceived=true;
+        const plan={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"};
+        return {type:"tool_use",id:"toolu_timer",name:"StructuredOutput",input:{decision:{kind:"wait",reason:plan.condition},update:{action:"follow_up",plan}}};
       }
       if(last.includes("Accepted: scope and evidence match.")){verdictReceived=true;return {type:"text",text:file?candidate+"\n<work-artifact>"+JSON.stringify(file)+"</work-artifact>":closingNote?"复核通过。":changedAfterReview ? "A new, unreviewed result." : blocked ? candidate+"\n<lead-disposition>"+JSON.stringify({action:"close",instruction:"No independent status record available."})+"</lead-disposition>" : candidate};}
       if(all.includes("toolu_owned_request"))return {type:"text",text:candidate};
@@ -1944,7 +1977,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         writeFileSync(join(root,readdirSync(root)[0]!,file.name),"green");
       }
       requested=true;
-      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
+      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:"room",evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:"))return {type:"tool_use",id:"toolu_owned_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     const prepared=preparedRouterSend(request,"toolu_owned_assign");
@@ -1970,6 +2003,12 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
   },async receiveResource(ref) {
     assert.equal(ref.messageId,"owned"); imageDownloads++; return png;
   },async send(i){
+    if (paired && i.text===update) {
+      assert.ok(i.id.endsWith(":round-outcome"),"only the report goes to this channel");
+      assert.equal(i.conversationId,"room");
+      assert.equal(ledger.receipt(i.id)?.outcome,"unknown");
+      if(scenario==="help-report-failed"){sent.push(i.text);return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"failed",reason:"provider-refused"};}
+    }
     if(i.file)sentFile=(await readFile(i.file.path,"utf8"))==="green";
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
   }},...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
@@ -1990,7 +2029,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
     helpSends.push(i.text);
     routerSentHelp.resolve();
     return {id:i.id,channel:i.channel,conversationId:i.conversationId,
-      ...(providerFailed ? {state:"failed" as const,reason:"provider-refused"} : scenario==="help-pending"
+      ...(providerFailed ? {state:"failed" as const,reason:"provider-refused"} : scenario==="help-pending" || scenario==="help-report-pending"
         ? {state:"pending" as const,providerId:"provider-pending"} : {state:"sent" as const,messageId:"help-confirmed"})};
   }}] : [])]});
   const {openKnowledge}=await import("../src/knowledge/index.ts");
@@ -2092,7 +2131,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         return;
       }
       assert.deepEqual(helpSends,[candidate],"Router sends the unchanged question once, without another review");
-      assert.ok(!sent.includes(candidate),"the new assistance question does not go to the requester");
+      assert.equal(sent.filter(text=>text===candidate).length,scenario==="help-report-same"?1:0,"only a separately approved update may repeat the question to the requester");
       const receipt=ledger.receipt(task.work!.eventId+":assistance");
       if (providerFailed) {
         assert.equal(receipt?.outcome,"failed");
@@ -2104,8 +2143,18 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         assert.equal(store.receipt(alert.id)?.messageId,"blockage-receipt");
         return;
       }
-      assert.equal(receipt?.outcome,scenario==="help-pending"?"unknown":"sent");
-      assert.equal(task.followUp?.plan.kind,scenario==="help-pending"?undefined:"person");
+      if(paired){
+        assert.deepEqual(reviewedMessages,scenario==="report-help"?["update","question"]:["question","update"]);
+        const report=ledger.receipt(task.work!.eventId+":round-outcome");
+        assert.equal(report?.outcome,scenario==="help-report-rejected"?undefined:scenario==="help-report-failed"?"failed":"sent");
+        assert.equal(sent.filter(text=>text===update).length,scenario==="help-report-rejected"?0:1);
+        assert.ok(!report?.final && !task.delivery);
+        assert.equal(task.work?.result,candidate);
+      }
+      const pending=scenario==="help-pending" || scenario==="help-report-pending";
+      assert.equal(receipt?.outcome,pending?"unknown":"sent");
+      assert.equal(task.followUp?.plan.kind,pending?undefined:"person");
+      if (!pending) assert.equal(task.followUp?.plan.receiptId,receipt?.id);
       if(groupFallback){
         assert.equal(receipt?.recipientId,undefined);
         assert.equal(receipt?.assistance?.conversationWide,true);
@@ -2124,16 +2173,19 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
     }
     if(scenario==="plan"){
       assert.equal(task.followUp?.plan.assignee,"Lead");
-      assert.equal(sent.filter(text=>text===candidate).length,1);
+      assert.equal(sent.filter(text=>text===candidate).length,0);
       assert.equal(task.followUp?.plan.kind,"time");
       assert.equal(task.interruption,undefined);
-      assert.equal(ledger.events(task.id).filter(e=>e.kind==="review-disposition").length,1);
+      assert.equal(ledger.events(task.id).filter(e=>e.kind==="follow-up").length,1);
+      assert.equal(task.settlement?.state,"passed");
       return;
     }
-    assert.equal(task.phase,changedAfterReview?"running":blocked?"closed":"delivered");
+    assert.equal(task.phase,changedAfterReview?"running":blocked?"closed":"delivered",JSON.stringify({work:task.work?.result,artifact:task.work?.artifact,review:task.review,breakpoint:task.interruption,s:task.settlement,sentFile}));
     assert.equal(sent.filter(text=>text===finalReply).length,changedAfterReview?0:1);
     if(miss==="structured") assert.equal(task.review?.requesterReply,candidate);
     if(closingNote){
+      assert.equal(task.settlement?.state,"passed");
+      assert.equal(task.settlement?.decision?.kind,"complete");
       assert.ok(normalHandoff&&app.snapshot().events?.some(e=>e.kind==="router.delivery.received"),"the Lead transfers the approved reply natively");
       assert.equal(task.work?.result,candidate,"the closing note never replaces the submitted work");
       assert.equal(task.review?.requesterReply,finalReply);
@@ -2151,7 +2203,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       assert.equal(sent.filter(text=>text===resumedCandidate).length,1);
       assert.ok(!ledger.events(task.id).some(e=>e.kind==="interrupted"),"normal continuation needs no ledger recovery");
     }
-    if(changedAfterReview)assert.equal(task.interruption?.reason,"unreviewed-result");
+    if(changedAfterReview)assert.equal(task.interruption?.reason,"unreviewed-result",JSON.stringify({task:task.settlement,review:task.review}));
     if(blocked)assert.ok(task.closure?.reportReceiptId);
     if(file){assert.deepEqual(task.review?.artifact,file);assert.ok(sentFile);}
     if(scenario==="deadline"){
@@ -2163,6 +2215,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
     }
     const router=f.requests.find(r=>JSON.stringify(r.system).includes("You are Router"));
     if(router)assert.ok(!/consult Control|open the given repository|Stop any still-running attempt/.test(JSON.stringify(router.system)),"Router delegates checks to Lead");
+    if(scenario==="blocked")assert.equal(ledger.receipt(task.work!.eventId+":round-outcome")?.outcome,"sent");
     if(blocked)assert.deepEqual({sawRequirements,sawContext},{sawRequirements:true,sawContext:true});
     assert.ok(!f.requests.some(r=>JSON.stringify(r.messages).includes("Speak directly to your teammate from this original session.")));
   }finally{await app.close();store.close();ledger.close();}

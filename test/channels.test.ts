@@ -7,6 +7,37 @@ import { test } from "node:test";
 import { ChannelGateway, ChannelStore, DingTalkChannel, FeishuChannel } from "../src/channels/index.ts";
 import type { ChannelAdapter, DingTalkTransport, InboundMessage } from "../src/channels/index.ts";
 
+test("private files never use a group or a different DingTalk peer", async () => {
+  const calls: string[][] = [];
+  const channel = new DingTalkChannel({selfSenderId:"self", directPeers:{other:"someone-else"},
+    transport:{async *events(){}, async run(args){calls.push([...args]);}}});
+  for (const conversationId of ["missing", "other"]) {
+    const receipt = await channel.send({channel:"dingtalk", id:conversationId, conversationId, text:"",
+      file:{path:import.meta.filename, kind:"file", privateRecipientId:"requester"}});
+    assert.equal(receipt.state, "failed");
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("DingTalk files require a known conversation after restart", async () => {
+  const calls: string[][] = [];
+  const channel = new DingTalkChannel({selfSenderId:"self", directPeers:{dm:"requester"}, transport:{
+    async *events(){}, async run(args){calls.push([...args]); return {ok:true, data:{messageId:"sent"}};}
+  }});
+  const send = (conversationId:string, privateRecipientId?:string) => channel.send({channel:channel.id, id:conversationId,
+    conversationId, text:"", file:{path:import.meta.filename, kind:"file", privateRecipientId}});
+  const receipt = await send("legacy-dm");
+  assert.deepEqual(calls, []);
+  assert.equal(receipt.state, "failed");
+  channel.registerReceiveOnly({kind:"group", conversationId:"subscribed"});
+  channel.setOutboundAuthorization("subscribed", true);
+  channel.message({type:"user_im_message_receive_group", conversationId:"observed", messageId:"start", senderId:"requester"});
+  await send("subscribed");
+  await send("observed");
+  await send("dm", "requester");
+  assert.deepEqual(calls.map(args => args.slice(4, 6)), [["--group","subscribed"],["--group","observed"],["--open-dingtalk-id","requester"]]);
+});
+
 const moment = 1_800_000_000_000;
 const msg = (id: string, conversationId = "chat-a", revision = "original"): InboundMessage => ({
   channel: "fixture", conversationId, messageId: id, senderId: "human", kind: "message",
