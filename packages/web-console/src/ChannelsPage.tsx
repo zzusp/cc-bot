@@ -339,7 +339,6 @@ type AssistanceFallbackSettings = { channelId: string | null; channels: string[]
 const fallbackEndpoint = '/settings/channels/assistance-fallback';
 
 export default function ChannelsPage({ id, initialChannel, onConversationRenamed }: { id?: string; initialChannel?: string; onConversationRenamed: () => void }) {
-  const endpoint = id ? `/conversations/${encodeURIComponent(id)}` : null;
   const channels = useResource<{ items: Channel[] }>('/channels', 10000);
   const conversations = useResource<{ items: Conversation[] }>('/conversations', 5000);
   const currentWeb = useResource<CurrentWebConversation>(id ? null : '/chat-current');
@@ -383,7 +382,7 @@ export default function ChannelsPage({ id, initialChannel, onConversationRenamed
   const items = (conversations.data?.items || []).filter(item => (!channel || (selectedSubscription ? channel === item.id : channel === item.channelId)) && `${item.name} ${item.channelId}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   if (id) return <ConversationFrame channel label={`${selected?.name || '渠道会话'} · ${conversationType(selected?.type)}`}>
     {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!query.data} />}
-    {query.loading && !query.data ? <Loading /> : !query.data && query.error ? null : <ConversationMessages endpoint={endpoint} accessError={query.error} accessUpdatedAt={query.updatedAt} onRefresh={query.refresh} key={id} older={query.older} messages={query.data?.items || []} userLabel="渠道成员" empty={<EmptyState title="暂无消息" />} />}
+    {query.loading && !query.data ? <Loading /> : !query.data && query.error ? null : <ConversationMessages accessError={query.error} accessUpdatedAt={query.updatedAt} key={id} older={query.older} messages={query.data?.items || []} userLabel="渠道成员" empty={<EmptyState title="暂无消息" />} />}
   </ConversationFrame>;
   return <div className="page-content channels-page">
     {rename&&<ConversationRenameDialog item={rename.item} choices={rename.choices} title={rename.choices?'编辑会话名称':'编辑设置'} trigger={rename.trigger}

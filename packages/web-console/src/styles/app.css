@@ -365,35 +365,9 @@ html, body, #root { width: 100%; min-width: 0; }
 .execution-task-result,.execution-task-blockers { margin-top: 10px; overflow-wrap: anywhere; }
 .execution-task-result>.markdown { margin-top: 6px; }
 
-/* A message receipt, then its observed path. No fabricated stage/progress bars. */
-.response-times { min-width: 0; border: 1px solid var(--board-border); border-radius: 14px; background: var(--board-surface); }
 .execution-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .execution-section-heading h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .execution-section-heading p { margin: 5px 0 0; color: var(--board-muted); font-size: 12px; }
-.response-times > header { padding: 16px 18px; }
-.response-times > .notice { margin: 0 18px 12px; }
-.response-time-row { border-top: 1px solid var(--board-border); min-width: 0; }
-.response-time-message { display: flex; flex: 1; flex-direction: column; gap: 6px; min-width: 0; }
-.response-time-preview { font-size: 13px; overflow-wrap: anywhere; }
-.response-time-meta,.response-time-outcome > span:not(.board-badge),.response-time-caption { color: var(--board-muted); font-size: 11px; }
-.response-time-meta { font-variant-numeric: tabular-nums; }
-.response-time-outcome { display: flex; align-items: flex-end; flex-direction: column; gap: 4px; flex-shrink: 0; max-width: 45%; }
-.response-time-outcome > strong { font-size: 20px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.response-time-detail { margin: 0 18px 18px 48px; min-width: 0; }
-.response-time-reply { padding: 10px 12px; border-left: 2px solid var(--board-primary); background: var(--board-panel); border-radius: 0 10px 10px 0; }
-.response-time-reply p { margin: 4px 0 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.response-time-timeline-heading { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 18px 0 10px; }
-.response-time-timeline-heading h3 { margin: 0; font-size: 12px; font-weight: 500; }
-.response-time-timeline-heading > span { color: var(--board-muted); font-size: 11px; }
-.response-time-timeline { list-style: none; margin: 0; padding: 0; }
-.response-time-timeline li { position: relative; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 0 14px 18px; min-width: 0; }
-.response-time-timeline li::before { content: ''; position: absolute; left: 3px; top: 9px; bottom: -9px; width: 1px; background: var(--board-border); }
-.response-time-timeline li::after { content: ''; position: absolute; top: 6px; left: 0; width: 7px; height: 7px; border: 1px solid var(--board-muted); border-radius: 50%; background: var(--board-surface); }
-.response-time-timeline li:last-child { padding-bottom: 0; }
-.response-time-timeline li:last-child::before { display: none; }
-.response-time-event { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
-.response-time-event time,.response-time-event small { font-size: 11px; color: var(--board-muted); }
-.response-time-elapsed { flex-shrink: 0; font-family: var(--board-mono); font-size: 11px; color: var(--board-muted); font-variant-numeric: tabular-nums; }
 .execution-reading-note { border-top: 1px solid var(--board-border); padding: 12px 18px; font-size: 11px; color: var(--board-muted); }
 .execution-reading-note summary { cursor: pointer; }
 .execution-reading-note p { max-width: 76ch; margin: 10px 0 0; line-height: 1.7; }
@@ -409,11 +383,6 @@ html, body, #root { width: 100%; min-width: 0; }
 .execution-tool-records > .execution-history { height: clamp(260px, 55dvh, 600px); border-top: 1px solid var(--board-border); }
 @media(max-width:520px) {
   .chat-execution { padding: 10px; }
-  .response-time-message { flex-basis: calc(100% - 28px); }
-  .response-time-outcome { margin-left: 26px; flex-direction: row; align-items: baseline; gap: 8px; max-width: none; flex-wrap: wrap; }
-  .response-time-outcome > strong { font-size: 18px; }
-  .response-time-detail { margin: 0 12px 16px 38px; }
-  .response-time-timeline li { gap: 6px; }
   .execution-section-heading { gap: 6px; }
   .execution-section-heading .board-button { flex-shrink: 0; }
   .chat-execution-group > summary { flex-wrap: wrap; gap: 8px; }
@@ -448,35 +417,9 @@ html, body, #root { width: 100%; min-width: 0; }
 .channel-card-health--not-ready { color: var(--board-warning); }
 .channel-card-health--abnormal { color: var(--board-danger); }
 
-.response-time-row > summary:focus-visible,.execution-tool-records > summary:focus-visible,.execution-reading-note > summary:focus-visible,.chat-execution-group > summary:focus-visible { outline: 2px solid var(--board-primary); outline-offset: -2px; }
+.execution-tool-records > summary:focus-visible,.execution-reading-note > summary:focus-visible,.chat-execution-group > summary:focus-visible { outline: 2px solid var(--board-primary); outline-offset: -2px; }
 
-/* Compact non-modal receipts are anchored to their message, outside transcript overflow. */
-.message-inspectable > .message-body { position: relative; cursor: pointer; }
-.message-inspectable > .message-body:hover { filter: brightness(.98); }
-.message-inspectable > .message-body:has(.message-process-trigger:focus-visible) { outline: 2px solid var(--board-primary); outline-offset: 3px; }
-.message-process-trigger { cursor: pointer; }
-.message-process-popover { position: fixed; z-index: var(--board-z-popover); display: flex; flex-direction: column; width: min(304px, calc(100vw - 16px)); max-height: min(440px, calc(100dvh - 16px)); border: 1px solid var(--board-border); border-radius: var(--board-radius-card); color: var(--board-text); background: var(--board-surface); box-shadow: var(--board-shadow-sidebar); isolation: isolate; }
-.message-process-heading { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 0 16px; }
-.message-process-heading h2 { margin: 0; font-size: 13px; font-weight: 600; }
-.message-process-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.message-process-popover .response-times { border: 0; border-radius: 0; }
-.message-process-popover .response-time-row { padding: 10px 16px 14px; border-top: 0; }
-.message-process-popover .response-time-row + .response-time-row { border-top: 1px solid var(--board-border); }
-.message-process-popover .response-time-summary { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; font-size: 12px; }
-.message-process-popover .response-time-source { margin: 0 0 8px; font-size: 12px; overflow-wrap: anywhere; }
-.message-process-popover .response-time-timeline li { gap: 10px; padding-bottom: 12px; }
-.message-process-popover .response-time-timeline li:last-child { padding-bottom: 0; }
-.message-process-popover .response-time-event { font-size: 12px; }
-.message-process-popover .response-time-elapsed { max-width: 42%; white-space: normal; overflow-wrap: anywhere; text-align: right; }
-.message-process-popover .execution-empty { padding: 12px 16px; font-size: 12px; }
-.message-process-scope { margin: 0; padding: 8px 16px; color: var(--board-muted); font-size: 11px; }
 
-.message-process-popover::before { content: ''; position: absolute; z-index: -1; width: 10px; height: 10px; background: var(--board-surface); border: 1px solid var(--board-border); transform: rotate(45deg); }
-.message-process-popover[data-side="left"]::before { right: -6px; top: calc(var(--process-arrow-offset) - 5px); }
-.message-process-popover[data-side="right"]::before { left: -6px; top: calc(var(--process-arrow-offset) - 5px); }
-.message-process-popover[data-side="top"]::before { bottom: -6px; left: calc(var(--process-arrow-offset) - 5px); }
-.message-process-popover[data-side="bottom"]::before { top: -6px; left: calc(var(--process-arrow-offset) - 5px); }
-.message-process-popover .message-process-body { border-radius: 0 0 var(--board-radius-card) var(--board-radius-card); }
 
 /* A provider owns its transport, credential and catalog in one settings surface. */
 .provider-selector { display: grid; gap: 8px; }
@@ -504,16 +447,6 @@ html, body, #root { width: 100%; min-width: 0; }
 }
 
 /* Shared message process: point offsets and measured spans use distinct shapes. */
-.response-time-legend { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin: 0 0 12px; color: var(--board-muted); font-size: 10px; }
-.response-time-legend > span { display: inline-flex; align-items: center; gap: 3px; }
-.response-time-legend b { font-family: var(--board-mono); font-weight: 500; }
-.response-time-timeline li[data-timing-type="span"]::after { border-radius: 2px; height: 10px; top: 5px; }
-.response-time-markers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
-.response-time-markers .board-badge { font-size: 10px; padding: 1px 5px; }
-.response-time-elapsed--span { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 2px 5px; border: 1px solid var(--board-border); border-radius: 5px; background: var(--board-panel); color: var(--board-text); }
-.response-time-elapsed svg { flex-shrink: 0; }
-.response-time-elapsed[data-state="invalid"] { text-decoration: underline dotted; }
-.response-time-association { margin-bottom: 8px; }
 
 /* Metadata columns keep their own reading width; only the title consumes the remainder. */
 .tasks-page .task-table { table-layout: fixed; min-width: 800px; }
@@ -691,8 +624,8 @@ html, body, #root { width: 100%; min-width: 0; }
 .read-error-copy p { margin:0; }
 .read-error-copy .read-error-reason { margin-top:4px; }
 .read-error-copy > .board-button { min-height:28px; padding:3px 8px; margin:8px 0 -3px -8px; font-size:12px; color:var(--board-text); }
-.channel-create-dialog .read-error-summary,.message-process-popover .read-error-summary { position:relative; inset:auto; width:380px; max-width:100%; margin:0 0 16px auto; z-index:auto; }
-@media(max-width:520px) { .read-error-summary { left:16px; right:16px; bottom:16px; width:auto; max-width:none; } .conversation-workspace .read-error-summary { bottom:104px; } .channel-create-dialog .read-error-summary,.message-process-popover .read-error-summary { left:auto; right:auto; bottom:auto; max-width:100%; } }
+.channel-create-dialog .read-error-summary { position:relative; inset:auto; width:380px; max-width:100%; margin:0 0 16px auto; z-index:auto; }
+@media(max-width:520px) { .read-error-summary { left:16px; right:16px; bottom:16px; width:auto; max-width:none; } .conversation-workspace .read-error-summary { bottom:104px; } .channel-create-dialog .read-error-summary { left:auto; right:auto; bottom:auto; max-width:100%; } }
 
 /* Action receipts follow BoardUI Notification; never push the channel cards down. */
 .action-notification { position:fixed; z-index:50; right:24px; top:76px; display:flex; align-items:flex-start; gap:12px; width:360px; max-width:calc(100vw - 32px); box-sizing:border-box; padding:16px 44px 16px 16px; border:1px solid var(--board-border); border-radius:16px; background:var(--board-surface); color:var(--board-muted); box-shadow:0 8px 24px rgb(0 0 0 / 10%),0 2px 6px rgb(0 0 0 / 4%); font-size:12px; line-height:1.6; animation:action-notification-enter 160ms ease-out; }

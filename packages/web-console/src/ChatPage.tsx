@@ -94,7 +94,7 @@ function ChatContent({ id, drafts, onAccepted }: { id?: string; drafts: Drafts; 
   return <ConversationFrame>
     {query.data?.truncated && <div className="history-scope">当前显示最近 500 条消息；更早记录仍保存在 Bot 中。</div>}
     {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!query.data} />}
-    {query.loading && !query.data && id ? <Loading>正在读取会话…</Loading> : <ConversationMessages key={key} endpoint={id ? `/chat/${encodeURIComponent(id)}` : null} accessError={query.error} accessUpdatedAt={query.updatedAt} onRefresh={query.refresh} messages={[...messages, ...extra]}
+    {query.loading && !query.data && id ? <Loading>正在读取会话…</Loading> : <ConversationMessages key={key} accessError={query.error} accessUpdatedAt={query.updatedAt} messages={[...messages, ...extra]}
       pending={['accepted', 'pending', 'running'].includes(query.data?.status || '')}
       footer={query.data?.status === 'ready' && messages.at(-1)?.role === 'user' ? <p className="muted chat-receipt" role="status">消息已接纳</p> : undefined}
       empty={query.error && !query.data ? <></> : <div className="welcome"><div className="welcome-mark"><Logo compact /></div>
