@@ -18,6 +18,7 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
   test("Lead settlement "+mode,{timeout:80000},async t=>{
     let lead="",published=0,repairs=0,received=0,leaf=false;
     const gate=Promise.withResolvers<void>();
+    const reminder=Promise.withResolvers<void>();
     const f=await fixture(t,body=>{
       const sys=JSON.stringify(body.system),last=JSON.stringify(body.messages.at(-1)),all=JSON.stringify(body.messages);
       const send=preparedRouterSend(body,"toolu_publish");
@@ -28,7 +29,8 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
         if(all.includes("toolu_clock"))return {type:"text",text:"sent"};
         published++;
         if(mode==="timeout")return {type:"text",text:"not sent"};
-        return tool("clock","SendMessage",{to:lead,message:"ledger-notice",summary:"Ledger notice"});
+        const notice=tool("clock","SendMessage",{to:lead,message:"ledger-notice",summary:"Ledger notice"});
+        return mode==="premature" ? {...notice,wait:reminder.promise} : notice;
       }
       if(sys.includes("independent team member")){
         if(all.includes("toolu_reply"))return {type:"text",text:"sent"};
@@ -89,6 +91,7 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
           await until(()=>{app.dispatchPatrol();return published>0;});
           assert.equal(row()?.settlement?.decision,undefined);
           assert.equal(row()?.phase,"running");
+          reminder.resolve();
           await until(()=>!!row()?.followUp);
         }else if(mode==="timeout"){
           await until(()=>{app.dispatchPatrol(due);return published>0;});
@@ -166,6 +169,6 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
         assert.equal(repairs,2);
       }
       assert.equal(sends.length,mode==="exhaust"||mode==="timeout"?2:1,"等待及安静关闭不额外外发");
-    }finally{gate.resolve();await app.close();store.close();ledger.close();}
+    }finally{reminder.resolve();gate.resolve();await app.close();store.close();ledger.close();}
   });
 }
