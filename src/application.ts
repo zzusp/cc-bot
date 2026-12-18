@@ -3342,7 +3342,8 @@ export class CCApplication {
         const directory = this.#routerImageDirectory(source);
         const receipt = await this.channels.resourceReceipt(source, directory);
         if (receipt?.state !== "downloaded" || receipt.bytes > remaining ||
-            await realpath(receipt.path) !== resolve(receipt.path)) {
+            relative(await realpath(this.#options.workspace), await realpath(receipt.path)) !==
+              relative(this.#options.workspace, receipt.path)) {
           unavailable.push(origin + ": image unavailable or exceeds review budget.");
           continue;
         }

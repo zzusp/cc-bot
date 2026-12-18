@@ -1,6 +1,6 @@
 import { withReplyReview } from "./fixtures/reply-review.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -160,6 +160,9 @@ test("a separately sent addressed request receives the same-room screenshot and 
 
 for (const readable of [true, false]) test("Router direct reply review and revision use source image evidence, readable=" + readable, async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-review-image-"));
+  const workspace = dir + "-alias";
+  await symlink(dir, workspace, "junction");
+  t.after(async()=>{ await rm(workspace,{force:true}); });
   const store = new ChannelStore(":memory:"), ledger = new TaskLedger(":memory:");
   const sent:string[] = [];
   let downloads=0, reviews=0;
@@ -171,7 +174,7 @@ for (const readable of [true, false]) test("Router direct reply review and revis
       return {id:intent.id,state:"sent",channel:intent.channel,conversationId:intent.conversationId,messageId:"sent"};
     }
   }]});
-  const app = new CCApplication({workspace:dir,dataDir:dir,ledger,channels,run:async (options,turn)=>{
+  const app = new CCApplication({workspace,dataDir:dir,ledger,channels,run:async (options,turn)=>{
     let output:Record<string,unknown>;
     if (options.role === "review") {
       reviews++;
