@@ -157,7 +157,8 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
   let renamePending: Promise<unknown> = Promise.resolve();
   const roomType = (channel: string, id: string) => channel === webChannel ? "chat"
     : configuredRooms(channel).find(room => room.id === id)?.type ?? (id.startsWith("cid") ? "chat-room" : "chat");
-  const roomName = (channel: string, id: string) => options.conversationName?.(channel, id) ||
+  const singleRoom = (channel: string) => adapters.find(adapter => adapter.id === channel)?.singleConversation;
+  const roomName = (channel: string, id: string) => (singleRoom(channel)?.id === id ? singleRoom(channel)?.name : undefined) || options.conversationName?.(channel, id) ||
     (roomType(channel, id) === "chat-room" ? "未命名群聊" : "未命名单聊");
   const decodeRoom = (value: string) => {
     try {
@@ -171,11 +172,18 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
   const listRooms = async () => {
     const aliases = await names();
     const rooms = new Map<string, { channel: string; conversationId: string; updatedAt?: number }>();
-    const history = new Map(channels.store.conversationSummaries()
-      .filter(room => room.channel !== webChannel && knownChannels.includes(room.channel))
-      .map(room => [roomKey(room.channel, room.conversationId), room]));
+    const history = new Map<string, { channel: string; conversationId: string; updatedAt: number }>();
+    for (const room of channels.store.conversationSummaries()) {
+      if (room.channel === webChannel || !knownChannels.includes(room.channel)) continue;
+      const conversationId = singleRoom(room.channel)?.id ?? room.conversationId;
+      const key = roomKey(room.channel, conversationId);
+      const previous = history.get(key);
+      if (!previous || previous.updatedAt < room.updatedAt) history.set(key, { ...room, conversationId });
+    }
     // Keep the saved channel order; recent activity changes timestamps, not card positions.
-    for (const channel of knownChannels) for (const room of configuredRooms(channel)) {
+    for (const channel of knownChannels) for (const room of [
+      ...configuredRooms(channel), ...[singleRoom(channel)].filter(room => room !== undefined)
+    ]) {
       const key = roomKey(channel, room.id);
       if (!rooms.has(key)) rooms.set(key, history.get(key) ?? { channel, conversationId: room.id });
     }
@@ -184,7 +192,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const subscribed = configuredRooms(channel).some(room => room.id === conversationId);
       const connection = options.conversationConnected?.(channel, conversationId);
       const saved = channel === "dingtalk" ? options.dingtalkSubscriptions?.rows().find(row => row.subscription.conversationId === conversationId) : undefined;
-      return { id, channelId: channel, type: roomType(channel, conversationId), name: (channel === "fixer" && (!aliases[id] || aliases[id] === "Fixer") && conversationId.match(/(?<![A-Z0-9])FX-\d+(?![A-Z0-9])/i)?.[0]?.toUpperCase()) || aliases[id] || saved?.name || roomName(channel, conversationId),
+      return { id, channelId: channel, type: roomType(channel, conversationId), name: aliases[id] || saved?.name || roomName(channel, conversationId),
         customName: aliases[id] ?? null, updatedAt: updatedAt === undefined ? undefined : new Date(updatedAt).toISOString(),
         ...(subscribed && { subscriptionState: channels.store.intake(channel).paused ? "paused" : connection === true ? "ready" : connection === false ? "reconnecting" : "unknown" }) };
     });
@@ -446,13 +454,14 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const id = decodeURIComponent(conversation[1]!);
       const room = decodeRoom(id);
       if (!room || !knownChannels.includes(room[0]) || !(room[0] === webChannel && room[1] === webRoom ||
-        configuredRooms(room[0]).some(x => x.id === room[1]) ||
+        singleRoom(room[0])?.id === room[1] || configuredRooms(room[0]).some(x => x.id === room[1]) ||
         channels.store.conversationSummaries().some(x => x.channel === room[0] && x.conversationId === room[1])))
         return webError(404, "CONVERSATION_NOT_FOUND");
       const [channel, conversationId] = room;
+      const isSingle = singleRoom(channel)?.id === conversationId;
       if (get && conversation[2] === "messages") {
         const index = number(query.get("messageOffset"), 0);
-        const result = channels.store.conversationMessages(channel, conversationId, index, limit);
+        const result = channels.store.conversationMessages(channel, isSingle ? undefined : conversationId, index, limit);
         const revision = String(result.revision);
         const ask = query.get("messageRevision");
         if (ask !== null && ask !== revision) return webError(409, "SESSION_PAGE_STALE");
@@ -462,7 +471,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
         } });
       }
       if (get && conversation[2] === "tasks") {
-        const tasks = ledger.tasksInScope({channel, conversationId});
+        const tasks = ledger.tasksInScope({channel, conversationId: isSingle ? undefined : conversationId});
         if (!conversation[3]) return ok(page(tasks.map(task => project(task)), offset, limit));
         const task = tasks.find(x => x.id === decodeURIComponent(conversation[3]!));
         return task ? ok(project(task, history.leadExecutionMilliseconds(task.id))) : webError(404, "TASK_NOT_FOUND");
@@ -484,17 +493,11 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
     }
     if (get && path === "/chat-current") return ok({ conversationId: webRoom, groupId: webKey, channelId: webChannel, customName: (await names())[webKey] ?? null });
     if (get && (path === "/chat" || path === "/recent-conversations")) {
-      const rooms: {id: string; title: string; updatedAt: string; kind: "web" | "channel" | "channel-group"}[] = [];
-      let fixerUpdatedAt = "";
+      const rooms: {id: string; title: string; updatedAt: string; kind: "web" | "channel"}[] = [];
       if (path === "/recent-conversations") for (const room of await listRooms()) {
         if (!room.updatedAt) continue;
-        if (room.channelId === "fixer") {
-          if (room.updatedAt > fixerUpdatedAt) fixerUpdatedAt = room.updatedAt;
-        } else {
-          rooms.push({ id: room.id, title: room.name, updatedAt: room.updatedAt, kind: "channel" });
-        }
+        rooms.push({ id: room.id, title: room.name, updatedAt: room.updatedAt, kind: "channel" });
       }
-      if (fixerUpdatedAt) rooms.push({ id: "fixer", title: "Fixer", updatedAt: fixerUpdatedAt, kind: "channel-group" });
       const web = channels.store.conversationSummaries().find(x => x.channel === webChannel && x.conversationId === webRoom);
       if (web) rooms.push({ id: webRoom, title: (await names())[webKey] || "Web", updatedAt: new Date(web.updatedAt).toISOString(), kind: "web" });
       return ok(page(rooms.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)), offset, limit));

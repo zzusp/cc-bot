@@ -64,7 +64,7 @@ export interface DingtalkChannelUpdated {
   ok: true; changed: boolean; restartRequired: boolean; liveApplied: boolean; channel: Channel; detail: DingtalkChannelDetail;
 }
 export interface Conversation { id: string; name: string; customName?: string | null; channelId: string; type: string; updatedAt?: string; subscriptionState?: "paused" | "ready" | "reconnecting" | "unknown" }
-export interface RecentConversation { id: string; title: string; updatedAt: string; kind: 'web' | 'channel' | 'channel-group' }
+export interface RecentConversation { id: string; title: string; updatedAt: string; kind: 'web' | 'channel' }
 export interface CurrentWebConversation { conversationId: string; groupId: string; channelId: string; customName: string | null }
 export interface ChatSummary { id: string; title: string; updatedAt: string; status: string }
 export interface MessageSource { sessionId: string; entryId: string; callId?: string }

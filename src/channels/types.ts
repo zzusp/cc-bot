@@ -137,6 +137,8 @@ export interface AssistanceRecipient extends Destination {
 
 export interface ChannelAdapter {
   id: string;
+  /** A channel with one conversation may surface its legacy history in that same view. */
+  singleConversation?: { id: string; name: string };
   fileTarget?(conversationId: string): { privateRecipientId?: string } | undefined;
   send(intent: SendIntent): Promise<DeliveryReceipt>;
   status?(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt>;

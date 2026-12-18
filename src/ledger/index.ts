@@ -127,13 +127,13 @@ export class TaskLedger {
     return rows.map(row=>bodyOf<Task>(row)!);
   }
 
-  tasksInScope(source: Pick<SourceRef, "channel" | "conversationId">): Task[] {
+  tasksInScope(source: {channel: string; conversationId?: string}): Task[] {
     const rows = this.#db.prepare(`
       SELECT t.body FROM tasks t WHERE EXISTS (
         SELECT 1 FROM json_each(t.body, '$.sources') s
-        WHERE json_extract(s.value, '$.channel')=? AND json_extract(s.value, '$.conversationId')=?
+        WHERE json_extract(s.value, '$.channel')=? ${source.conversationId === undefined ? '' : "AND json_extract(s.value, '$.conversationId')=?"}
       ) ORDER BY t.rowid
-    `).all(source.channel, source.conversationId) as BodyRow[];
+    `).all(source.channel, ...(source.conversationId === undefined ? [] : [source.conversationId])) as BodyRow[];
     return rows.map(row => bodyOf<Task>(row)!);
   }
 
