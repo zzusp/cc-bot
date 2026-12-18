@@ -109,7 +109,7 @@ export function buildSessionOptions({
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
   }
-  const { CC_BOT_GITHUB_READ_TOKEN_FILE: githubReadTokenFile, ...sessionEnv } = env;
+  const { CC_BOT_OPENAI_BRIDGE_TOKEN: _bridgeToken, CC_BOT_GITHUB_READ_TOKEN_FILE: githubReadTokenFile, ...sessionEnv } = env;
   const memoryOnly=reviewScope==="memory";
   const githubCredential = !memoryOnly && role !== "router" && !relayOnly && (liveVerification || !readOnlyProgress && !replyReview && !reviewScope)
     ? loadGitHubReadCredential(githubReadTokenFile) : undefined;

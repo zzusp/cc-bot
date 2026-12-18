@@ -1,5 +1,6 @@
 import type { SDKAssistantMessageError, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { resolve } from "node:path";
+import { openModelSettings } from "./console/model-settings.ts";
 import { startSession } from "./runtime.ts";
 
 function explainGatewayFailure(errorType: string | undefined) {
@@ -29,12 +30,13 @@ if (!prompt || args.includes("--help")) {
   let result: SDKResultMessage | undefined;
   let sessionFailed = false;
   try {
+    const dataDir = resolve(process.env.CC_BOT_DATA_DIR ?? "data");
     const session = startSession({
       role: "work",
       workspace: process.cwd(),
-      dataDir: resolve(process.env.CC_BOT_DATA_DIR ?? "data"),
+      dataDir,
       input: prompt,
-      model: process.env.CC_BOT_MODEL,
+      ...openModelSettings(dataDir).forRole("work"),
       maxTurns: 4,
       abortController
     });

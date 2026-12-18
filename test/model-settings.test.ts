@@ -5,6 +5,7 @@ import {join} from "node:path";
 import test from "node:test";
 import {openModelSettings} from "../src/console/model-settings.ts";
 import {createWebSettings} from "../src/console/web-settings.ts";
+import {createWebAPI} from "../src/console/web-api.ts";
 
 test("model settings persist route credentials and four role assignments; activation is on restart", async t=>{
   const dataDir=await mkdtemp(join(tmpdir(),"cc-model-settings-"));
@@ -82,4 +83,138 @@ test("context window is saved per model and becomes the selected role's effectiv
   assert.equal(reopened.project().restartRequired,false);
   await reopened.saveCatalog({action:"edit",provider:"claude",id:"default-router",model:"default-router",contextWindow:null,expectedVersion:reopened.catalog().version});
   assert.equal(openModelSettings(dataDir,env).project().model.contextWindow,472000);
+});
+
+test("OpenAI Chat uses a fixed Messages bridge and keeps explicit Claude roles and secrets isolated", async t => {
+  const dir=await mkdtemp(join(tmpdir(),"cc-chat-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const env={ANTHROPIC_BASE_URL:"https://fixture.example/api",ANTHROPIC_AUTH_TOKEN:"upstream-secret",
+    CC_BOT_MODEL:"original",CC_BOT_OPENAI_MODEL:"chat-model",CC_BOT_OPENAI_BRIDGE_URL:"http://bridge:4000",
+    CC_BOT_OPENAI_BRIDGE_TOKEN:"bridge-secret",ANTHROPIC_CUSTOM_HEADERS:"other-secret"};
+  const settings=openModelSettings(dir,env);
+  for (const role of ["router","control","work","review"] as const) {
+    const route=settings.forRole(role);
+    assert.equal(route.model,"chat-model");
+    assert.equal(route.env?.ANTHROPIC_BASE_URL,env.CC_BOT_OPENAI_BRIDGE_URL);
+    assert.equal(route.env?.ANTHROPIC_AUTH_TOKEN,"bridge-secret");
+    assert.equal(route.env?.ANTHROPIC_CUSTOM_HEADERS,undefined);
+  }
+  assert.equal(settings.project().model.api,"openai-completions");
+  assert.equal(settings.project().model.baseURL,env.ANTHROPIC_BASE_URL);
+  assert.doesNotMatch(JSON.stringify(settings.project()),/bridge-secret|upstream-secret/);
+  const change={expectedVersion:settings.catalog().version,provider:"openai-chat"};
+  await assert.rejects(settings.saveProvider({...change,baseURL:"https://other.example"}));
+  await assert.rejects(settings.saveSecret({...change,action:"replace",confirm:true,value:"other"}));
+  await settings.saveRole({...change,provider:"claude",role:"review",model:"original"});
+  const restarted=openModelSettings(dir,env);
+  assert.equal(restarted.forRole("review").env?.ANTHROPIC_AUTH_TOKEN,"upstream-secret");
+  assert.equal(restarted.forRole("work").model,"chat-model");
+  assert.doesNotMatch(await readFile(join(dir,"credentials.model-settings.json"),"utf8"),/bridge-secret|upstream-secret/);
+  assert.throws(()=>openModelSettings(dir,{...env,CC_BOT_OPENAI_BRIDGE_TOKEN:""}),/OpenAI bridge/);
+});
+
+test("provider defaults persist without changing effective protocol or redirecting bridge credentials",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cc-provider-save-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const env={ANTHROPIC_BASE_URL:"https://fixture.example/api",CC_BOT_MODEL:"original",
+    CC_BOT_OPENAI_MODEL:"chat",CC_BOT_OPENAI_BRIDGE_URL:"http://bridge:4000",CC_BOT_OPENAI_BRIDGE_TOKEN:"private"};
+  for (const [provider,api] of [["openai-chat","openai-completions"],["claude","anthropic-messages"]]) {
+    const settings=openModelSettings(dir,env);
+    const body={provider,api:"",baseURL:env.ANTHROPIC_BASE_URL,expectedVersion:settings.catalog().version};
+    const receipt=await settings.saveProvider(body);
+    assert.equal(receipt.changed,true);
+    assert.equal(receipt.restartRequired,false);
+    const reopened=openModelSettings(dir,env);
+    const route=()=>reopened.catalog().providers.find(p=>p.provider===provider)!;
+    assert.equal(route().api,api);
+    assert.equal(route().useDefaultApi,true);
+    assert.equal(reopened.forRole("work").env?.ANTHROPIC_BASE_URL,env.CC_BOT_OPENAI_BRIDGE_URL);
+    await assert.rejects(reopened.saveProvider(body),/SETTINGS_VERSION_CONFLICT/);
+    const current={...body,expectedVersion:receipt.version};
+    assert.equal((await reopened.saveProvider(current)).changed,false);
+    if(provider==="openai-chat"){
+      await assert.rejects(reopened.saveProvider({...current,baseURL:"https://other.example"}),/SETTINGS_ENDPOINT_MANAGED/);
+      await assert.rejects(reopened.saveProvider({...current,api:"anthropic-messages"}),/SETTINGS_INPUT_INVALID/);
+    }
+    assert.equal((await reopened.saveProvider({...current,api})).changed,true);
+    assert.equal(route().useDefaultApi,false);
+  }
+});
+
+const original = { ANTHROPIC_BASE_URL:"https://fixture.example/api", CC_BOT_MODEL:"original" };
+const bridged = { ...original, CC_BOT_OPENAI_MODEL:"chat", CC_BOT_OPENAI_BRIDGE_URL:"http://bridge:4000",
+  CC_BOT_OPENAI_BRIDGE_TOKEN:"fixture-bridge-secret" };
+
+test("removing the bridge requires releasing explicit role references, not deleting the saved catalog", async t => {
+  const dir=await mkdtemp(join(tmpdir(),"cc-bridge-off-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const store=openModelSettings(dir,bridged);
+  await store.saveRole({role:"router",provider:"openai-chat",model:"chat",expectedVersion:store.catalog().version});
+  assert.throws(()=>openModelSettings(dir,original),/OpenAI/);
+  for (const role of ["router","control","review","task"]) {
+    await store.saveRole({role,provider:"claude",model:"original",expectedVersion:store.catalog().version});
+  }
+  const restarted=openModelSettings(dir,bridged);
+  assert.ok(restarted.project().roleModels.roles.every(r=>r.running.provider==="claude"));
+  const disabled=openModelSettings(dir,original);
+  assert.deepEqual(disabled.catalog().providers.map(p=>p.provider),["claude"]);
+  assert.ok(disabled.project().roleModels.roles.every(r=>r.running.provider==="claude"));
+  assert.equal(disabled.forRole("work").env?.ANTHROPIC_BASE_URL,original.ANTHROPIC_BASE_URL);
+  assert.equal(disabled.project().restartRequired,false);
+});
+
+test("deployment changes invalidate stale role edits even when the saved file has not changed", async t => {
+  const dir=await mkdtemp(join(tmpdir(),"cc-bridge-version-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const settings=openModelSettings(dir,bridged);
+  const edit={role:"review",provider:"claude",model:"original"};
+  const initial=settings.catalog().version;
+  const other={...bridged,CC_BOT_OPENAI_MODEL:"other"};
+  assert.notEqual(openModelSettings(dir,other).catalog().version,initial);
+  const saved=await settings.saveRole({...edit,expectedVersion:initial});
+  const file=join(dir,"credentials.model-settings.json");
+  const before=await readFile(file,"utf8");
+  assert.equal(openModelSettings(dir,bridged).catalog().version,saved.version);
+  assert.equal(openModelSettings(dir,{...bridged,CC_BOT_OPENAI_BRIDGE_TOKEN:"rotated"}).catalog().version,saved.version);
+  for (const env of [other, {...bridged,ANTHROPIC_BASE_URL:"https://new.example/api"},
+    {...bridged,CC_BOT_OPENAI_BRIDGE_URL:"http://next:4000"}, original]) {
+    const reopened=openModelSettings(dir,env);
+    const version=reopened.catalog().version;
+    assert.notEqual(version,saved.version);
+    assert.equal(reopened.project().modelVersion,version);
+    assert.doesNotMatch(version,/fixture-bridge-secret|https?:/);
+    await assert.rejects(reopened.saveRole({...edit,role:"router",expectedVersion:saved.version}),/SETTINGS_VERSION_CONFLICT/);
+    assert.equal(await readFile(file,"utf8"),before);
+  }
+});
+
+test("feedback drafts redact upstream and bridge credentials on creation, edit and readback", async t => {
+  const dataDir=await mkdtemp(join(tmpdir(),"cc-feedback-"));
+  t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  const env={...bridged,ANTHROPIC_AUTH_TOKEN:"fixture-upstream-token"};
+  const modelSettings=openModelSettings(dataDir,env);
+  const {api}=createWebAPI({dataDir,workspace:dataDir,options:{env},adapters:[],knowledge:{skillsDir:dataDir},
+    modelSettings} as unknown as Parameters<typeof createWebAPI>[0]);
+  const request=(method:string,path:string,input={})=>api({method,path,body:async()=>input,
+    query:new URLSearchParams(),sessionId:"fixture",base:"http://localhost"});
+  const pair=env.ANTHROPIC_AUTH_TOKEN+" "+env.CC_BOT_OPENAI_BRIDGE_TOKEN;
+  const created=await request("POST","/feedback/draft",{title:"title "+pair,description:"body "+pair});
+  assert.equal(created?.status,201);
+  const draft=created!.value as {id:string;title:string;body:string};
+  const path="/feedback/"+draft.id;
+  // A newly saved credential can share a prefix with the still-running one.
+  const replacement=env.ANTHROPIC_AUTH_TOKEN+"-replacement";
+  await modelSettings.saveSecret({provider:"claude",action:"replace",value:replacement,confirm:true,
+    expectedVersion:modelSettings.catalog().version});
+  const updated=pair+" "+replacement;
+  const edited=await request("PATCH",path,{title:"edited "+updated,body:"updated "+updated});
+  const read=await request("GET",path);
+  const masked="[redacted] [redacted]";
+  assert.equal(draft.title,"title "+masked);
+  assert.equal(draft.body,"body "+masked);
+  for (const response of [edited,read]) {
+    const value=response?.value as typeof draft;
+    assert.equal(value.title,"edited "+masked+" [redacted]");
+    assert.equal(value.body,"updated "+masked+" [redacted]");
+  }
 });

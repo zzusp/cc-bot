@@ -17,12 +17,23 @@ export function configuredDingTalk(env: NodeJS.ProcessEnv) {
 }
 
 export function configuredFeishu(env: NodeJS.ProcessEnv) {
-  if (!env.CC_FEISHU_APP_ID || !env.CC_FEISHU_APP_SECRET || !env.CC_FEISHU_VERIFICATION_TOKEN) return undefined;
+  const mode = env.CC_FEISHU_MODE ?? "webhook";
+  if (mode !== "webhook" && mode !== "websocket") throw new Error("Invalid CC_FEISHU_MODE");
+  if (mode === "websocket" && env.CC_FEISHU_WEBHOOK_PORT)
+    throw new Error("Unset CC_FEISHU_WEBHOOK_PORT when using Feishu WebSocket");
+  if (!env.CC_FEISHU_APP_ID || !env.CC_FEISHU_APP_SECRET) {
+    if (mode === "websocket") throw new Error("Feishu WebSocket requires app ID and secret");
+    return undefined;
+  }
+  // WSClient.start logs the raw invalid ID and returns without connecting.
+  if (mode === "websocket" && !/^cli_[0-9a-fA-F]{16}$/.test(env.CC_FEISHU_APP_ID))
+    throw new Error("Invalid CC_FEISHU_APP_ID");
+  if (mode === "webhook" && !env.CC_FEISHU_VERIFICATION_TOKEN) return undefined;
   const adapter = new FeishuChannel({
     appId: env.CC_FEISHU_APP_ID, appSecret: env.CC_FEISHU_APP_SECRET,
     verificationToken: env.CC_FEISHU_VERIFICATION_TOKEN,
     encryptKey: env.CC_FEISHU_ENCRYPT_KEY, botOpenId: env.CC_FEISHU_BOT_ID
   });
   const rooms = (env.CC_FEISHU_RECOVERY_ROOMS ?? "").split(",").map(room => room.trim()).filter(Boolean);
-  return { adapter, rooms };
+  return { adapter, rooms, websocket: mode === "websocket" };
 }

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Role, SessionOptions } from "../runtime.ts";
-import { webError } from "./web.ts";
+import { revisionOf, webError } from "./web.ts";
 
 const roles = { router: "router", control: "control", review: "review", task: "work" } as const;
 type RoleName = keyof typeof roles;
@@ -11,7 +11,7 @@ const supported = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = typeof supported[number];
 type Selection = { provider: string; model: string; reasoningEffort?: Effort };
 type Model = { id: string; name: string | null; input: ("text" | "image")[] | null; contextWindow?: number | null; efforts: false | Record<string,string | null> | null };
-type Provider = { id: string; endpoint: string; secret?: string | null; models: Model[] };
+type Provider = { id: string; api?: "openai-completions"; useDefaultApi?: boolean; endpoint: string; secret?: string | null; models: Model[] };
 type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName, Selection>> };
 
 const invalid = () => webError(400, "SETTINGS_INPUT_INVALID");
@@ -43,10 +43,36 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     try { return JSON.parse(readFileSync(file, "utf8")) as Config; }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; return structuredClone(defaults); }
   };
+  // A deployment-managed translator speaks Messages to the SDK and Chat Completions upstream.
+  // Never let a console edit redirect its credentials or change its upstream.
+  const bridgeModel = env.CC_BOT_OPENAI_MODEL;
+  const bridgeURL = env.CC_BOT_OPENAI_BRIDGE_URL;
+  const bridgeToken = env.CC_BOT_OPENAI_BRIDGE_TOKEN;
   let saved = load();
+  const bridgeId = "openai-chat";
+  const existing = saved.providers.find(p => p.id === bridgeId);
+  if (bridgeModel) {
+    if (!defaultEndpoint || !bridgeURL || !bridgeToken || (existing && !existing.api))
+      throw new Error("OpenAI bridge requires a gateway base, bridge URL, token and an available openai-chat route");
+    endpoint(bridgeURL, false);
+    const route: Provider = existing ?? {id:bridgeId, api:"openai-completions", endpoint:defaultEndpoint, models:[]};
+    route.endpoint = defaultEndpoint;
+    if (!route.models.some(m => m.id === bridgeModel)) route.models.push(entry(modelName(bridgeModel)));
+    if (!existing) saved.providers.push(route);
+  } else if (existing?.api) {
+    if (Object.values(saved.roles).some(role => role.provider === bridgeId))
+      throw new Error("A saved role still requires the OpenAI bridge");
+    saved.providers = saved.providers.filter(p => p !== existing);
+  }
+  // The file revision covers console edits. Include deployment inputs that can change
+  // the effective catalog or routing without rewriting that file. Never hash credentials.
+  const version = () => revisionOf(JSON.stringify([
+    saved.version, defaultEndpoint, defaultModel, bridgeModel, bridgeModel ? bridgeURL : undefined
+  ]));
   const running = structuredClone(saved);
   let queue = Promise.resolve();
   const auth = (p: Provider): {name: "ANTHROPIC_API_KEY" | "ANTHROPIC_AUTH_TOKEN"; value: string; source: string} | undefined => {
+    if (p.api) return {name:"ANTHROPIC_AUTH_TOKEN",value:bridgeToken!,source:"environment"};
     if (p.secret === null) return;
     if (p.secret) return {name: p.id === "claude" && env.ANTHROPIC_AUTH_TOKEN ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY", value:p.secret, source:"console"};
     if (p.id !== "claude" || origin(p.endpoint) !== origin(defaultEndpoint)) return;
@@ -55,7 +81,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   };
   const getProvider = (config: Config, id: unknown) => config.providers.find(p=>p.id===id);
   const selection = (config: Config, role: RoleName): Selection =>
-    config.roles[role] ?? {provider: "claude", model: defaultModel};
+    config.roles[role] ?? (bridgeModel ? {provider:bridgeId, model:bridgeModel} : {provider: "claude", model: defaultModel});
   const runtime = (config: Config, role: RoleName): Pick<SessionOptions,"env" | "model" | "effort"> => {
     const s = selection(config,role), p = getProvider(config,s.provider)!;
     const modelWindow = p.models.find(m=>m.id===s.model)?.contextWindow;
@@ -67,30 +93,31 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     // Preserve the existing route's deployment headers only on its original origin.
     if (p.id==="claude" && origin(p.endpoint)===origin(defaultEndpoint) && env.ANTHROPIC_CUSTOM_HEADERS)
       e.ANTHROPIC_CUSTOM_HEADERS=env.ANTHROPIC_CUSTOM_HEADERS;
-    if (p.endpoint) e.ANTHROPIC_BASE_URL=p.endpoint;
+    if (p.api) e.ANTHROPIC_BASE_URL=bridgeURL;
+    else if (p.endpoint) e.ANTHROPIC_BASE_URL=p.endpoint;
     const a=auth(p);
     if (a) e[a.name]=a.value;
     return {env:e, model:s.model || undefined, effort:s.reasoningEffort};
   };
   const affects = (r: RoleName) => !comparable(runtime(saved,r),runtime(running,r));
   const restart = () => (Object.keys(roles) as RoleName[]).some(affects);
-  const secretState = (p: Provider) => ({configured:!!auth(p),writable:true,source:auth(p)?.source ?? "not-configured"});
+  const secretState = (p: Provider) => ({configured:!!auth(p),writable:!p.api,source:auth(p)?.source ?? "not-configured"});
   const references = (config: Config, provider: string, id: string) => [
-    ...(provider==="claude"&&id===defaultModel?["default"]:[]),
+    ...(provider==="claude"&&id===defaultModel || provider===bridgeId&&id===bridgeModel ? ["default"] : []),
     ...(Object.keys(roles) as RoleName[]).filter(role=>selection(config,role).provider===provider&&selection(config,role).model===id).map(role=>"role:"+role)
   ];
-  const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.id==="claude"?"Claude Agent SDK":p.id,
-    api:"anthropic-messages",baseURL:p.endpoint,baseURLConfigured:!!p.endpoint,secret:secretState(p),
+  const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.api?"OpenAI Chat Completions":p.id==="claude"?"Claude Agent SDK":p.id,
+    api:p.api??"anthropic-messages",useDefaultApi:p.useDefaultApi===true,baseURL:p.endpoint,baseURLConfigured:!!p.endpoint,secret:secretState(p),
     models:p.models.map(m=>({id:m.id,name:m.name??m.id,configuredName:m.name,configuredInput:m.input,input:m.input??[],
       configuredContextWindow:m.contextWindow??null,configuredReasoningEfforts:m.efforts,reasoningEfforts:m.efforts?Object.keys(m.efforts).filter(x=>effortSet.has(x)):[],
       references:references(config,p.id,m.id)}))}));
   const role = (r: RoleName) => ({role:r,editable:true,saved:selection(saved,r),savedExplicit:!!saved.roles[r],
     running:selection(running,r),nextStart:selection(saved,r),environmentOverrides:[],restartRequired:affects(r)});
-  const catalog = () => ({version:saved.version,editable:true,providers:entries(saved)});
+  const catalog = () => ({version:version(),editable:true,providers:entries(saved)});
   function project() {
     const route=selection(running,"router"), provider=getProvider(running,route.provider)!;
     const limit=Number(runtime(running,"router").env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
-    return { modelVersion:saved.version, model:{...route,api:"anthropic-messages",baseURL:provider.endpoint,
+    return { modelVersion:version(), model:{...route,api:provider.api??"anthropic-messages",baseURL:provider.endpoint,
       contextWindow:Number.isSafeInteger(limit)&&limit>0?limit:null},
       roleModels:{catalog:entries(saved),roles:(Object.keys(roles) as RoleName[]).map(role)},
       secrets:{model:secretState(getProvider(saved,"claude")!),github:{configured:false,writable:false,source:"not-configured"}},
@@ -98,7 +125,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   }
   async function change(input: Record<string,unknown>, update: (draft: Config) => void) {
     const next = queue.then(async () => {
-      if (input.expectedVersion!==saved.version) webError(409,"SETTINGS_VERSION_CONFLICT");
+      if (input.expectedVersion!==version()) webError(409,"SETTINGS_VERSION_CONFLICT");
       const draft=structuredClone(saved);
       update(draft);
       if (comparable(draft,saved)) return false;
@@ -112,12 +139,23 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     queue=next.then(()=>{},()=>{});
     return next;
   }
-  const savedReceipt = (changed: boolean) => ({ok:true,changed,checkOnly:false,version:saved.version,restartRequired:restart(),liveApplied:false});
+  const savedReceipt = (changed: boolean) => ({ok:true,changed,checkOnly:false,version:version(),restartRequired:restart(),liveApplied:false});
   async function saveProvider(b: Record<string,unknown>) {
     return savedReceipt(await change(b,c=>{
-      if (b.api!==undefined&&b.api!=="anthropic-messages"&&b.api!=="") return invalid();
       if (typeof b.provider!=="string"||!(/^[a-z][a-z0-9-]{0,63}$/).test(b.provider)) return invalid();
       const p=getProvider(c,b.provider);
+      const protocol=p?.api??"anthropic-messages";
+      if (b.api!==undefined && b.api!=="" && b.api!==protocol) return invalid();
+      if (p?.api) {
+        if (b.action==="create") return webError(409,"SETTINGS_MODEL_EXISTS");
+        if (b.baseURL!==undefined && endpoint(b.baseURL,true)!==p.endpoint)
+          return webError(400,"SETTINGS_ENDPOINT_MANAGED");
+      }
+      if (p && b.api!==undefined) {
+        if (b.api==="") p.useDefaultApi=true;
+        else delete p.useDefaultApi;
+      }
+      if (p?.api) return;
       if (b.action==="create") {
         if (p) return webError(409,"SETTINGS_MODEL_EXISTS");
         if (!b.baseURL) return invalid();
@@ -186,7 +224,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     const id=b.provider??"claude";
     await change(b,c=>{
       const p=getProvider(c,id);
-      if(!p||b.confirm!==true) return invalid();
+      if(!p||p.api||b.confirm!==true) return invalid();
       if(b.action==="clear")p.secret=null;
       else if(b.action==="replace"&&typeof b.value==="string"&&b.value.trim()===b.value&&b.value.length>0&&b.value.length<=8192&&!/[\x00-\x1f\x7f]/.test(b.value))p.secret=b.value;
       else return invalid();

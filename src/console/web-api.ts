@@ -201,9 +201,12 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
   const ingressErrors = new Set<string>();
   type Feedback = { id: string; title: string; body: string; state: "ready"; target: string };
   const feedback = new Map<string, { owner: string; expires: number; draft: Feedback }>();
-  const safeFeedback = (text: string) => Array.from(new Set([
-    options.env?.CC_BOT_CONSOLE_TOKEN, options.env?.ANTHROPIC_API_KEY, options.env?.ANTHROPIC_AUTH_TOKEN
-  ].filter((value): value is string => !!value && value.length > 8)))
+  const knownSecrets = () => [...new Set([
+    ...(modelSettings?.knownSecrets() ?? []),
+    ...Object.entries(options.env ?? {}).flatMap(([key, value]) =>
+      /token|password|secret|api[_-]?key/i.test(key) && value && value.length >= 8 ? [value] : [])
+  ])].sort((a, b) => b.length - a.length);
+  const safeFeedback = (text: string) => knownSecrets()
     .reduce((value, secret) => value.replaceAll(secret, "[redacted]"), text);
   const cleanFeedback = () => {
     const now = Date.now();
@@ -633,8 +636,6 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const live = {active, items: [], ...phase};
       const sessionId = task ? task.sessions.work : await readFile(join(dataDir, "router-session"), "utf8").then(text => text.trim())
         .catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; return undefined; });
-      const secrets = [...(modelSettings?.knownSecrets() ?? []), ...Object.entries(options.env ?? {}).flatMap(([key, value]) =>
-        /token|password|secret|api[_-]?key/i.test(key) && value ? [value] : [])];
       const aliases = scope === "router" ? await names() : {};
       let schedules: ReturnType<typeof ledger.schedules> | undefined;
       const resolveOrigin = scope === "router" ? (value: RouterOrigin) => routerOriginLabel(value, {
@@ -647,7 +648,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
         task: id => ledger.task(id)?.title,
         schedule: id => (schedules ??= ledger.schedules()).find(row=>row.id === id)?.instruction
       }) : undefined;
-      const native = await nativeSessionPage({ dataDir, sessionId, query, active, role: scope, secrets, resolveOrigin });
+      const native = await nativeSessionPage({ dataDir, sessionId, query, active, role: scope, secrets: knownSecrets(), resolveOrigin });
       if (native) return { ...native, live, items: native.items.map(item => {
         if (item.kind !== "tool-result" || !item.isError || !item.callId) return item;
         const event = history.event(nativeToolResultId(native.sessionId, item.callId));

@@ -67,7 +67,7 @@ export async function openLegacyConsole(directory: URL, { token, api, appearance
       return true;
     };
     if (read && path === "/") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(method === "HEAD" ? undefined : index);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" }).end(method === "HEAD" ? undefined : index);
       return true;
     }
     const asset = assets.get(path);

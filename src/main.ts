@@ -17,7 +17,9 @@ if (ding) adapters.push(ding.adapter);
 const dingConfig = ding ? await openDingTalkSubscriptions(dataDir, env.CC_DINGTALK_SELF_ID!, ding.adapter, ding.subscriptions)
   .catch(() => { console.error("Could not read web-managed DingTalk subscriptions; keeping deployment subscriptions."); return undefined; }) : undefined;
 const subscriptions = () => [...(ding?.subscriptions ?? []), ...(dingConfig?.rows().map(row => row.subscription) ?? [])];
-const feishu = configuredFeishu(env)?.adapter;
+const feishuConfig = configuredFeishu(env);
+const feishu = feishuConfig?.adapter;
+let feishuStatus: (() => { connected: boolean; degraded: boolean }) | undefined;
 if (feishu) adapters.push(feishu);
 const channelExtension = await loadChannelExtension(env.CC_BOT_CHANNEL_EXTENSION, dataDir, env, ["web", ...adapters.map(adapter => adapter.id)])
   .catch(() => { console.error("Could not load configured channel extension."); return undefined; });
@@ -34,6 +36,7 @@ const service = await startService({
   adapters,
   dingtalkSubscriptions: dingConfig,
   channelStatus: channel => {
+    if (feishu && channel === feishu.id) return feishuStatus?.();
     if (channelExtension && channel === channelExtension.adapter.id) return channelExtension.status();
     if (channel !== ding?.adapter.id || !subscriptions().length) return;
     const connected = [...connection.values()].filter(Boolean).length;
@@ -54,7 +57,11 @@ const service = await startService({
 if (channelExtension) channelExtension.attach(service);
 
 let callback: Server | undefined;
-if (feishu && env.CC_FEISHU_WEBHOOK_PORT) {
+if (feishu && feishuConfig?.websocket) {
+  const { listenFeishu } = await import("./channels/feishu-websocket.ts");
+  feishuStatus = listenFeishu({ appId: env.CC_FEISHU_APP_ID!, appSecret: env.CC_FEISHU_APP_SECRET! },
+    feishu, message => { service.channels.receive(message); }, service.signal);
+} else if (feishu && env.CC_FEISHU_WEBHOOK_PORT) {
   callback = createServer(async (request, response) => {
     if (request.method !== "POST" || request.url !== "/feishu/events") {
       response.writeHead(404).end();

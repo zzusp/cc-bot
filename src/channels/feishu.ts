@@ -8,7 +8,7 @@ interface FeishuOptions {
   id?: string;
   appId: string;
   appSecret: string;
-  verificationToken: string;
+  verificationToken?: string;
   encryptKey?: string;
   botOpenId?: string;
   fetch?: typeof fetch;
@@ -115,6 +115,7 @@ export class FeishuChannel implements ChannelAdapter {
 
   // Pass the raw HTTP body so signature verification covers exactly what Feishu sent.
   async webhook(raw: string, headers: Headers, receive: (message: InboundMessage) => void | Promise<void>): Promise<Response> {
+    if (!this.#options.verificationToken) return new Response(null, { status: 401 });
     let envelope: Record<string, unknown>;
     try {
       envelope = fields(JSON.parse(raw));
@@ -139,7 +140,13 @@ export class FeishuChannel implements ChannelAdapter {
     const header = fields(envelope.header);
     if (!equal(text(header.token, envelope.token), this.#options.verificationToken)) return new Response(null, { status: 401 });
     if (envelope.type === "url_verification") return Response.json({ challenge: envelope.challenge });
-    const event = fields(envelope.event), type = header.event_type;
+    return this.handleEvent(header, fields(envelope.event), receive);
+  }
+
+  // Only called after webhook verification or by the authenticated WebSocket dispatcher.
+  async handleEvent(header: Record<string, unknown>, event: Record<string, unknown>,
+    receive: (message: InboundMessage) => void | Promise<void>): Promise<Response> {
+    const type = header.event_type;
     if (type === "im.message.reaction.created_v1" || type === "im.message.reaction.deleted_v1") {
       const messageId = text(event.message_id), revision = text(header.event_id);
       const name = text(fields(event.reaction_type).emoji_type);
@@ -154,12 +161,12 @@ export class FeishuChannel implements ChannelAdapter {
         text: "", occurredAt: timestamp(event.action_time, header.create_time), origin: "live",
         reaction: { name, operation: type === "im.message.reaction.created_v1" ? "add" : "remove" },
         ...(event.operator_type === "app" && senderId === this.#options.appId ? { own: true } : {}) });
-    } else if (type === "im.message.receive_v1") {
-      const message = this.#normalize(event.message, event.sender);
-      if (message) await receive({ ...message, origin: "live" });
-    } else if (header.event_type === "im.message.recalled_v1") {
-      const message = this.#normalize({ ...event, deleted: true, create_time: event.recall_time });
-      if (message) await receive({ ...message, origin: "live" });
+    } else if (type === "im.message.receive_v1" || type === "im.message.recalled_v1") {
+      const message = type === "im.message.receive_v1"
+        ? this.#normalize(event.message, event.sender)
+        : this.#normalize({ ...event, deleted: true, create_time: event.recall_time });
+      if (!message) return new Response(null, { status: 400 });
+      await receive({ ...message, origin: "live" });
     }
     return Response.json({});
   }

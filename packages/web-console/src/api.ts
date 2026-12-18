@@ -219,6 +219,7 @@ export function errorText(error: unknown) {
     if (error.code === 'WEB_CHAT_SINGLETON') return 'Web 仅保留一个可继续的对话。请返回当前 Web 对话；原历史记录未被修改。';
     if (error.code === 'SETTINGS_VERSION_CONFLICT') return '设置已被修改，请重新读取后再保存。';
     if (error.code === 'SETTINGS_SECRET_READ_ONLY') return '此凭据由启动环境提供，请在环境中修改。';
+    if (error.code === 'SETTINGS_ENDPOINT_MANAGED') return '此路由的 API 地址由服务器管理，请刷新页面查看当前地址。';
     if (error.code === 'SETTINGS_INPUT_INVALID') return '设置未被保存，请检查字段格式。';
     if (error.code === 'SETTINGS_MODEL_IN_USE') return '此模型仍被默认、角色或环境变量配置使用，请先切换相关配置再改 ID 或删除。';
     if (error.code === 'SETTINGS_MODEL_EXISTS') return '此路由已存在相同模型 ID，请使用不同 ID。';
@@ -265,7 +266,7 @@ export type ModelReasoningCapabilities = false | Record<string,string|null> | nu
 export type ModelInput = 'text'|'image';
 export interface ModelCatalogEntry {id:string;name:string;configuredName:string|null;configuredReasoningEfforts?:ModelReasoningCapabilities;configuredContextWindow?:number|null;input:ModelInput[];configuredInput:ModelInput[]|null;reasoningEfforts:string[];references:string[]}
 export interface SecretState {configured:boolean;writable:boolean;source:string;sharedWith?:string[]}
-export interface ModelProvider {provider:string;name:string;api:string;baseURL:string;baseURLConfigured:boolean;secret:SecretState;models:ModelCatalogEntry[]}
+export interface ModelProvider {useDefaultApi?:boolean;provider:string;name:string;api:string;baseURL:string;baseURLConfigured:boolean;secret:SecretState;models:ModelCatalogEntry[]}
 export interface ModelCatalog {version:string;editable?:boolean;providers:ModelProvider[]}
 export interface ModelCatalogSaved {ok:true;changed:boolean;checkOnly:boolean;version:string;restartRequired:boolean;liveApplied:false}
 export interface WorkLogSelection {enabled:boolean;time:string;timezone:string}
