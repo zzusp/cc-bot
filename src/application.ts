@@ -457,7 +457,7 @@ const batchObjective =
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
 type NativeAssistanceHandoff = { disposition: Decision; text: string; candidate: string; evidence?: string; reviewSession?: string; reason?: string };
-type NativeReport = { route: string; text: string };
+type NativeReport = { route: string; text: string; finalText?: true };
 type InTurnReview = {
   verdictSent?: Promise<void>;
   releaseReviewWait?: () => void;
@@ -3710,7 +3710,7 @@ export class CCApplication {
       let executionResume = nativeIncoming?.isRecovery && !current.work ? undefined : current.sessions.work;
       let verificationReceiptId: string | undefined;
       let forkVerification = false;
-      let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; delivery: () => Promise<void> | undefined; close: () => void } | undefined;
+      let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; delivery: () => Promise<void> | undefined; finalDelivery: () => Promise<void>; close: () => void } | undefined;
       let peerReview: InTurnReview | undefined;
       let usedNativeDraft=false;
       let assistanceRouteUnavailable=false;
@@ -4034,8 +4034,12 @@ export class CCApplication {
             }
           }
           if (!recorded.settlement || !recorded.followUp && recorded.settlement.decision?.kind!=="quiet_close" &&
-              this.ledger.task(task.id)?.review?.finalApproved)
+              this.ledger.task(task.id)?.review?.finalApproved) {
+            // Project a confirmed final result using the same channel operation. The
+            // send already started at Router receipt; quiet close never waits for it.
+            await dispatchIntent?.finalDelivery();
             await this.#finishWork(this.ledger.task(task.id) ?? recorded, traceId);
+          }
         }
       } finally {
         reviewAbort?.abort();
@@ -4804,7 +4808,7 @@ export class CCApplication {
   #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(), reviewedReply = false,
     deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<void>) {
     const packets = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
-    const deliveries: Promise<void>[] = [];
+    const deliveries: Promise<void>[] = [], finalDeliveries: Promise<void>[] = [];
     let received=false, assistanceReceived:boolean | undefined, reports=0;
     const target: LeadDispatchIntent = {reference,receiver:this.#routerName(),workEventId,taskId,reviewedReply,
       available:this.startRouter().then(() => true, () => false),
@@ -4814,7 +4818,8 @@ export class CCApplication {
         packets.set(text,accepted);
         const assistance=approval && "disposition" in approval;
         if (assistance) assistanceReceived=false;
-        const operation=workEventId+(assistance ? ":assistance" : !approval ? ":delivery" :
+        const finalText=approval && "route" in approval && approval.finalText;
+        const operation=workEventId+(assistance ? ":assistance" : !approval || finalText ? ":delivery" :
           reports++ === 0 ? ":round-outcome" : ":round-outcome:"+id([text]));
         this.#routerPeers.set(text,()=>{
           this.#routerPeers.delete(text);
@@ -4822,7 +4827,7 @@ export class CCApplication {
           if (assistance) assistanceReceived=true;
           this.#event("router.delivery.received","Resident Router received the original Lead's outward message","router",
             taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
-          if (approval && deliver) deliveries.push(deliver(approval,operation).catch(error=>{
+          if (approval && deliver) (finalText ? finalDeliveries : deliveries).push(deliver(approval,operation).catch(error=>{
             this.#event(assistance ? "channel.assistance" : "channel.reply", "Router could not complete the reviewed handoff", "router",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
           }));
           accepted.resolve();
@@ -4833,6 +4838,7 @@ export class CCApplication {
       get done(){return Promise.all([...packets.values()].map(v=>v.promise)).then(()=>{});},
       received:()=>assistanceReceived ?? received,
       delivery:()=>Promise.all(deliveries).then(()=>{}),
+      finalDelivery:()=>Promise.all(finalDeliveries).then(()=>{}),
       close:()=>{for(const [text,accepted] of packets){this.#routerPeers.delete(text);accepted.resolve();}}};
   }
 
@@ -5042,8 +5048,12 @@ export class CCApplication {
                   if (!approved.report && team.handedOffAssistance) return {decision:"block",reason:"Only a separately reviewed progress update may accompany a pending request for help."};
                   const owner=this.ledger.task(nativeIntent.taskId);
                   const destination=owner && this.#destination(owner,reply.route);
+                  // Ordinary reviewed text belongs to Router at receipt, not at task settlement.
+                  // Artifact and verified-operation delivery retain their existing evidence path.
+                  const finalText=owner && !owner.operationGoal && owner.resultDelivery?.kind!=="artifact" && !approved.artifact &&
+                    !this.channels.usesPlatformReplies(owner.source?.channel ?? "");
                   approval=approved.report ?? (destination && this.channels.isLocalOnly(destination.source.channel)
-                    ? {route:reply.route,text:approved.text} : undefined);
+                    ? {route:reply.route,text:approved.text} : finalText ? {route:reply.route,text:approved.text,finalText:true} : undefined);
                   team.approvedRoute=reply.route;
                   message=nativeIntent.reference+"\n"+JSON.stringify({taskId:nativeIntent.taskId,text:approved.text,route:reply.route});
                 }

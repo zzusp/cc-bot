@@ -684,7 +684,13 @@ export class TaskLedger {
       )) {
         throw new Error("Receipt belongs to a different delivery");
       }
-      if (current?.outcome === "sent") return current;
+      // Router may send the approved text before the Lead persists its result.
+      // Link that same confirmed message to the final work without sending again.
+      const linkNativeFinal = channelRecorded && current?.outcome === "sent" && !current.final &&
+        next.outcome === "sent" && current.messageId === next.messageId && next.final && !next.fileAttached &&
+        task.phase === "running" && task.review?.finalApproved === true && !!task.work &&
+        next.workEventId === task.work.eventId && next.id === next.workEventId + ":delivery";
+      if (current?.outcome === "sent" && !linkNativeFinal) return current;
       if (next.outcome === "sent" && !next.messageId?.trim()) {
         throw new Error("A sent receipt requires the channel message ID");
       }
