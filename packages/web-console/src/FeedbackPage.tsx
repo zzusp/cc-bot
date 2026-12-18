@@ -121,7 +121,6 @@ export default function FeedbackPage() {
   return <div className="page-content feedback-page">
     {destination.error && <Notice read error={destination.error} onRetry={destination.refresh} />}
     {!destination.data && destination.loading && <Loading />}
-    {destination.data?.submissionAvailable === false && <p role="status">当前实例只生成反馈草稿，不会把内容提交到 GitHub。需要发布时可复制草稿，自己到目标仓库确认并提交。</p>}
     <section className="settings-card"><form noValidate onSubmit={event => { event.preventDefault(); void collect(); }}>
       <label htmlFor="feedback-title">标题</label><input ref={titleInput} id="feedback-title" maxLength={160} value={title} disabled={busy || !!record || requestLock.current} onChange={event => setTitle(event.target.value)} aria-describedby={error ? 'feedback-error' : undefined} />
       <label htmlFor="feedback-description">问题详情</label><textarea className="resize-none" id="feedback-description" rows={7} maxLength={6000} value={description} disabled={busy || !!record || requestLock.current} onChange={event => setDescription(event.target.value)} placeholder="发生了什么、操作步骤、期望结果" />
