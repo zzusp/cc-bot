@@ -2933,3 +2933,34 @@ test("handoff exposes existing issue work to a screening Lead without creating a
   assert.equal(f.ledger.task("implement")?.phase,"running");
   assert.equal(f.sent.length,0);
 });
+
+test("引用求助的回复先于回执，保留同一入站并在确认后只续原任务", async t=>{
+  let routed=0,worked=0;
+  const f=await fixture(t,async(options,turn)=>{
+    if(options.role==="router"){
+      routed++;
+      assert.match(turn.evidence?.join("\n")??"",/confirmed assistance request for task help/);
+      return result("router","",{action:"work",instruction:"Read the reply."});
+    }
+    worked++;
+    assert.equal(options.resume,"original");
+    return result("original","Checked.\n<lead-verified>Read the original answer.</lead-verified>");
+  });
+  const source={channel:"fixture",conversationId:"test-room",messageId:"request"};
+  f.ledger.createTask({id:"help",source,title:"核查"});
+  f.ledger.record("help",{kind:"start",roundId:"round"});
+  f.ledger.record("help",{kind:"link-session",role:"work",sessionId:"original"});
+  const r={id:"round:assistance",taskId:"help",source,recipientId:"alice",purpose:"assistance" as const,
+    assistance:{channel:"fixture",conversationId:"test-room",nextStep:"核对",checkAt:"2090-01-01T00:00:00Z"}};
+  f.ledger.recordReceipt({...r,outcome:"unknown"});
+  f.channels.receive({...message("answer","Signed confirmation received.","provider-id"),senderId:"alice"});
+  assert.equal(await f.app.poll(),0);
+  assert.equal(routed,0);
+  f.ledger.recordReceipt({...r,outcome:"sent",messageId:"provider-id"});
+  await f.app.poll();await f.app.waitForWork();
+  assert.equal(await f.app.poll(),0);
+  assert.equal(routed,1);
+  assert.equal(worked,1);
+  assert.equal(f.ledger.tasks().length,1);
+  assert.equal(f.ledger.task("help")?.followUp,undefined);
+});

@@ -134,3 +134,14 @@ function fixtureDirectThread(body: any, alterDraft?: boolean): Record<string, an
   const requesterQuotes = current.match(/(?:Original task request:|Recorded requirement update:)[^<]+/g) ?? [];
   return {type:"tool_use",id:"toolu_direct_thread",name:"SendMessage",input:{to:match[1],message:[match[2],...answer.filter(Boolean).slice(-4),...requesterQuotes].join("\n"),summary:"Direct Thread handoff"}};
 }
+
+export function preparedRouterSend(request:{messages:unknown[]}, id:string) {
+  const current=request.messages.at(-1) as {content?:string|{text?:string}[]}|undefined;
+  const text=typeof current?.content==="string"?current.content:current?.content?.map(x=>x.text??"").join("\n")??"";
+  if(!text.includes("<event>assignment-publication</event>"))return;
+  const body=/<message>([\s\S]*?)<\/message>/.exec(text)?.[1];
+  assert.ok(body,"publication turn supplies a prepared packet");
+  const packet=JSON.parse(body.replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&"));
+  assert.match(packet.message,/^router-(?:inquiry|scheduled):/);
+  return {type:"tool_use" as const,id,name:"SendMessage",input:{...packet,summary:"Send to prepared Lead"}};
+}

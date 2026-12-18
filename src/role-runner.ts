@@ -9,7 +9,11 @@ import type { InterruptionReason, WorkMemoryEvidence, WorkPermissionDenial, Work
 import { formatTurn } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 
-export type RoleRunOptions = Omit<SessionOptions, "input"> & { teamLead?: boolean };
+export type RoleRunOptions = Omit<SessionOptions, "input"> & {
+  teamLead?: boolean;
+  onLeadInput?: (id:string)=>void;
+  onLeadWaiting?: (waiting:boolean)=>void;
+};
 type Observer = (event: SDKMessage, readContext?: () => Promise<SDKControlGetContextUsageResponse>) => void;
 
 export type PeerPublisherProgress = { ready(): void; submitted(): void };
@@ -232,7 +236,6 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         const turn = pending;
         if (event.type === "system" && event.subtype === "init") {
           sessionId = event.session_id;
-          turn?.nativeWakePending?.clear();
         }
         if (event.type === "system" && event.subtype === "task_notification" && standalone.has(event.task_id)) {
           const runId = standalone.get(event.task_id);
@@ -251,7 +254,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           if (Array.isArray(event.message.content)) for (const block of event.message.content)
             if (block.type === "tool_result" && (block.is_error || failed)) assigned.delete(block.tool_use_id);
           if (event.origin?.kind === "peer") for (const [id,name] of assigned)
-            if (event.origin.name === name) assigned.delete(id);
+            if (event.origin.name === name) {
+              assigned.delete(id);
+              options.onLeadInput?.(event.uuid ?? id);
+            }
           for (const name of replyTimers.keys()) if (![...assigned.values()].includes(name)) clearReceipt(name);
         }
         // The resident Router may still be finishing an unsolicited native Lead
@@ -294,7 +300,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           const text = typeof body === "string" ? [body] : body.flatMap(block => block.type === "text" ? [block.text] : []);
           for (const block of text) {
             const taskId = /^<task-notification>\s*<task-id>([^<]+)<\/task-id>/.exec(block)?.[1];
-            if (taskId) turn.nativeWakePending.delete(taskId);
+            if (taskId && turn.nativeWakePending.delete(taskId)) options.onLeadInput?.(taskId);
           }
         }
         const supplement = turn.supplement;
@@ -312,6 +318,13 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           const parts = event.message.content.flatMap((part, i) => part.type === "text" && part.text.trim()
             ? [{ id: event.uuid + ":" + i, text: part.text.trim() }] : []);
           if (parts.length) turn.resultEntry = parts.length === 1 ? parts[0] : undefined;
+        }
+        // Some native wakeups expose only the result. An init alone is not a receipt.
+        if (turn.nativeWakePending?.size && event.type==="result" && event.origin?.kind==="task-notification" &&
+            event.subtype==="success" && !event.is_error && event.stop_reason!=="refusal" &&
+            (event.num_turns>0 || event.structured_output!==undefined)) {
+          for (const id of turn.nativeWakePending) options.onLeadInput?.(id);
+          turn.nativeWakePending.clear();
         }
         const sampleWindow = event.type === "system" && event.subtype === "compact_boundary" ||
           options.role === "router" && event.type === "result" && event.subtype === "success" && !event.is_error &&
@@ -371,6 +384,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         }
         if (event.num_turns === 0 && !event.result && event.structured_output === undefined &&
           (options.resume || event.origin?.kind === "task-notification")) continue;
+        options.onLeadWaiting?.(!!(assigned.size || turn.dependencies.size || turn.nativeWakePending?.size));
         if (assigned.size) {
           for (const name of assigned.values()) expectReceipt(name);
           continue;

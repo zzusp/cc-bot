@@ -1,3 +1,5 @@
+import { parseSettlement } from "./settlement.ts";
+import type { LeadSettlement } from "./types.ts";
 import { Learning } from "../knowledge/learning.ts";
 import { meetsOperationGoal, operationCheckpoint } from "../operation-evidence.ts";
 import { deliveryFulfillsRequest } from "./types.ts";
@@ -120,6 +122,11 @@ export class TaskLedger {
       .map(row => bodyOf<Task>(row)!);
   }
 
+  openSettlements():Task[] {
+    const rows=this.#db.prepare("SELECT body FROM tasks WHERE json_extract(body, '$.settlement.state')='open'").all() as BodyRow[];
+    return rows.map(row=>bodyOf<Task>(row)!);
+  }
+
   tasksInScope(source: Pick<SourceRef, "channel" | "conversationId">): Task[] {
     const rows = this.#db.prepare(`
       SELECT t.body FROM tasks t WHERE EXISTS (
@@ -200,7 +207,7 @@ export class TaskLedger {
       `);
       for (const row of candidates) {
         const task = bodyOf<Task>(row)!;
-        if (isOwned(task) || task.candidateEventId && priorOutcome.get(task.id, task.candidateEventId)) continue;
+        if (task.settlement || isOwned(task) || task.candidateEventId && priorOutcome.get(task.id, task.candidateEventId)) continue;
         const next = task.phase === "queued"
           ? {reason:"disconnected" as const, detail:untrackedQueuedDetail}
           : !task.candidateEventId
@@ -252,7 +259,7 @@ export class TaskLedger {
         const task = this.task(receipt.taskId);
         const waiting = task?.followUp?.plan;
         const activeWait = waiting?.kind === "person" && waiting.receiptId === receipt.id;
-        if (!task || (!activeWait && !this.#currentAssistanceIntent(receipt))) continue;
+        if (!task || task.settlement && !activeWait || (!activeWait && !this.#currentAssistanceIntent(receipt))) continue;
         const addressee = receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined);
         const confirmed = receipt.outcome === "sent" && !!receipt.messageId?.trim() && !!addressee
           && (!activeWait || waiting.assignee === addressee);
@@ -369,14 +376,14 @@ export class TaskLedger {
   }
 
   startScheduledWork(notice: Extract<DueNotice, { kind: "schedule" }>,
-    input: Pick<Task, "id" | "title" | "closure">): Task | undefined {
+    input: Pick<Task, "id" | "title" | "closure">, roundId?:string): Task | undefined {
     return this.#transaction(() => {
       if (!this.#pendingScheduleNotice(notice) || notice.taskId && notice.taskId !== input.id) return;
       const current = this.task(input.id) ?? this.#createTask(input);
       if (current.phase === "closed" && current.closure?.eventId !== input.closure?.eventId) return;
       const beforeStart = structuredClone(current);
       if (current.phase === "delivered" || current.phase === "closed") this.#record(current, { kind: "resume" });
-      this.#record(current, { kind: "start" });
+      this.#record(current, { kind: "start", roundId });
       this.#acknowledgeDue(notice.id, timestamp());
       return beforeStart;
     });
@@ -429,29 +436,113 @@ export class TaskLedger {
     return result && notice.id === id + ":" + result.eventId ? task : undefined;
   }
 
-  startDueWork(notice: TaskDue): Task | undefined {
+  startDueWork(notice: TaskDue, roundId?:string): Task | undefined {
     return this.#transaction(() => {
       const task = this.currentDueTask(notice);
       if (!task) return;
       const beforeStart = structuredClone(task);
-      this.#record(task, {id: notice.id + ":start", kind:"start"});
+      this.#record(task, {id: notice.id + ":start", kind:"start",roundId});
       this.#acknowledgeDue(notice.id, timestamp());
       return beforeStart;
     });
   }
 
-  // 原生 Lead 对外任务不能用定时器绕开本轮消息确认。
-  confirmedRoundReport(task:Task) {
-    if (!task.source || task.work?.reviewOwner!=="lead") return true;
-    const receipt=this.receipt(task.work.eventId+":round-outcome");
-    return receipt?.taskId===task.id && receipt.purpose==="reply" && receipt.outcome==="sent" &&
-      !!receipt.messageId?.trim() && task.sources.some(source=>sameSource(source,receipt.source));
+  // 收尾与任务共用账本事务。旧轮次的回调不能替当前输入作决定。
+  leadInput(taskId:string, roundId:string, inputId:string, waitId?:string) {
+    return this.#transaction(()=>{
+      const task=this.#requireTask(taskId), s=task.settlement;
+      const id="lead-input:"+roundId+":"+inputId;
+      if (!s || s.roundId!==roundId || s.state==="cancelled" || isTerminal(task) || this.event(id) ||
+          waitId && task.followUp?.eventId!==waitId) return;
+      if (task.followUp) {
+        this.#acknowledgeDue("follow-up:"+task.followUp.eventId,timestamp());
+        this.#record(task,{kind:"follow-up",plan:null});
+      }
+      const value:LeadSettlement={roundId,sessionId:s.sessionId,requirement:task.requirementEventId,
+        inputSeq:s.inputSeq+1,attempts:0,state:"open"};
+      this.#record(task,{id,kind:"settlement",value});
+      return value.inputSeq;
+    });
+  }
+
+  leadResult(taskId:string, roundId:string, inputSeq:number, resultId:string, output:unknown) {
+    const parsed=parseSettlement(output);
+    if (!parsed) return false;
+    return this.#transaction(()=>{
+      const task=this.#requireTask(taskId), s=task.settlement;
+      const id="lead-result:"+roundId+":"+resultId;
+      if (!s || s.state!=="open" || s.roundId!==roundId || s.inputSeq!==inputSeq ||
+          task.requirementEventId!==s.requirement || isTerminal(task) || this.event(id) ||
+          task.followUp || s.pending) return false;
+      const {plan,decision}=parsed;
+      const assistanceId=roundId+":assistance";
+      const receipt=this.receipt(assistanceId);
+      if (plan && !this.canScheduleFollowUp(plan)) return false;
+      if (plan?.kind==="time" && (!validTimedCondition(plan) || receipt && !inputSeq)) return false;
+      if (plan?.kind==="person" && (plan.receiptId!==assistanceId || receipt?.outcome==="failed")) return false;
+      const value={...s,decision,resultId};
+      if (plan?.kind==="person") value.pending=plan;
+      if (plan?.kind==="time") {
+        value.waitEventId=id+":wait";
+        this.#record(task,{kind:"follow-up",id:value.waitEventId,plan});
+      }
+      this.#record(task,{id,kind:"settlement",value});
+      if (receipt && value.pending) this.#confirmLeadWait(task,receipt);
+      return true;
+    });
+  }
+
+  #confirmLeadWait(task:Task, receipt:RecordedReceipt) {
+    const s=task.settlement, plan=s?.pending;
+    if (!s || !plan || s.state!=="open" || s.requirement!==task.requirementEventId ||
+        task.followUp || plan.receiptId!==receipt.id || receipt.outcome==="unknown" || isTerminal(task)) return;
+    const target=receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined);
+    const value={...s,pending:undefined};
+    if (receipt.outcome==="sent" && target===plan.assignee && assistanceDeadline(receipt.assistance?.checkAt) &&
+        Date.parse(plan.checkAt)>Date.now()) {
+      value.waitEventId="lead-result:"+s.roundId+":"+s.resultId+":wait";
+      this.#record(task,{kind:"follow-up",id:value.waitEventId,plan},receipt);
+    }
+    this.#record(task,{kind:"settlement",value});
+  }
+
+  // 领取与计数同事务。进程重启沿用未返回的尝试，只有收到结果才结束领取。
+  checkLead(taskId:string, roundId:string, inputSeq:number, action:"check"|"claim"|"returned"|"cancel"="check") {
+    return this.#transaction(()=>{
+      const task=this.#requireTask(taskId), s=task.settlement;
+      if (!s || s.state!=="open" || s.roundId!==roundId || s.inputSeq!==inputSeq ||
+          s.requirement!==task.requirementEventId) return;
+      const value={...s};
+      if (action==="cancel" || task.closure?.cancelled) value.state="cancelled";
+      else if (action==="returned") delete value.claimed;
+      else if (s.pending) {
+        // 只在发送路径已结束后验收。无投递记录的计划不能永远等一张不存在的回执。
+        if (this.receipt(s.pending.receiptId)?.outcome==="unknown") return;
+        delete value.pending;
+      }
+      else if (task.followUp && task.followUp.eventId===s.waitEventId && !task.interruption ||
+          s.decision?.kind==="quiet_close" && task.closure ||
+          s.decision?.kind==="complete" && task.delivery && task.review?.finalApproved &&
+            this.receipt(task.delivery.receiptId)?.workEventId===roundId) value.state="passed";
+      else if (action==="claim" && !isTerminal(task) && !task.followUp) {
+        if (s.claimed) return s;
+        if (s.attempts>=2) {
+          value.state="exhausted";
+          if (!task.interruption) this.#record(task,{kind:"interrupted",
+            reason:task.candidateEventId && !task.review && !s.decision ? "unreviewed-result" : "review-decision-missing",
+            detail:"Lead settlement still incomplete after two attempts."});
+        } else value.claimed=roundId+":"+inputSeq+":"+(++value.attempts);
+      } else return s;
+      if (value.state!=="open") delete value.claimed;
+      this.#record(task,{kind:"settlement",value});
+      return value;
+    });
   }
 
   allowsTimer(task:Task,plan:Extract<FollowUp,{kind:"time"}>) {
     if (plan.condition===plan.assignee) return false;
     if (!task.source || task.work?.reviewOwner!=="lead") return true;
-    return task.followUp?.plan.kind!=="person" && this.confirmedRoundReport(task) && validTimedCondition(plan);
+    return task.followUp?.plan.kind!=="person" && validTimedCondition(plan);
   }
 
   canScheduleFollowUp(plan:RecordedFollowUp|undefined, at?:string):boolean {
@@ -630,6 +721,11 @@ export class TaskLedger {
       }
       const addressee = next.recipientId ?? (next.assistance?.conversationWide ? next.assistance.conversationId : undefined);
       if (next.purpose === "assistance" && next.assistance && addressee && !isTerminal(task)) {
+        if (task.settlement) {
+          // 新 Lead 必须已有本人提交的计划。历史求助和 Router 直接办理的事项仍沿用原约定。
+          this.#confirmLeadWait(task,next);
+          if (next.outcome!=="failed" || next.id!==task.settlement.roundId+":assistance") return next;
+        }
         if (!this.#currentAssistanceIntent(next)) return next;
         if (next.outcome === "sent" && next.messageId && assistanceDeadline(next.assistance.checkAt)) {
           const { nextStep, checkAt } = next.assistance;
@@ -807,6 +903,9 @@ export class TaskLedger {
   #apply(task: Task, event: LedgerEvent): void {
     const { at } = event;
     switch (event.kind) {
+      case "settlement":
+        task.settlement=event.value;
+        return;
       case "created":
         return;
       case "add-source":
@@ -830,6 +929,7 @@ export class TaskLedger {
         return;
       case "link-session":
         task.sessions[event.role] = event.sessionId;
+        if (event.role==="work" && task.settlement?.state==="open") task.settlement.sessionId??=event.sessionId;
         return;
       case "estimate":
         if (event.progressOnly) task.checkInAt = timestamp(event.expectedAt);
@@ -842,6 +942,8 @@ export class TaskLedger {
         task.operationGoal = event.goal;
         return;
       case "start":
+        task.settlement=event.roundId ? {roundId:event.roundId,requirement:task.requirementEventId,
+          inputSeq:0,attempts:0,state:"open"} : undefined;
         delete task.candidateEventId;
         if (isTerminal(task)) throw new Error("Resume the closed task before starting");
         task.phase = "running";
@@ -929,6 +1031,7 @@ export class TaskLedger {
           detail: event.detail, ...(event.unsentAssignment && {unsentAssignment:event.unsentAssignment}), at };
         return;
       case "resume":
+        delete task.settlement;
         delete task.expectedAt;
         delete task.checkInAt;
         delete task.candidateEventId;
@@ -976,7 +1079,7 @@ export class TaskLedger {
         if (isTerminal(task)) throw new Error("Cannot follow up a closed task");
         const plan = followUpDetails(event.plan);
         if (plan.kind==="time" && !this.allowsTimer(task,plan))
-          throw new Error("A Lead timer requires a confirmed round report and an independent timed event");
+          throw new Error("A Lead timer requires an independent timed event");
         if (plan.kind === "person") {
           const receipt = this.#sentReceipt(task, plan.receiptId, "assistance");
           if ((receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined)) !== plan.assignee) throw new Error("Assistance was sent to a different recipient");

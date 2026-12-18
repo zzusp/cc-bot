@@ -377,16 +377,118 @@ test("a parked malformed interim plan gets one repair notice and cannot bind a m
   assert.ok(repair?.kind==="interruption" && repair.id===notice.id+":repair-follow-up-clock");
   assert.equal(db.currentDueTask(notice),undefined);
   const timer={...plan,kind:"time",assignee:"Lead",trigger:"automatic",condition:"Scheduled publication"} as const;
-  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:timer},at(7)),false);
-  assert.throws(()=>db.record("t",{kind:"follow-up",plan:timer}),/confirmed round report/);
-  const report={taskId:"t",id:"w:round-outcome",source,at:at(7)};
-  db.recordReceipt({...report,outcome:"unknown"});
-  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:timer},at(7)),false);
-  db.recordReceipt({...report,outcome:"sent",messageId:"verified-status"});
+  assert.equal(db.receipt("w:round-outcome"),undefined);
   assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...timer,condition:"Lead"}},at(7)),false);
   assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:timer},at(7)),true);
   assert.equal(db.task("t")?.interruption,undefined);
   assert.equal(db.task("t")?.sessions.work,"lead");
   assert.equal(db.nextDue(at(8)),undefined);
   assert.equal(db.nextDue(at(11))?.kind,"follow-up");
+});
+
+test("收尾在重启、迟到决定和多条回件间只消费当前等待",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"lead-wait-"));
+  const file=join(root,"tasks.sqlite");
+  let db=new TaskLedger(file);
+  t.after(async()=>{db.close();await rm(root,{recursive:true,force:true});});
+  const reopen=()=>{db.close();db=new TaskLedger(file);};
+  db.createTask({id:"t",title:"核查",source});
+  db.record("t",{kind:"start",roundId:"r"});
+  db.record("t",{kind:"link-session",role:"work",sessionId:"lead"});
+  const plan={kind:"time",trigger:"automatic",condition:"核查结束",assignee:"Lead",nextStep:"查结果",checkAt:"2090-01-01T01:00:00+08:00"};
+  const output={decision:{kind:"wait",reason:"等核查"},update:{action:"follow_up",plan}};
+  for(const invalid of [{...output,extra:1},{decision:output.decision},{...output,decision:{...output.decision,extra:true}},
+    {...output,update:{action:"follow_up",plan:{...plan,checkAt:"2090-01-01"}}},
+    {...output,update:{action:"follow_up",plan:{...plan,checkAt:"2020-01-01T00:00:00Z"}}}])
+    assert.equal(db.leadResult("t","r",0,"bad",invalid),false);
+  assert.equal(db.auditUntrackedTasks(()=>false,"2090-01-01T00:00:00Z"),0);
+  // 模拟等待事件写完、写收尾记录前 SQLite 拒绝提交。
+  const fault=new DatabaseSync(file);
+  try {
+    fault.exec(`CREATE TRIGGER reject_settlement BEFORE INSERT ON task_events
+      WHEN NEW.id='lead-result:r:fail' BEGIN SELECT RAISE(ABORT,'settlement fault'); END`);
+    assert.throws(()=>db.leadResult("t","r",0,"fail",output),/settlement fault/);
+    fault.exec("DROP TRIGGER reject_settlement");
+  } finally {fault.close();}
+  reopen();
+  assert.equal(db.task("t")?.followUp,undefined);
+  assert.equal(db.task("t")?.settlement?.state,"open");
+  const old=db.record("t",{kind:"interrupted",reason:"review-decision-missing",detail:"旧决定缺失"}).interruption!;
+  const ids=new Set<string>();
+  for(let n=0;n<3;n++){
+    const seq=n*2;
+    assert.ok(db.leadResult("t","r",seq,"decision-"+n,output));
+    reopen();
+    assert.equal(db.task("t")?.interruption,undefined);
+    const notice=db.nextDue("2090-01-01T00:00:00Z");
+    assert.ok(notice?.kind==="follow-up");
+    ids.add(notice.id);
+    assert.equal(db.leadResult("t","r",seq,"decision-"+n,output),false);
+    assert.equal(db.leadResult("t","r",seq,"conflict",{decision:{kind:"quiet_close",reason:"迟到"}}),false);
+    if(n!==1)assert.equal(db.checkLead("t","r",seq)?.state,"passed");
+    const wait=db.task("t")!.followUp!.eventId;
+    assert.equal(db.leadInput("t","r","reply-"+n),seq+1);
+    assert.equal(db.leadInput("t","r","reply-"+n),undefined);
+    assert.equal(db.leadInput("t","r",notice.id,wait),undefined);
+    assert.equal(db.startDueWork(notice),undefined);
+    assert.equal(db.leadInput("t","r","another-"+n),seq+2);
+    assert.equal(db.leadResult("t","r",seq,"late",output),false);
+    assert.equal(db.nextDue("2090-01-01T00:00:00Z"),undefined);
+  }
+  assert.equal(ids.size,3);
+  const claim=db.checkLead("t","r",6,"claim")!;
+  assert.equal(claim.attempts,1);
+  reopen();
+  assert.equal(db.checkLead("t","r",6,"claim")?.claimed,claim.claimed);
+  assert.equal(db.task("t")?.settlement?.sessionId,"lead");
+  db.checkLead("t","r",6,"returned");
+  assert.equal(db.checkLead("t","r",6,"claim")?.attempts,2);
+  db.checkLead("t","r",6,"returned");
+  assert.equal(db.checkLead("t","r",6,"claim")?.state,"exhausted");
+  reopen();
+  assert.equal(db.checkLead("t","r",6,"claim"),undefined);
+  assert.equal(db.task("t")?.settlement?.attempts,2);
+  assert.equal(db.events("t").filter(e=>e.kind==="interrupted" && e.id!==old.eventId).length,1);
+});
+
+test("求助回执和等待计划任意顺序恢复，提前回复、失败、错人均不假等待",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"lead-help-"));
+  const file=join(root,"tasks.sqlite");
+  let db=new TaskLedger(file);
+  t.after(async()=>{db.close();await rm(root,{recursive:true,force:true});});
+  for(const round of ["sent-first","decision-first","early","failed","wrong","edited","cancel","fault"]){
+    db.createTask({id:round,source,title:"询问负责人"});
+    db.record(round,{kind:"start",roundId:round});
+    const receiptId=round+":assistance",checkAt="2090-04-01T12:00:00Z",nextStep="核对回复";
+    const r={taskId:round,id:receiptId,source,purpose:"assistance" as const,recipientId:"alice",
+      assistance:{channel:"demo",conversationId:"room",checkAt,nextStep}};
+    const output={decision:{kind:"blocked",reason:"等负责人"},update:{action:"follow_up",
+      plan:{kind:"person",assignee:round==="wrong"?"bob":"alice",receiptId,nextStep,checkAt}}};
+    db.recordReceipt({...r,outcome:"unknown"});
+    const sent={...r,outcome:"sent" as const,messageId:"confirmed-"+round};
+    if(round==="sent-first")db.recordReceipt(sent);
+    else assert.ok(db.leadResult(round,round,0,"result",output));
+    assert.equal(db.task(round)?.followUp,undefined);
+    db.close();db=new TaskLedger(file);
+    if(round==="early")db.leadInput(round,round,"person-answer");
+    if(round==="edited")db.record(round,{kind:"add-source",source,requirement:true});
+    if(round==="fault")db.record(round,{kind:"interrupted",reason:"unknown-effect",detail:"更新的故障"});
+    if(round==="cancel")db.checkLead(round,round,0,"cancel");
+    if(round==="sent-first")assert.ok(db.leadResult(round,round,0,"result",output));
+    else if(round==="failed")db.recordReceipt({...r,outcome:"failed"});
+    else db.recordReceipt(sent);
+    if(round!=="failed")db.recordReceipt(sent);
+    if(round==="fault"){
+      assert.equal(db.task(round)?.interruption?.reason,"unknown-effect");
+      assert.equal(db.checkLead(round,round,0)?.state,"open");
+      continue;
+    }
+    const expected=round.endsWith("-first");
+    assert.equal(!!db.task(round)?.followUp,expected,round);
+    assert.equal(db.events(round).filter(e=>e.kind==="follow-up").length,Number(expected));
+    if(expected){
+      assert.equal(db.checkLead(round,round,0)?.state,"passed");
+      assert.equal(db.task(round)?.settlement?.attempts,0);
+    }
+  }
 });

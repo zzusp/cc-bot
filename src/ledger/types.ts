@@ -31,7 +31,22 @@ export type ResultDelivery = { kind: "artifact" | "text"; source: SourceRef; rev
 
 export type ReviewDecision = Pick<import("../application.ts").Decision, "action" | "outline" | "text" | "artifact" | "instruction" | "followUp" | "assistance" | "blockedReport" | "blockedSummary" | "blockedOwnerRef">;
 
+export interface LeadSettlement {
+  roundId: string;
+  requirement?: string;
+  inputSeq: number;
+  sessionId?: string;
+  resultId?: string;
+  decision?: {kind:"wait"|"blocked"|"quiet_close"|"complete"; reason:string};
+  pending?: Extract<FollowUp,{kind:"person"}>;
+  waitEventId?: string;
+  attempts: number;
+  claimed?: string;
+  state: "open"|"passed"|"exhausted"|"cancelled";
+}
+
 export interface Task {
+  settlement?: LeadSettlement;
   id: string;
   title: string;
   phase: TaskPhase;
@@ -70,10 +85,11 @@ export type WorkMemoryEvidence = { principles: string[]; reads: string[]; finger
 export type WorkPermissionDenial = { tool: string; count: number };
 
 export type TaskEvent = (
+  | { kind: "settlement"; value: LeadSettlement }
   | { kind: "add-source"; source: SourceRef; requirement?: true; resultDelivery?: ResultDelivery; responsiblePerson?: Task["responsiblePerson"]; responsibilityOwners?: Task["responsibilityOwners"]; updatedTitle?: string }
   | { kind: "operation-goal"; goal: OperationGoal }
   | { kind: "link-session"; role: SessionRole; sessionId: string }
-  | { kind: "start" }
+  | { kind: "start"; roundId?: string }
   | { kind: "estimate"; expectedAt: string; progressOnly?: true }
   | { kind: "restore-review-candidate"; workEventId:string; result:string; reviewEvidence?:string; receiptEntry?:string }
   | { kind: "work-complete"; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; reviewOwner?: "lead"; memoryEvidence?: WorkMemoryEvidence; toolReceipts?: WorkToolReceipt[]; operation?: OperationCheckpoint; permissionDenials?: WorkPermissionDenial[]; progressRequest?: WorkProgressRequest; resultRequest?: WorkProgressRequest; responseRequest?: WorkProgressRequest; operationInputSequence?: number; verificationReceiptId?: string; replySelection?: string; transcriptEntryId?: string }
