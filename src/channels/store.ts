@@ -8,6 +8,23 @@ const flattenDingTalkLineBreaks = (text: string) => text.trim().replace(/[\t ]*(
 
 function matchesDingTalkReply(expected: string, observed: string): boolean {
   if (flattenDingTalkLineBreaks(observed) === flattenDingTalkLineBreaks(expected)) return true;
+  // DWS renders some Markdown block breaks as zero or multiple spaces.
+  // Compare only at the sent line boundaries; whitespace inside a line is content.
+  const lines = expected.trim().split(/[\t ]*(?:\r?\n[\t ]*)+/u);
+  const rendered = observed.trim();
+  if (lines.length > 1) {
+    let at = 0;
+    const matches = lines.every((line, i) => {
+      const before = at;
+      if (i) while (rendered[at] === " " || rendered[at] === "\t" || rendered[at] === "\r" || rendered[at] === "\n") at++;
+      // A vanished break between ASCII word characters would change the word.
+      if (i && at === before && /[a-z0-9]/i.test(lines[i-1]!.at(-1) ?? "") && /^[a-z0-9]/i.test(line)) return false;
+      if (!rendered.startsWith(line, at)) return false;
+      at += line.length;
+      return true;
+    });
+    if (matches && at === rendered.length) return true;
+  }
   // DingTalk can return flattened whitespace and bold in place of inline code in its own quoted echo.
   // Apply only to provider-verified own messages that pass the same-room, exact-quote and time checks.
   if (!/\x60[^\x60\r\n]+\x60/u.test(expected) || !/\*\*[^*\r\n]+\*\*/u.test(observed)) return false;
@@ -380,7 +397,7 @@ export class ChannelStore {
         message.replyTo ?? null) as Pick<Row, "body">[];
     if (candidates.length > 200) return;
     const matching = candidates.map(row => JSON.parse(row.body) as DeliveryReceipt).filter(receipt =>
-      receipt.sentText && flattenDingTalkLineBreaks(receipt.sentText) === flattenDingTalkLineBreaks(message.text));
+      receipt.sentText && matchesDingTalkReply(receipt.sentText, message.text));
     if (matching.length !== 1) return;
     const { echoCheckUntil: _expires, ...receipt } = matching[0]!;
     this.record({ ...receipt, state: "sent", messageId: message.messageId });

@@ -697,3 +697,36 @@ test("verified DingTalk private send works without an inbound subscription",asyn
     assert.equal(calls.filter(x=>x.includes("+messages-send")).length,1);
   }finally{store.close();}
 });
+
+test("settles a persisted shared-DWS echo with collapsed list breaks without routing it", () => {
+  const start=Date.now()-45*60_000;
+  const expected="Confirmed。\n\n- First line。\n- Second line。\n\nGo to the original task。";
+  const observed="Confirmed。  \n- First line。- Second line。  Go to the original task。";
+  for (const mode of ["live-format", "different-body", "different-quote", "human", "ambiguous", "late-provider-time", "different-inline-space"]){
+    const store = new ChannelStore(":memory:");
+    try {
+      const actualSent=mode==="different-inline-space"?expected.replace("Second","Se cond"):expected;
+      const outgoing={id:"pending",channel:"dingtalk",conversationId:"room",state:"unknown" as const,
+        submittedAt:start,returnedAt:start+3000,originalReplyTo:"request",sentText:actualSent,echoCheckUntil:start+15000};
+      store.reserve(outgoing);
+      if(mode==="ambiguous")store.reserve({...outgoing,id:"competing"});
+      const queued={...msg("observed","room"),channel:"dingtalk",origin:"live" as const,
+        text:mode==="different-body"?observed.replace("Second","Third"):observed,
+        occurredAt:start+(mode==="late-provider-time"?16000:800),replyTo:mode==="different-quote"?"different":"request",fromChannelAccount:true as const};
+      store.receive(queued,start+(mode==="late-provider-time"?17000:1100));
+      const entry=store.message("dingtalk","room","observed")!;
+      const readback={...queued,origin:"history" as const,...(mode==="human"?{}:{fromChannelAccount:undefined,sharedDws:true as const})};
+      store.finishEchoCheck(entry.sequence,readback);
+      const settled = mode==="live-format";
+      assert.equal(store.receipt(outgoing.id)?.state,settled?"sent":"unknown",mode);
+      assert.equal(store.receipt(outgoing.id)?.messageId,settled?"observed":undefined,mode);
+      if (settled) {
+        assert.equal(store.pendingCount(),0);
+        assert.equal(store.message("dingtalk","room","observed")?.message.own,true);
+        assert.deepEqual(store.nextBatch(10),[]);
+        store.finishEchoCheck(entry.sequence,readback);
+        assert.equal(store.receipt(outgoing.id)?.messageId,"observed");
+      }
+    } finally {store.close();}
+  }
+});
