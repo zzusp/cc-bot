@@ -1188,6 +1188,25 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
   }
 });
 
+test("a foreground shell exit error returns to the original Lead without disconnecting it", {timeout:30000}, async t => {
+  const id="toolu_foreground_shell_failure";
+  let failed=false, resultReachedLead=false;
+  const lifecycle:unknown[]=[];
+  const f=await fixture(t,(request,n)=>{
+    if(n===1) return {type:"tool_use",id,name:"Bash",input:{command:"sleep 8; exit 7",description:"Run isolated failure fixture"}};
+    resultReachedLead ||= JSON.stringify(request.messages.at(-1)).includes("Exit code 7");
+    return {type:"text",text:"The check failed; the original task can continue independently."};
+  });
+  const {runRole}=await import("../src/role-runner.ts");
+  const result=await runRole({...f,role:"work"},{objective:"Check the fixture",message:"Inspect the local fixture."},event=>{
+    if(event.type==="system"&&event.subtype==="task_notification"){lifecycle.push([event.subtype,event.status,event.tool_use_id]);failed ||=event.status==="failed";}
+    if(event.type==="system"&&event.subtype==="task_started")lifecycle.push([event.subtype,event.task_type,event.is_backgrounded]);
+  });
+  assert.ok(failed,"the actual SDK emitted a failed shell notification: "+JSON.stringify(lifecycle));
+  assert.ok(resultReachedLead);
+  assert.match(result.text,/original task can continue/);
+});
+
 test("native Work can issue a device challenge without a registered command or task", {timeout:60000}, async t => {
   const url="https://example.test/authorize/?client=cli", userCode="NATIVE-FIXTURE";
   const raw={stage:"started",nextOwner:"requester",nextStep:"Confirm on the official page.",receiptId:"toolu_native_device_challenge",

@@ -86,7 +86,7 @@ interface Pending {
   error?: string;
   permissionDenials?: Map<string, string>;
   resultEntry?: { id: string; text: string };
-  dependencies: Map<string, { runId?: string; parallel: boolean; wakesRole: boolean }>;
+  dependencies: Map<string, { runId?: string; parallel: boolean; wakesRole: boolean; shell: boolean }>;
   nativeWakePending?: Set<string>;
   supplement?: ActiveSupplement;
   peer?: { remaining: Set<string>; received: boolean; publisher: AbortController; stopOnReceipt?: symbol; receiptOnly?: boolean; sending?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
@@ -351,7 +351,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           // Join SDK Agent/Workflow results, not the lifetime of standalone tools that
           // the SDK has moved to the background. A model result is not a tool outcome.
           if (parallel || event.is_backgrounded !== true) turn.dependencies.set(event.task_id, {
-            runId: event.run_id, parallel, wakesRole: parallel && event.is_backgrounded !== false
+            runId: event.run_id, parallel, wakesRole: parallel && event.is_backgrounded !== false,
+            shell: event.task_type === "local_bash"
           });
           else if (!event.ambient) standalone.set(event.task_id, event.run_id);
         }
@@ -366,7 +367,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           const task = turn.dependencies.get(event.task_id);
           if (task && (!task.runId || !event.run_id || task.runId === event.run_id)) {
             turn.dependencies.delete(event.task_id);
-            if (event.status !== "completed" && (!task.parallel || event.reason)) {
+            // A shell exit failure is an SDK tool result, not a lost Lead. A
+            // stopped/orphaned task still follows the interruption path.
+            const shellExit = task.shell && event.status === "failed" && !event.reason;
+            if (!shellExit && event.status !== "completed" && (!task.parallel || event.reason)) {
               take();
               rejectTurn(turn, new RoleRunError("background-" + event.status, undefined, sessionId));
             } else if (task.wakesRole && !event.reason) (turn.nativeWakePending ??= new Set()).add(event.task_id);
