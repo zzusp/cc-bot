@@ -16,7 +16,7 @@ const recipientRef = { ...source, messageId: "known-helper" };
 const crossRef = { ...recipientRef, conversationId: "helper-room", messageId: "helper-in-linked-room" };
 const unrelatedRef = { ...recipientRef, conversationId: "unrelated-room", messageId: "unrelated-person" };
 const ownRef = { ...recipientRef, messageId: "bot-echo" };
-const assistance = { recipientRef, text: "Verify the release", replyTo: "not-in-this-room",
+const assistance = { recipientRef, text: "Please verify the release by 18:30.", replyTo: "not-in-this-room",
   nextStep: "Use the reply to verify the release", checkAt: date(30) };
 
 function incoming(messageId: string, text: string, conversationId = source.conversationId, replyTo?: string): InboundMessage {
@@ -94,9 +94,7 @@ test("Router asks before Work, records only confirmed assistance and associates 
   assert.equal(sends.length, 5);
   assert.equal(sends[0].conversationId, source.conversationId);
   assert.deepEqual(sends[0].mentions, ["helper"]);
-  assert.match(sends[0].text,/麻烦在 2027年1月3日 18:30 前回复/);
-  assert.doesNotMatch(sends[0].text,/\r?\n/,"the deadline stays on the same line as a short support request");
-  assert.match(sends[0].text,/。麻烦在 /);
+  assert.equal(sends[0].text,assistance.text,"the visible deadline is part of the original draft, not appended by the host");
   assert.equal(sends[0].replyTo, undefined);
   const failedSend = sends.find(send => send.text.startsWith("Known failure"))!;
   assert.equal(failedSend.conversationId, crossRef.conversationId);
@@ -531,7 +529,7 @@ for (const needsHelp of [true, false]) test("existing task gives the original Le
   assert.equal(ledger.task(task.id)?.sessions.work,"original-lead");
   if (needsHelp) {
     assert.deepEqual(sends[0].mentions,["helper"],"a Lead rewrite cannot silently replace the selected recipient");
-    assert.equal(sends[0].text,body + "麻烦今天 14:00 前回我一下。");
+    assert.equal(sends[0].text,body);
     assert.equal(ledger.task(task.id)?.followUp?.plan.checkAt,"2027-01-03T06:00:00.000Z");
   } else {
     assert.deepEqual(sends[0].mentions ?? [],[]);

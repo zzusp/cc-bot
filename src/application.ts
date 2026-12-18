@@ -176,7 +176,7 @@ const decisionSchema = {
           description: "Only when a different task owner is identified in authorized task-linked channel evidence. Otherwise omit; the original requester is notified.",
           properties: { channel: { type: "string" }, conversationId: { type: "string" }, messageId: { type: "string" } }, additionalProperties: false
         },
-        outline: outlineSchema, text: { type: "string", description: "Recipient-facing request: the exact missing record, field or confirmation, its identifying context and why the answer matters. Do not substitute a broad question about how to investigate." }, replyTo: { type: "string" },
+        outline: outlineSchema, text: { type: "string", description: "Recipient-facing request: the exact missing record, field or confirmation, its identifying context and why the answer matters. Include a recipient deadline here once when useful; checkAt separately controls the next check. Do not substitute a broad question about how to investigate." }, replyTo: { type: "string" },
         nextStep: { type: "string", description: "What the Bot will verify or do with the answer, for the task record." },
         blockingReason: { type: "string", description: "What actually prevents the Bot from continuing, backed by its checks. State the access or source failure itself, not the downstream fields someone else could look up." },
         expectedReply: { type: "string", description: "The exact records, field values, or decision the recipient needs to return, naming the object and scope. Not the Bot’s next step." }, checkAt: { type: "string", description: "Estimated deadline for receiving this assistance, as an ISO timestamp with timezone. It is not a recurring check." }
@@ -3191,13 +3191,7 @@ export class CCApplication {
     const deadline = existing?.assistance?.checkAt ??
       (Number.isFinite(requestedDeadline) ? new Date(requestedDeadline).toISOString() : "");
     const owner = ownerRef && task.sources.some(scope => inConversation(scope, ownerRef)) && this.#observedRecipient(ownerRef);
-    const body = text.trim();
-    const separator = /[。！？.!?]$/u.test(body) ? "" : "。";
-    const shortDeadline = replyTimeLabel(deadline, Date.now());
-    const deadlineText = /^\d{2}:\d{2}$/u.test(shortDeadline) ? "麻烦今天 " + shortDeadline + " 前回我一下。"
-      : shortDeadline.startsWith("明天 ") ? "麻烦" + shortDeadline + " 前回我一下。"
-      : "麻烦在 " + shortDeadline + " 前回复。";
-    const draft = approvedAsk ?? (body + separator + deadlineText);
+    const draft = approvedAsk ?? text.trim();
     const priorSend = this.channels.store.receipt(operation);
     const requestedFrom = task.work?.responseRequest?.source;
     const reviewSource = request.accountHolderAuthorization && requestedFrom && inConversation(target, requestedFrom) ? requestedFrom : renewedFrom ?? source;
@@ -4467,7 +4461,7 @@ export class CCApplication {
         ...statusEvidence,
         ...((maySkip || leadAuthored && purpose === "reply") && task ? this.#progressFacts(task, source).map(fact => "Current linked task record: " + fact) : []),
         ...(accountHolderAuthorization ? ["Verified private recipient; provider confirmation presentation: " + accountHolderAuthorization] : []),
-        ...(deadline ? ["Deadline shown in the draft: " + replyTimeLabel(deadline)] : []),
+        ...(deadline ? ["Recorded check time: " + replyTimeLabel(deadline)] : []),
         ...(accountHolderAuthorization ? this.#deviceChallengeEvidence(task?.work) : []),
         ...(task?.operationGoal ? ["Recorded operation goal: " + task.operationGoal, "Recorded operation checkpoint: " + JSON.stringify(operationSummary(task.work?.operation))] : []),
         ...(task?.work ? ["Lead's recorded result: " + task.work.result] : []),
