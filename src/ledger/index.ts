@@ -707,7 +707,7 @@ export class TaskLedger {
         const workEventId = current?.workEventId ?? next.workEventId;
         next.final = current?.final ?? next.final;
         if (current?.fileAttached !== undefined) next.fileAttached = current.fileAttached;
-        else if (current) delete next.fileAttached;
+        else if (current && !linkNativeFinal) delete next.fileAttached;
         if (workEventId !== undefined) next.workEventId = workEventId;
       }
       if (channelRecorded && next.purpose === "reply" && next.final && next.workEventId && next.id === next.workEventId + ":delivery" &&

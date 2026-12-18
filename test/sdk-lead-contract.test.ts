@@ -314,7 +314,7 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
       assert.ok(!last.includes(learned));
       routerSawHint = true;
     }
-    return {type:"tool_use",id:"toolu_owned_plan",name:"StructuredOutput",input:{action:"work",...(file&&{resultDelivery:"artifact"}),title:"Verify signed status", outline:{conclusion:"我来看看"},text:"好，我来看看",instruction:"Check the signed result."}};
+    return {type:"tool_use",id:"toolu_owned_plan",name:"StructuredOutput",input:{action:"work",resultDelivery:file?"artifact":scenario==="closing"?"text":undefined,title:"Verify signed status", outline:{conclusion:"我来看看"},text:"好，我来看看",instruction:"Check the signed result."}};
   });
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
@@ -578,6 +578,10 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
       }
       assert.equal(sent.filter(text=>text===finalReply).length,1,"do not send the accepted draft twice");
       return;
+    }
+    if(scenario==="closing"){
+      assert.equal(task.resultDelivery?.kind,"text");
+      assert.equal(ledger.receipt(task.work!.eventId+":delivery")?.fileAttached,false);
     }
     assert.equal(task.phase,changedAfterReview?"running":blocked?"closed":"delivered",JSON.stringify({work:task.work?.result,artifact:task.work?.artifact,review:task.review,breakpoint:task.interruption,s:task.settlement,sentFile}));
     assert.equal(sent.filter(text=>text===finalReply).length,changedAfterReview?0:1);
