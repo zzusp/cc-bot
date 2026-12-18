@@ -1793,6 +1793,7 @@ export class CCApplication {
       ...pending, outcome: state, messageId: receipt.messageId, at: undefined
     });
     this.#observedReceipt(receipt.id, receipt.id.endsWith(":delivery") ? "delivery" : receipt.id.endsWith(":ack") ? "ack" : "reply", state, pending?.taskId);
+    if (pending && state==="sent") this.#settleConfirmedReply(pending.taskId,receipt.id);
   }
 
   async waitForControl() {
@@ -3509,9 +3510,21 @@ export class CCApplication {
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId || this.ledger.receipt(s.roundId+":assistance") ||
         this.ledger.finalReceiptsForWork(s.roundId).length) return;
+    const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
-    if (report && report.outcome!=="sent") return;
-    this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,reportReceiptId:report?.id});
+    const receipt=final ?? report;
+    const needsFinal=!!final || !!task.review?.finalApproved && !!task.source &&
+      !this.channels.usesPlatformReplies(task.source.channel);
+    if (needsFinal && !final || receipt && receipt.outcome!=="sent") return;
+    this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,reportReceiptId:receipt?.id});
+  }
+
+  #settleConfirmedReply(taskId: string, receiptId: string) {
+    const task=this.ledger.task(taskId), s=task?.settlement;
+    if (!task || !s || s.state!=="open" || task.work?.eventId!==s.roundId ||
+        receiptId!==s.roundId+":delivery" && receiptId!==s.roundId+":round-outcome") return;
+    this.#closeQuietly(task);
+    this.ledger.checkLead(taskId,s.roundId,s.inputSeq);
   }
 
   async #settleLead(taskId:string,round:string) {
@@ -3524,6 +3537,7 @@ export class CCApplication {
       const help=this.ledger.receipt(s.pending?.receiptId ?? round+":assistance");
       if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result") return;
       if (help?.outcome==="unknown" || this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
+          s.decision?.kind==="quiet_close" && ["unknown","failed"].includes(this.ledger.receipt(round+":delivery")?.outcome ?? "") ||
           this.ledger.finalReceiptsForWork(round).some(r=>r.outcome==="unknown")) return;
       const claim=this.ledger.checkLead(taskId,round,s.inputSeq,"claim");
       if (claim?.state==="exhausted") {
@@ -4036,7 +4050,7 @@ export class CCApplication {
           if (!recorded.settlement || !recorded.followUp && recorded.settlement.decision?.kind!=="quiet_close" &&
               this.ledger.task(task.id)?.review?.finalApproved) {
             // Project a confirmed final result using the same channel operation. The
-            // send already started at Router receipt; quiet close never waits for it.
+            // send already started at Router receipt; quiet close uses its receipt.
             await dispatchIntent?.finalDelivery();
             await this.#finishWork(this.ledger.task(task.id) ?? recorded, traceId);
           }
@@ -4802,6 +4816,7 @@ export class CCApplication {
     }, true);
     const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
     this.#observedReceipt(receipt.id, delivery || nativeFinalText ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
+    if (task && !delivery && observed==="sent") this.#settleConfirmedReply(task.id,receipt.id);
     return receipt;
   }
 

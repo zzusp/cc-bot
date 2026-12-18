@@ -9,7 +9,7 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-unknown","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
@@ -21,7 +21,7 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||blockedReport||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const localOnly=scenario==="local-only-report";
-  const quietFinal=scenario==="quiet-close-final" || scenario==="quiet-close-unknown";
+  const quietFinal=scenario.startsWith("quiet-close-");
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly||quietFinal, editedBlocker=scenario==="edited";
   test("Lead chooses review in the original turn: role contract "+scenario, {timeout:75000}, async t => {
   const file=scenario==="artifact"||scenario==="mismatch" ? {name:scenario==="artifact"?"artifacts/status.txt":"status.txt",kind:"file"} : undefined;
@@ -342,13 +342,16 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
       sent.push(i.text);
       await providerRelease.promise;
       providerDone.resolve(i.id);
-      return scenario==="quiet-close-unknown"
-        ? {id:i.id,state:"unknown",channel:i.channel,conversationId:i.conversationId}
+      if(scenario==="quiet-close-pending") return {id:i.id,state:"pending",providerId:"final-provider",channel:i.channel,conversationId:i.conversationId};
+      return scenario==="quiet-close-unknown" || scenario==="quiet-close-failed"
+        ? {id:i.id,state:scenario==="quiet-close-failed"?"failed":"unknown",channel:i.channel,conversationId:i.conversationId}
         : {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
     }
     if(i.file)sentFile=(await readFile(i.file.path,"utf8"))==="green";
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
-  }},...(crossReport ? [{id:"selected", allowsOutboundConversation:()=>!deniedReport, async send(i:import("../src/channels/types.ts").SendIntent){
+  },...(scenario==="quiet-close-pending" && {async status(receipt:import("../src/channels/types.ts").DeliveryReceipt) {
+    return {...receipt,state:"sent" as const,messageId:"sent-"+receipt.id};
+  }})},...(crossReport ? [{id:"selected", allowsOutboundConversation:()=>!deniedReport, async send(i:import("../src/channels/types.ts").SendIntent){
     assert.equal(i.conversationId,"selected-room");
     assert.equal(i.replyTo,undefined);
     assert.equal(i.replySourceId,undefined);
@@ -554,17 +557,25 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
       return;
     }
     if(quietFinal) {
-      assert.equal(task.phase,"closed","Lead can close while the Router provider is still pending");
-      assert.equal(task.settlement?.state,"passed");
+      assert.equal(task.phase,"running","Do not close when the channel result is pending");
+      assert.equal(task.settlement?.state,"open");
       assert.equal(sent.filter(text=>text===finalReply).length,1,"Router starts the exact approved send without waiting for task settlement");
       assert.equal(store.receipt(task.work!.eventId+":delivery")?.state,"unknown");
       providerRelease.resolve();
       const id=await providerDone.promise;
-      for(let n=0;n<20 && scenario==="quiet-close-final" && store.receipt(id)?.state!=="sent";n++)
+      const expected=scenario==="quiet-close-final"?"sent":scenario==="quiet-close-failed"?"failed":scenario==="quiet-close-pending"?"pending":"unknown";
+      for(let n=0;n<20 && (store.receipt(id)?.state!==expected ||
+          expected==="sent" && ledger.task(task.id)?.phase!=="closed");n++)
         await new Promise(resolve=>setTimeout(resolve,10));
-      assert.equal(store.receipt(id)?.state,scenario==="quiet-close-unknown"?"unknown":"sent");
-      await app.reconcileDeliveries();
-      assert.equal(ledger.task(task.id)?.phase,"closed");
+      assert.equal(store.receipt(id)?.state,expected);
+      await app.reconcileReplies();
+      const after=ledger.task(task.id);
+      const confirmed=expected==="sent" || expected==="pending";
+      assert.equal(after?.phase,confirmed?"closed":"running");
+      if(confirmed) {
+        assert.equal(after?.closure?.reportReceiptId,id);
+        assert.equal(after?.settlement?.state,"passed");
+      }
       assert.equal(sent.filter(text=>text===finalReply).length,1,"do not send the accepted draft twice");
       return;
     }
