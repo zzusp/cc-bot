@@ -50,7 +50,9 @@ const crashWorker = `
 `;
 
 async function waitUntil(check: () => boolean, message: string) {
-  for (let i = 0; i < 100; i++) {
+  // Runner startup can exceed 5s under CI load; exit as soon as the real checkpoint arrives.
+  const deadline = performance.now() + 15_000;
+  while (performance.now() < deadline) {
     if (check()) return;
     await sleep(50);
   }

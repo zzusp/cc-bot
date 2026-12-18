@@ -281,7 +281,8 @@ test("a scoped outward review uses one native verdict without spawning specialis
   const verdict = {accepted:true,reason:"The notice is supported."};
   const f = await fixture(t, request => {
     assert.ok(request.tools.some((tool: {name:string}) => tool.name === "StructuredOutput"));
-    assert.ok(!request.tools.some((tool: {name:string}) => /^(Agent|Workflow|Read|Glob|SendMessage)$/.test(tool.name)));
+    assert.ok(request.tools.some((tool: {name:string}) => tool.name === "Read"));
+    assert.ok(!request.tools.some((tool: {name:string}) => /^(Agent|Workflow|Write|Edit|Bash|SendMessage)$/.test(tool.name)));
     return {type:"tool_use",id:"toolu_outward_verdict",name:"StructuredOutput",input:verdict};
   });
   const {runRole}=await import("../src/role-runner.ts");
