@@ -381,7 +381,7 @@ export default function ChannelsPage({ id, initialChannel, onConversationRenamed
   // The legacy saved channel list placed Web before the nine subscriptions.
   if (sharedDingTalk) channelCards.sort((a, b) => Number(b.type === 'web-console') - Number(a.type === 'web-console'));
   const items = (conversations.data?.items || []).filter(item => (!channel || (selectedSubscription ? channel === item.id : channel === item.channelId)) && `${item.name} ${item.channelId}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
-  if (id) return <ConversationFrame channel label={`${selected?.name || '渠道会话'} · ${selected?.channelId === 'fixer' ? '工单' : conversationType(selected?.type)}`}>
+  if (id) return <ConversationFrame channel label={`${selected?.name || '渠道会话'} · ${conversationType(selected?.type)}`}>
     {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!query.data} />}
     {query.loading && !query.data ? <Loading /> : !query.data && query.error ? null : <ConversationMessages endpoint={endpoint} accessError={query.error} accessUpdatedAt={query.updatedAt} onRefresh={query.refresh} key={id} older={query.older} messages={query.data?.items || []} userLabel="渠道成员" empty={<EmptyState title="暂无消息" />} />}
   </ConversationFrame>;
@@ -453,7 +453,7 @@ export default function ChannelsPage({ id, initialChannel, onConversationRenamed
     <div className="conversation-list">{items.map(item =>
       <a key={item.id} href={`#/channels/${encodeURIComponent(item.id)}`} className="conversation-row">
         <span className="conversation-symbol">{item.type === 'chat-room' ? <RiGroupLine size={21} /> : <RiChat3Line size={21} />}</span>
-        <div><strong>{item.name || '未命名会话'}</strong><span>{item.channelId === 'dingtalk' ? '钉钉' : item.channelId} · {item.channelId === 'fixer' ? '工单' : conversationType(item.type)}</span></div>
+        <div><strong>{item.name || '未命名会话'}</strong><span>{item.channelId === 'dingtalk' ? '钉钉' : item.channelId} · {conversationType(item.type)}</span></div>
         <RiArrowRightLine size={18} />
       </a>)}</div>}
   </div>;

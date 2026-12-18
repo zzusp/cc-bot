@@ -77,10 +77,10 @@ test("web appends a verified self DM as receive-only without replacing existing 
   for(let i=0;i<10 && inbound.length<2;i++) await new Promise(resolve=>setImmediate(resolve));
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(inbound,[{target:"verified-self-chat",human:true,own:false},{target:"verified-self-chat",human:false,own:false}]);
-  const send = await adapter.send({id: "no-send",channel:"dingtalk",conversationId:"verified-self-chat",text:"do not send"});
+  const send = await adapter.send!({id: "no-send",channel:"dingtalk",conversationId:"verified-self-chat",text:"do not send"});
   assert.equal(send.state,"failed");
   assert.ok(!calls.some(args=>args.includes("+messages-send")));
-  assert.equal((await adapter.send({id: "existing-room-send",channel:"dingtalk",conversationId:"group-0",text:"fixture only"})).state,"sent");
+  assert.equal((await adapter.send!({id: "existing-room-send",channel:"dingtalk",conversationId:"group-0",text:"fixture only"})).state,"sent");
   const path = "/channels/dingtalk/verified";
   const payload = {expectedVersion: detail.version, name: detail.name, target: detail.target,
     targetKind: detail.targetKind, conversationType: detail.conversationType, writesAuthorized: true};
@@ -91,7 +91,7 @@ test("web appends a verified self DM as receive-only without replacing existing 
   assert.equal(enabled.restartRequired,false);
   assert.equal(enabled.detail.writesAuthorized,true);
   assert.notEqual(enabled.detail.version,detail.version);
-  assert.equal((await adapter.send({id:"authorized-send",channel:"dingtalk",conversationId:"verified-self-chat",text:"fixture"})).state,"sent");
+  assert.equal((await adapter.send!({id:"authorized-send",channel:"dingtalk",conversationId:"verified-self-chat",text:"fixture"})).state,"sent");
   assert.equal(listeners.length,1);
   await assert.rejects(call("PATCH",path,{...payload,writesAuthorized:false}),/DINGTALK_CHANNEL_VERSION_CONFLICT/);
   const reloadedAdapter = new DingTalkChannel({selfSenderId:"configured-self", transport});
@@ -106,14 +106,14 @@ test("web appends a verified self DM as receive-only without replacing existing 
   const disabled = (await call("PATCH",path,{...payload,expectedVersion:enabled.detail.version,writesAuthorized:false}))?.value as {detail: Record<string,unknown>};
   assert.equal(disabled.detail.writesAuthorized,false);
   const beforeRevoked = calls.length;
-  assert.equal((await adapter.send({id:"revoked-send",channel:"dingtalk",conversationId:"verified-self-chat",text:"fixture"})).state,"failed");
+  assert.equal((await adapter.send!({id:"revoked-send",channel:"dingtalk",conversationId:"verified-self-chat",text:"fixture"})).state,"failed");
   assert.equal(calls.length,beforeRevoked);
 
   const group = "/channels/dingtalk/"+encodeURIComponent(JSON.stringify(["dingtalk","group-0"]));
   const groupDetail = (await call("GET",group))?.value as Record<string,unknown>;
   assert.equal(groupDetail.writesAuthorized,true);
   await call("PATCH",group,{...groupDetail,expectedVersion:groupDetail.version,writesAuthorized:false});
-  assert.equal((await adapter.send({id:"revoked-deployed",channel:"dingtalk",conversationId:"group-0",text:"fixture"})).state,"failed");
+  assert.equal((await adapter.send!({id:"revoked-deployed",channel:"dingtalk",conversationId:"group-0",text:"fixture"})).state,"failed");
   const finalAdapter = new DingTalkChannel({selfSenderId:"configured-self",transport});
   const final = await openDingTalkSubscriptions(dir,"configured-self",finalAdapter,existing);
   assert.equal(final.writesAuthorized("group-0"),false);

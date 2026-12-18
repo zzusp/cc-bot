@@ -2193,7 +2193,7 @@ export class CCApplication {
       instruction: "Continue the identified authorization task. Check and prepare the service's official sign-in for this requester within the original task scope. Do not sign in for the user or treat written consent as a completed login. If the user must confirm, tell them the exact next step; verify the resulting session and access before claiming success. Do not send sign-in challenges or credentials to a group or to a different task origin. " + userAuthorizationGuide
     }, workBatch);
     // Batch, new assignments, supplements and already active Lead work keep their existing path.
-    const idleCandidates=(!planned && !started && !this.#options.run && !assistanceTask && !directOperation && !accountContinuation)
+    const idleCandidates=(!this.channels.isReceiveOnly(entry.message.channel) && !planned && !started && !this.#options.run && !assistanceTask && !directOperation && !accountContinuation)
       ? candidates.filter(task=>!this.#inFlight.has(task.id) && !this.#liveWork.has(task.id) &&
           task.sources.some(source=>inConversation(source,sourceOf(entry)))) : [];
     const quotedIdle=quote.length===1?idleCandidates.find(task=>task.id===quote[0]!.id):undefined;
@@ -2226,6 +2226,9 @@ export class CCApplication {
       }
     }
     let decision:Decision=routed;
+    const receiveOnly=this.channels.isReceiveOnly(entry.message.channel);
+    if (receiveOnly && ["reply","task_message","task_progress","task_verify"].includes(decision.action))
+      decision={...decision,action:"work",instruction:decision.instruction ?? entry.message.text};
     // For an exact same-conversation task quote, keep an answer with the task
     // Lead. Router's proposed text is not evidence and cannot replace the
     // Lead's recorded findings. The Lead still decides what the question means.
@@ -2297,6 +2300,8 @@ export class CCApplication {
     let task = candidates.find(candidate => candidate.id === (explicit ? explicit.taskId : decision.taskId));
     if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry), traceId = traceOf(entry);
+    if (this.channels.isReceiveOnly(source.channel) && (decision.action==="reply" || decision.action==="task_message"))
+      decision={...decision,action:"work",instruction:decision.instruction ?? text};
     if (decision.action === "task_message" && task) {
       this.channels.store.deferControl(entry.sequence,{taskId:task.id,leadMessage:true,instruction:entry.message.text,candidates:[]});
       this.#event("lead.message.handoff","Task message assigned to its original Lead","work",task.id,undefined,{traceId});
@@ -2472,6 +2477,10 @@ export class CCApplication {
       } else if (checkInAt) {
         reply += "\n我会在 " + replyTimeLabel(checkInAt) + " 前更新进展。";
       }
+    }
+    if (this.channels.isReceiveOnly(source.channel)) {
+      if (expectedAt && task.expectedAt !== expectedAt) task=this.ledger.record(task.id,{kind:"estimate",expectedAt});
+      return task;
     }
     if (!reply && !expectedAt) return task;
     const receiptId = operation + ":ack";
@@ -2841,7 +2850,7 @@ export class CCApplication {
       if (!entry || entry.disposition) continue;
       const {senderName, senderId} = entry.message;
       rooms.set(JSON.stringify([channel,conversationId,senderId]), {channel, conversationId, senderName, senderId,
-        fileTarget: this.#fileTarget(entry) ?? "unconfirmed"});
+        ...(this.channels.isReceiveOnly(channel) && {receiveOnly:true}), fileTarget: this.#fileTarget(entry) ?? "unconfirmed"});
     }
     return ["Conversation facts: " + JSON.stringify([...rooms.values()])];
   }
@@ -2963,7 +2972,7 @@ export class CCApplication {
   }
 
   assistanceFallbackSettings() {
-    const channels = this.channels.channelIds();
+    const channels = this.channels.outboundChannelIds();
     const override = this.channels.store.assistanceFallbackOverride();
     const configured = override === undefined ? (this.#options.env ?? process.env).CC_ASSISTANCE_FALLBACK_CHANNEL?.trim() : override;
     let channelId = configured;
@@ -2978,7 +2987,7 @@ export class CCApplication {
   }
 
   setAssistanceFallbackChannel(channelId: string | null, conversationId?: string, privateConversation = false): boolean {
-    if (channelId !== null && !this.channels.hasAdapter(channelId)) return false;
+    if (channelId !== null && !this.channels.outboundChannelIds().includes(channelId)) return false;
     this.channels.store.saveAssistanceFallback(channelId && conversationId ? JSON.stringify([channelId, conversationId, privateConversation]) : channelId);
     return true;
   }
@@ -2993,7 +3002,7 @@ export class CCApplication {
     if (request.accountHolderAuthorization) return this.#accountHolderRoute(task);
     const store = this.channels.store;
     const selected = request.channelId?.trim();
-    if (selected && !this.channels.hasAdapter(selected)) return;
+    if (selected && !this.channels.outboundChannelIds().includes(selected)) return;
     const fallbackRoute = this.#assistanceFallback();
     const fallback = fallbackRoute?.channelId;
     const name = request.recipientName?.normalize("NFKC").trim();
@@ -3701,13 +3710,15 @@ export class CCApplication {
         this.#event("work.recorded", "Work result persisted", "work", task.id, undefined, {id:"work:" + workEventId, traceId});
         if (verified) this.#saveVerifiedLeadMemory(result,task.id,traceId);
       };
+      const receiveOnly=!!current.source && this.channels.isReceiveOnly(current.source.channel);
       try {
         if (current.source && !this.#options.run) dispatchIntent = this.#prepareDispatchIntent(task.id, workEventId, traceId,undefined,
-          current.resultDelivery?.kind!=="artifact", async (approval,operation) => {
+          !receiveOnly && current.resultDelivery?.kind!=="artifact", async (approval,operation) => {
             const latest=this.ledger.task(task.id);
             if (!latest?.source || latest.phase!=="running" || latest.requirementEventId!==current.requirementEventId) return;
             if ("route" in approval) {
               const target=this.#destination(latest,approval.route);
+              if (target && this.channels.isReceiveOnly(target.source.channel)) return;
               if (!target) throw new RoleRunError("unavailable-reply-destination");
               if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation))
                 await this.#reply(target.source,approval.text,operation,latest,false,undefined,traceId,undefined,undefined,false,true,undefined,false,latest,true);
@@ -3857,7 +3868,8 @@ export class CCApplication {
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. The taskContext field contains the current request and evidence. " : "") +
           (peerReview ? " Your Thread Review is available at " + peerReview.receiver + ". Use native SendMessage with " + peerReview.request +
             " on the first line, then JSON with outline first, then candidate, destination conversationId in route, and evidence. The Review verdict comes directly to you in this turn. Decide independently whether to seek help and whether to update anyone affected. You can send both in either order in this turn. Send each distinct draft for review and hand it to Router separately using the same addresses. Include the assist disposition only with the question. A progress report has its own audience and does not close the task or replace an assistance wait. Return the settlement separately. " + planGuide() + " Only evidence or decisions from authorized sources should change the task." : "") +
-          (nativeIntent ? " To hand off the independently reviewed outward message to Router from this same turn, use native SendMessage to " +
+          (receiveOnly ? " The originating channel only receives. The configured Bot setting defines how to work and respond in the external platform. Review the draft before sending; verify delivery on the platform and report a non-sensitive reference or precise status. After confirmed final delivery use quiet_close, which does not send another message. When waiting on a confirmed external dependency, record the next check time. Do not claim completion if delivery is unconfirmed." : "") +
+          (nativeIntent ? " For channels with outbound support, to hand off the independently reviewed outward message to Router from this same turn, use native SendMessage to " +
             nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line and JSON with the full approved text and intended route (assist for an approved question to its helper or fallback conversation). Do not forward credentials or private tool output." : ""),
           get workSource() { return responseRequest?.source ?? (inputs[0] && sourceOf(inputs[0])); }, onSupplement: noteProgressRequest, onResult: persistWork, dispatchIntent: nativeIntent,
           ...(peerReview && {inTurnReview:peerReview,sessionName:peerReview.lead}),
@@ -4335,6 +4347,8 @@ export class CCApplication {
       if (decision.action === "assist") return !!source && !!decision.assistance;
       return decision.action === "close";
     };
+    // The Lead owns direct platform delivery, and chooses whether to close the task.
+    if (source && this.channels.isReceiveOnly(source.channel) && verdict.finalApproved) return;
     const approvedDelivery: Decision | undefined = verdict.finalApproved ? source
       ? { action: "reply", text: verdict.requesterReply ?? work.result.trim(), artifact: verdict.artifact }
       : { action: "close", instruction: "Lead result independently verified." } : undefined;
@@ -4676,6 +4690,8 @@ export class CCApplication {
 
   async #reply(source: SourceRef, body: ReplyBody, operation: string, task?: Task, delivery = false,
     file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false) {
+    if (this.channels.isReceiveOnly(source.channel))
+      return {id:operation,channel:source.channel,conversationId:source.conversationId,state:"failed" as const,reason:"channel-receive-only"};
     let text = typeof body === "string" ? body : body.text;
     const existing = this.channels.store.receipt(operation);
     if (text.trim() && !existing && !alreadyReviewed)

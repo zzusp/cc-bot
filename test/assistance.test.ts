@@ -626,7 +626,7 @@ test("channel settings show the deployment default and persist a live UI overrid
     async send() {assert.fail("changing settings must not send messages");},
     ...(outbound && {async resolveDirectAssistanceRecipient(){assert.fail("changing settings must not contact people");}})});
   const env = {CC_ASSISTANCE_FALLBACK_CHANNEL:"dingtalk",CC_DINGTALK_SUBSCRIPTIONS:JSON.stringify([{kind:"group",conversationId:"known-group"},{kind:"direct",conversationId:"known-dm"}])};
-  const adapters = [fixture("dingtalk",true),fixture("private-chat",true),fixture("fixer",false),fixture("web",false)];
+  const adapters = [fixture("dingtalk",true),fixture("private-chat",true),fixture("custom",false),fixture("web",false),{id:"ingress-only"}];
   function open() {
     const store = new ChannelStore(join(dir,"channels.sqlite"));
     const channels = new ChannelGateway({store,adapters});
@@ -638,20 +638,21 @@ test("channel settings show the deployment default and persist a live UI overrid
   }
   let f = open();
   t.after(async()=>{f.store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
-  assert.deepEqual(await f.call("GET"),{channelId:"dingtalk",channels:["dingtalk","private-chat","fixer","web"]});
+  assert.deepEqual(await f.call("GET"),{channelId:"dingtalk",channels:["dingtalk","private-chat","custom","web"]});
+  await assert.rejects(f.call("PUT",{channelId:"ingress-only"}),/ASSISTANCE_FALLBACK_CHANNEL_UNAVAILABLE/);
   await assert.rejects(f.call("PUT",{channelId:"unconfigured"}),/ASSISTANCE_FALLBACK_CHANNEL_UNAVAILABLE/);
   for (const [channelId,room,isPrivate] of [["dingtalk","known-group",false],["dingtalk","known-dm",true],["web","primary",true]] as const){
     const destinationId=JSON.stringify([channelId,room]);
-    assert.deepEqual(await f.call("PUT",{channelId,destinationId}),{channelId,channels:["dingtalk","private-chat","fixer","web"],destinationId,privateConversation:isPrivate});
+    assert.deepEqual(await f.call("PUT",{channelId,destinationId}),{channelId,channels:["dingtalk","private-chat","custom","web"],destinationId,privateConversation:isPrivate});
   }
-  assert.deepEqual(await f.call("PUT",{channelId:"fixer"}),{channelId:"fixer",channels:["dingtalk","private-chat","fixer","web"]});
+  assert.deepEqual(await f.call("PUT",{channelId:"custom"}),{channelId:"custom",channels:["dingtalk","private-chat","custom","web"]});
   await assert.rejects(f.call("PUT",{channelId:"dingtalk",destinationId:JSON.stringify(["dingtalk","unconfigured"])}),/ASSISTANCE_FALLBACK_CHANNEL_UNAVAILABLE/);
   await assert.rejects(f.call("PUT",{channelId:[]}),/INVALID_ASSISTANCE_FALLBACK/);
-  assert.deepEqual(await f.call("PUT",{channelId:"private-chat"}),{channelId:"private-chat",channels:["dingtalk","private-chat","fixer","web"]});
+  assert.deepEqual(await f.call("PUT",{channelId:"private-chat"}),{channelId:"private-chat",channels:["dingtalk","private-chat","custom","web"]});
   assert.equal(f.app.assistanceFallbackSettings().channelId,"private-chat");
   f.store.close();f=open();
   assert.equal(f.app.assistanceFallbackSettings().channelId,"private-chat");
-  assert.deepEqual(await f.call("PUT",{channelId:null}),{channelId:null,channels:["dingtalk","private-chat","fixer","web"]});
+  assert.deepEqual(await f.call("PUT",{channelId:null}),{channelId:null,channels:["dingtalk","private-chat","custom","web"]});
   f.store.close();f=open();
   assert.equal(f.app.assistanceFallbackSettings().channelId,null);
 });

@@ -59,3 +59,5 @@ node src/operators/channels.ts resume dingtalk
 保存后由当前实例启动订阅，不需重启。卡片以实际连接状态为准，保存成功不代表钉钉已连接。重复提交相同配置不会创建第二个监听。网页新增项持久化，在同一账号的服务重启后恢复；切换账号不会让旧的新增项接入新账号。暂不支持在网页更换订阅目标或删除订阅。
 
 An operator can set `CC_BOT_CHANNEL_EXTENSION` to an absolute path to a trusted, separately deployed local module. It exports `setupChannel(dataDir, env)` returning `{ adapter, status(), attach(service) }`. Its adapter is registered alongside built-in channels; its settings and credentials remain external to the repository. No extension is loaded by default.
+
+A receive-only extension omits `adapter.send`. Its incoming messages still reach the Router and Lead normally. The operator can describe the authorized platform workflow and installed Skills in Bot settings. The Lead handles that workflow; channel delivery receipts are not generated for direct platform actions. Receive-only channels cannot be configured as outbound assistance destinations.

@@ -247,7 +247,7 @@ test("Feishu falls back only for a missing reply target, refreshes history and d
     }) as typeof fetch
   });
   const outgoing = { id: "out-1", channel: adapter.id, conversationId: "chat-a", text: "hello", replyTo: "deleted" };
-  const receipt = await adapter.send(outgoing);
+  const receipt = await adapter.send!(outgoing);
   assert.equal(receipt.messageId, "sent-a");
   assert.deepEqual(calls.slice(1, 3), ["/open-apis/im/v1/messages/deleted/reply", "/open-apis/im/v1/messages"]);
   assert.equal((await adapter.recall(receipt)).state, "recalled");
@@ -430,7 +430,7 @@ test("DingTalk preserves a bounded send diagnostic without copying provider erro
     async *events() {},
     async run() { calls++; return { ok: false, error: { code: "provider_timeout", message: "private provider diagnostic" } }; }
   } });
-  const status = await adapter.send({id:"diagnostic",channel:"dingtalk",conversationId:"room",replyTo:"original",text:"Fixture reply."});
+  const status = await adapter.send!({id:"diagnostic",channel:"dingtalk",conversationId:"room",replyTo:"original",text:"Fixture reply."});
   assert.equal(calls, 1);
   assert.equal(status.state, "unknown");
   assert.equal(status.reason, "dingtalk-send:provider_timeout");

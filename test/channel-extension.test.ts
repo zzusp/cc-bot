@@ -18,3 +18,21 @@ test("explicit local channel extension keeps its adapter and status external to 
     assert.deepEqual(extension?.status(), { connected: true, degraded: false });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("receive-only extensions accept inbound traffic without creating an outbound receipt", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-extension-ingress-"));
+  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
+  const store=new ChannelStore(join(dir,"channels.sqlite"));
+  try {
+    const channels=new ChannelGateway({store,adapters:[{ id:"tickets" }]});
+    assert.equal(channels.isReceiveOnly("tickets"),true);
+    assert.deepEqual(channels.outboundChannelIds(),[]);
+    assert.equal(channels.receive({channel:"tickets",conversationId:"all",messageId:"event-1",senderId:"provider",
+      text:"New assignment",occurredAt:Date.now(),revision:"original",kind:"message"}),true);
+    assert.equal(channels.nextBatch(10)[0]?.message.messageId,"event-1");
+    const receipt=await channels.send({id:"do-not-send",channel:"tickets",conversationId:"all",text:"External reply"});
+    assert.equal(receipt.state,"failed");
+    assert.equal(receipt.reason,"channel-receive-only");
+    assert.equal(store.receipt("do-not-send"),undefined);
+  } finally { store.close(); await rm(dir,{recursive:true,force:true}); }
+});

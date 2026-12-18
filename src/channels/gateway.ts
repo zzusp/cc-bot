@@ -33,10 +33,12 @@ export class ChannelGateway {
     return adapter?.fileTarget ? adapter.fileTarget(conversationId) : adapter && {};
   }
 
-  channelIds(): string[] { return [...this.#adapters.keys()]; }
+  isReceiveOnly(id: string): boolean { const adapter=this.#adapters.get(id); return !!adapter && !adapter.send; }
+
+  outboundChannelIds(): string[] { return [...this.#adapters.values()].filter(adapter => adapter.send).map(adapter => adapter.id); }
 
   directAssistanceChannels(): string[] {
-    return [...this.#adapters.values()].filter(adapter => !!adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
+    return [...this.#adapters.values()].filter(adapter => adapter.send && adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
   }
 
   #adapter(id: string): ChannelAdapter {
@@ -78,6 +80,7 @@ export class ChannelGateway {
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const adapter = this.#adapter(intent.channel);
     const { id, channel, conversationId, replySourceId } = intent;
+    if (!adapter.send) return {id,channel,conversationId,state:"failed",reason:"channel-receive-only"};
     const source = { replySourceId, originalReplyTo: intent.replyTo, ...(channel === "dingtalk" && { submittedAt: Date.now() }) };
     const echoCheckUntil = channel === "dingtalk" && intent.text.trim() && !intent.file ? Date.now() + echoReceiptWindowMs : undefined;
     const uncertain: DeliveryReceipt = { id, channel, conversationId, state: "unknown", ...source };

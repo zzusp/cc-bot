@@ -2013,7 +2013,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
   }},...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
     return name==="Alice" ? {channel:"helper",conversationId:"verified-private",recipientId:"alice"} : undefined;
-  }}),async send(i:Parameters<import("../src/channels/types.ts").ChannelAdapter["send"]>[0]){
+  }}),async send(i:Parameters<NonNullable<import("../src/channels/types.ts").ChannelAdapter["send"]>>[0]){
     if (i.id.startsWith("task-blockage:")) {
       assert.ok(providerFailed);
       assert.equal(i.conversationId,"helper-room");
@@ -2225,7 +2225,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
 }
 
 for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("ledger recovery uses native Review for the saved result; accepted="+accepted+" empty="+empty,{timeout:65000},async t=>{
-  const candidate="Fixer fixture installed; the version command returned 0.7.6.";
+  const candidate="Example skill installed; the version command returned 0.7.6.";
   const publicReply=candidate;
   const verdictReason=accepted ? "Exact saved version output checked." : "No evidence of the reported version.";
   let requests=0, verdicts=0, leadReceived=false, earlyExit=false;

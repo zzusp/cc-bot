@@ -140,7 +140,8 @@ export interface ChannelAdapter {
   /** A channel with one conversation may surface its legacy history in that same view. */
   singleConversation?: { id: string; name: string };
   fileTarget?(conversationId: string): { privateRecipientId?: string } | undefined;
-  send(intent: SendIntent): Promise<DeliveryReceipt>;
+  /** Omit for ingress-only channels. External operations are not channel sends. */
+  send?(intent: SendIntent): Promise<DeliveryReceipt>;
   status?(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt>;
   recall?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
   readMessage?(source: Omit<ReceiveResource, "attachment">): Promise<InboundMessage | undefined>;
