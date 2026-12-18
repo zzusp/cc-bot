@@ -665,6 +665,10 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
         if (item.kind === 'tool') return <ToolActivity key={item.id} item={item} history={history} compact={compact} disclosures={disclosures} onRecordUnavailable={onRecordUnavailable} />;
         const message = item.message;
         if (message.kind === 'router-packet-boundary') return null;
+        if (message.kind === 'reply-revision') return <article key={key} data-message-id={message.id} className="reply-revision">
+          <strong>审核退回 · Router 改稿</strong>
+          <div>{message.text}</div>
+        </article>;
         if (compact && message.kind === 'compaction') return <CompactionRecord key={key} message={message} history={history} onUnavailable={() => onRecordUnavailable?.(message.id)} />;
         return <article data-message-id={message.id} className={`message message-${message.role}${['scheduled-trigger','router-trigger','peer-handoff'].includes(message.kind || '') ? ' message-scheduled' : message.kind === 'task-result' || message.kind === 'router-reply' ? ' execution-result' : ''}${message.transient ? ' pi-live-message' : ''}${message.transient && live?.active && ((message.kind === 'thinking' && live.phase === 'thinking') || (message.kind !== 'thinking' && live.phase === 'text')) ? ' pi-model-streaming' : ''}${onInspect ? ' message-inspectable' : ''}`} key={key} onClick={onInspect ? event => {
           // Markdown contains links and disclosures: preserve their actions and text selection.

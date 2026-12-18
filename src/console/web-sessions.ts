@@ -253,6 +253,12 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
       } catch {}
       return [];
     }
+    if (role === "router" && event === "reply-revision") {
+      const finding = /<fact>Independent finding: ([\s\S]*?)<\/fact>/.exec(content)?.[1];
+      const reason = finding && visibleToolBody(safeText(entity(finding)), secrets);
+      return [{id:row.uuid, role:"assistant", kind:event, createdAt, ...nativeTurn,
+        text:reason || "初稿未通过审核，已要求 Router 修改回复。"}];
+    }
     // The publication turn is a host-prepared argument envelope, not another
     // inbound message. Its actual SendMessage call/result stay in tool history.
     if (role === "router" && (event === "assignment-publication" || objective.startsWith(routerPublicationPrefix)))

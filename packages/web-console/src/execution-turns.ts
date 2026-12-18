@@ -7,7 +7,7 @@ export type ExecutionTurn = {
 };
 export type ExecutionTurnRow = ExecutionTurn | { kind: 'standalone'; row: TranscriptItem };
 
-const standalone = (message: Message) => ['task-result', 'router-reply', 'compaction', 'context-summary', 'run-boundary', 'router-packet-boundary', 'peer-handoff'].includes(message.kind || '');
+const standalone = (message: Message) => ['task-result', 'router-reply', 'compaction', 'context-summary', 'run-boundary', 'router-packet-boundary', 'peer-handoff', 'reply-revision'].includes(message.kind || '');
 const interruption = (message: Message) => message.role === 'assistant' && ['error', 'failed', 'aborted', 'length'].includes(message.status || '');
 const ordinaryAnswer = (message: Message) => message.role === 'assistant' && !message.transient && (message.kind === 'message' || !message.kind) && message.status === 'stop';
 
@@ -52,7 +52,7 @@ export function executionTurns(messages: Message[], earlierNotLoaded = false): E
         // Compaction and interruptions split process folds without counting
         // a partial suffix as a complete turn.
         anchor = message; anchored = message.role === 'user' && message.kind !== 'local-task-input'
-          || ['task-result', 'router-reply'].includes(message.kind || '');
+          || ['task-result', 'router-reply', 'reply-revision'].includes(message.kind || '');
         continue;
       }
     }

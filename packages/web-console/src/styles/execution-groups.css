@@ -196,6 +196,7 @@
 /* Source labels distinguish system-admitted inputs from human messages. */
 .message-origin-label { color: var(--board-message-muted); font-size: 11px; font-weight: 500; line-height: 1.5; margin-bottom: 6px; }
 
+.reply-revision { margin: 8px 0; padding: 4px 12px; border-left: 3px solid var(--board-muted); color: var(--board-muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
 .scheduled-message-origin { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin: 0 2px 6px 0; color: var(--board-muted); font-size: 11px; line-height: 1.5; }
 .message.message-scheduled > .message-body { background: color-mix(in srgb, var(--board-message-user-bg) 48%, var(--board-panel)); }
 .message-scheduled .message-disclosure { margin-left: 0; margin-right: auto; padding-left: 0; color: var(--board-message-muted); }

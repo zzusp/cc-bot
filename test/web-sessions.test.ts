@@ -135,13 +135,26 @@ test("Work and Router details use wall time between native events in the same tu
       row("user",200,[{type:"tool_result",tool_use_id:"read",content:"Read result"}]),
       ...(role === "work" ? [row("assistant",101000,[{type:"text",text:"Done"}],"end_turn")] : [
         row("assistant",100000,[{type:"tool_use",id:"output",name:"StructuredOutput",input:{action:"ignore"}}]),
-        row("user",101000,[{type:"tool_result",tool_use_id:"output",content:"OK"}])
+        row("user",101000,[{type:"tool_result",tool_use_id:"output",content:"OK"}]),
+        row("user",110000,formatTurn({role,event:"reply-revision",objective:"Revise",message:"Request",
+          currentFacts:["Rejected draft: private draft","Independent finding: 核实 <图片> & 来源"]})),
+        row("assistant",115000,[{type:"tool_use",id:"revision",name:"StructuredOutput",input:{action:"reply"}}]),
+        row("user",116000,[{type:"tool_result",tool_use_id:"revision",content:"OK"}])
       ])
     ];
     await writeFile(file,rows.map(r=>JSON.stringify(r)).join("\n")+"\n");
     const page = await nativeSessionPage({role,dataDir,sessionId,active:false,query:new URLSearchParams()});
     const items = page?.items.map(item=>({...item,createdAt:item.createdAt}));
     const [turn] = executionTurns(items ?? []).filter(row=>row.kind==="turn");
+    if (role === "router") {
+      assert.deepEqual(items?.filter(item=>item.role==="user").map(item=>item.text),["Request"]);
+      const revision = items?.find(item=>item.kind==="reply-revision");
+      assert.equal(revision?.text,"核实 <图片> & 来源");
+      assert.equal(revision?.originLabel,undefined);
+      const rendered = executionTurns(items ?? []);
+      assert.deepEqual(rendered.map(row=>row.kind),["standalone","turn","standalone","turn"]);
+      assert.equal(rendered[3].kind==="turn" && rendered[3].durationMs,6000);
+    }
     assert.equal(turn?.durationMs,101000);
     assert.equal(turn?.toolCount,role==="work"?1:2);
     const incomplete = executionTurns((items ?? []).slice(1),true).find(row=>row.kind==="turn");
