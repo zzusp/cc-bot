@@ -26,3 +26,5 @@ A configured fallback conversation is a destination, not a person. Lead may send
 - Router 负责 Bot 渠道的外发；对于只收不发的外部平台，Lead 按用户可配置的 Bot 设定和已安装的 Skill 完成平台内操作。外部平台细节不写进通用仓库，平台实测结果不冒充渠道回执。
 
 Router sends the approved Lead draft to the exact authorized conversation the Lead chose. The destination does not have to be a source of the task; do not switch to another conversation or quote an unrelated message.
+
+- 新文件按 [目录规范](docs/storage-layout.md) 归位。任务沿用同一个目录和 TASK.md；持久状态、交付物和可重建临时文件分开，不自动搬动或清理有引用的旧文件。

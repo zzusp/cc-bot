@@ -2891,6 +2891,8 @@ test("Lead execution opens and updates one task record across a later scope chan
     assert.match(o.guidance??"",/Lead round opening: read the single private task continuity file/);
     assert.match(o.guidance??"",/newest requester requirements and verify the actual current state/);
     assert.match(o.guidance??"",/Maintain the same task TASK.md before stopping each execution round/);
+    assert.match(o.guidance??"",/evidence\/ for necessary evidence, artifacts\/ for deliverables and tmp\/ for reproducible scratch files/);
+    assert.match(o.guidance??"",/Keep existing file references intact/);
     const record=join(o.workspace,"TASK.md");
     if (++runs===1) {
       recordPath=record;

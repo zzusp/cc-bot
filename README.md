@@ -45,6 +45,8 @@ npm run probe -- "Reply with CC Bot ready."
 
 `CC_BOT_DATA_DIR` defaults to `data/`. Use a separate directory per instance. `CC_BOT_WORKSPACE` defaults to that directory's `workspace/`. A working directory is not a security sandbox; run under the intended user or container. CC Bot does not load personal Claude settings by default.
 
+See [CC Bot storage layout](docs/storage-layout.md) for file ownership, task folders, and cleanup boundaries.
+
 ## Optional channels
 
 - **DingTalk:** install the official DWS CLI and configure its account outside CC Bot. Set `CC_DINGTALK_SELF_ID`, optionally `CC_DINGTALK_BINARY` and `CC_DINGTALK_PROFILE`, and set `CC_DINGTALK_SUBSCRIPTIONS` to a JSON array. The supported shapes are shown in [Channel adapters](docs/channels.md).

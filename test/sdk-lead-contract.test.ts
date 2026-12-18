@@ -1,8 +1,8 @@
-import { readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { startSession } from "../src/runtime.ts";
 
@@ -23,7 +23,7 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
   const localOnly=scenario==="local-only-report";
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly, editedBlocker=scenario==="edited";
   test("Lead chooses review in the original turn: role contract "+scenario, {timeout:75000}, async t => {
-  const file=scenario==="artifact"||scenario==="mismatch" ? {name:"status.txt",kind:"file"} : undefined;
+  const file=scenario==="artifact"||scenario==="mismatch" ? {name:scenario==="artifact"?"artifacts/status.txt":"status.txt",kind:"file"} : undefined;
   let consulted=false, sawRequirements=false, sawContext=false, sentFile=false;
   let actions:string[]=[];
   const candidate=help?"Could you send the timestamp on the signed status?":blocked?"The current status could not be verified from the available signed fixture.":miss==="structured"
@@ -295,7 +295,9 @@ for (const scenario of ["local-only-report","artifact","mismatch","deadline","de
       if(leadSelfCheck && !all.includes("No native review request was received for this result.")) return {type:"text",text:candidate+"\n<lead-verified>Direct fixture check.</lead-verified>"};
       if(file){
         const root=join(f.workspace,"tasks");
-        writeFileSync(join(root,readdirSync(root)[0]!,file.name),"green");
+        const path=join(root,readdirSync(root)[0]!,file.name);
+        mkdirSync(dirname(path),{recursive:true});
+        writeFileSync(path,"green");
       }
       requested=true;
       return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:reportRoute,evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
