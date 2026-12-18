@@ -1650,7 +1650,10 @@ export class CCApplication {
         undefined, undefined, [], notice, undefined, facts);
     } else if (selected.action === "close") {
       const summary = formatBlockedReply(selected);
-      if (!summary) return;
+      if (!summary) {
+        this.ledger.applyDueTaskDecision(notice,{kind:"close",reason:selected.instruction?.trim() || "The original Lead ended the follow-up without an outward report."});
+        return;
+      }
       const privateSource = holder && (request && inConversation(request,holder) ? holder :
         request && receipt?.messageId ? {channel:request.channel,conversationId:request.conversationId,messageId:receipt.messageId} : holder);
       await this.#reportAssistanceBlocker(current,summary,notice.id,notice.id,selected.instruction ?? request?.blockingReason,

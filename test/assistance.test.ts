@@ -178,7 +178,8 @@ test("a reviewed blocker without a named contact reports to the original request
   assert.equal(await app.patrol(date(35)),undefined);
 });
 
-for (const timely of [false, true]) test("assistance deadline " + (timely ? "continues original Work with an exact response" : "closes once and notifies the named owner"), async t => {
+for (const mode of ["report", "continue", "silent"] as const) test("assistance deadline: " + mode, async t => {
+  const timely=mode==="continue", silent=mode==="silent";
   const dir=await mkdtemp(join(tmpdir(),"cc-assist-deadline-"));
   const ledger=new TaskLedger(join(dir,"tasks.sqlite"));
   const store=new ChannelStore(join(dir,"channels.sqlite"));
@@ -252,6 +253,7 @@ for (const timely of [false, true]) test("assistance deadline " + (timely ? "con
       assert.match(evidence,/Verified fixture evidence/);
       return decision({action:"work",instruction:"Use the verified response"});
     }
+    if(silent) return decision({action:"close",instruction:"The test message did not ask for a reply."});
     assert.match(evidence,/示例同事/);
     assert.match(evidence,/迁移前的角色.*当前报表权限/);
     assert.match(evidence,/只读入口登录未完成/);
@@ -270,6 +272,10 @@ for (const timely of [false, true]) test("assistance deadline " + (timely ? "con
   if(timely){
     assert.equal(ran,1);
     assert.equal(sends.length,0);
+  } else if(silent){
+    assert.equal(ran,0);
+    assert.equal(sends.length,0);
+    assert.match(ledger.task(task.id)?.closure?.reason??"",/did not ask for a reply/);
   } else {
     assert.equal(ran,0);
     assert.equal(sends.length,1);
