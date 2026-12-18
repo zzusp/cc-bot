@@ -208,7 +208,8 @@ test("the shared Bot profile is passed to the Router and its independent reply r
       return { ...intent, state: "sent", messageId: "confirmed-reply" };
     } }],
     async run(options, turn) {
-      seen.set(options.role, turn.botProfile);
+      seen.set(options.role, options.guidance?.includes(profile) ? profile : undefined);
+      assert.equal(turn.botProfile,undefined);
       assert.doesNotMatch(JSON.stringify(turn) + options.guidance, /Retired setting must not reach the model/);
       const text = "I'm back!";
       return { sessionId: options.role, text: "", durationMs: 1, usage: {inputTokens:0,outputTokens:0},

@@ -12,13 +12,13 @@ export const channelOrigin = (value: unknown): RouterOrigin | undefined => {
   return {kind:"channel",source:{channel:v.channel,conversationId:v.conversationId,messageId:v.messageId}};
 };
 
-export function noticeOrigin(objective: string, payload: string): RouterOrigin | undefined {
+export function noticeOrigin(objective: string, payload: string, event = false): RouterOrigin | undefined {
   const legacy = /^(Act on this due item\.|Consider this due item\.|Keep this task and its verified results\.)/.test(objective);
   try {
     const v = JSON.parse(payload);
     if (!v || typeof v.id !== "string" || typeof v.dueAt !== "string" ||
         !["schedule","follow-up","interruption"].includes(v.kind)) return;
-    if (!legacy && !(v.id.startsWith(v.kind + ":") && (v.kind === "schedule" ? objective === v.instruction : objective === "Continue the original task."))) return;
+    if (!legacy && !event && !(v.id.startsWith(v.kind + ":") && (v.kind === "schedule" ? objective === v.instruction : objective === "Continue the original task."))) return;
     return {kind:v.kind,noticeId:v.id,...(typeof v.scheduleId==="string" && {scheduleId:v.scheduleId}),
       ...(typeof v.taskId==="string" && {taskId:v.taskId})};
   } catch { return; }

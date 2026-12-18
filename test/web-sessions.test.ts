@@ -62,16 +62,16 @@ test("Router history labels each message from its own trusted envelope", async t
   const human=(msg:string,source:typeof group)=>({objective:"Understand and process this channel message.",message:msg,
     evidence:["Original channel request: "+JSON.stringify({source})]});
   const cases=[
-    {objective:"Process this numbered batch of messages from one conversation.",message:JSON.stringify([
+    {event:"channel-batch" as const,objective:"Process this numbered batch of messages from one conversation.",message:JSON.stringify([
       {position:1,text:"Group original <tag>",source:group},{position:2,text:"Group second",source:{...group,messageId:"m1-b"}}
     ])},
     human("Direct original",direct),human("Web original: "+due("interruption"),web),
-    {objective:"Act on this due item. Choose work.",message:due("schedule")},
-    {objective:"Consider this due item. Decide what remains.",message:due("interruption")},
-    {objective:"Act on this due item. Choose work.",message:due("follow-up")},
-    {objective:"Act on this due item. Choose work.",message:due("follow-up"),evidence:["Facts returned by Control"]},
-    {objective:"Use the completed Control lookup to decide the next action for this same due item.",message:"Decide the next action from Control's recorded findings."},
-    {objective:"Act on this due item. Choose work.",message:due("follow-up").replace("due-1","due-2")},
+    {event:"ledger-notice" as const,objective:"Act on this due item. Choose work.",message:due("schedule")},
+    {event:"ledger-notice" as const,objective:"Consider this due item. Decide what remains.",message:due("interruption")},
+    {event:"ledger-notice" as const,objective:"Act on this due item. Choose work.",message:due("follow-up")},
+    {event:"ledger-notice" as const,objective:"Act on this due item. Choose work.",message:due("follow-up"),evidence:["Facts returned by Control"]},
+    {event:"control-result" as const,objective:"Use the completed Control lookup to decide the next action for this same due item.",message:"Decide the next action from Control's recorded findings."},
+    {event:"ledger-notice" as const,objective:"Act on this due item. Choose work.",message:due("follow-up").replace("due-1","due-2")},
     {objective:"Unknown source",message:"Still readable"}
   ];
   await writeFile(join(work,sessionId+".jsonl"),cases.map((action,i)=>JSON.stringify({
@@ -110,7 +110,7 @@ test("Work history distinguishes two assignments carrying the same original mess
   const page=await nativeSessionPage({dataDir,sessionId,query:new URLSearchParams(),active:false,role:"work"});
   assert.equal(page?.items.length,2);
   instructions.forEach((instruction,i)=>{
-    assert.ok(page?.items[i]?.text.includes(instruction));
+    assert.ok(!page?.items[i]?.text.includes(instruction));
     assert.ok(page?.items[i]?.text.includes(message));
     assert.ok(!page?.items[i]?.text.includes("not for display"));
   });
@@ -225,8 +225,8 @@ test("Router history keeps native SendMessage but does not display its prepared 
   const params={dataDir,sessionId,active:false,role:"router" as const,resolveOrigin:()=>"DingTalk"};
   const initial=await nativeSessionPage({...params,query:new URLSearchParams()});
   await appendFile(file,[
-    row("prepare","user",formatTurn({role:"router",objective:publish,message:JSON.stringify(packet)})),
-    row("retry","user",formatTurn({role:"router",objective:publish+" You have not called SendMessage for this assignment.",message:JSON.stringify(packet)})),
+    row("prepare","user",formatTurn({role:"router",event:"assignment-publication",objective:publish,message:JSON.stringify(packet)})),
+    row("retry","user",formatTurn({role:"router",event:"assignment-publication",objective:publish+" You have not called SendMessage for this assignment.",message:JSON.stringify(packet)})),
     row("send","assistant",[{type:"tool_use",id:"native-send",name:"SendMessage",input:packet}]),
     row("result","user",[{type:"tool_result",tool_use_id:"native-send",content:"Delivered to Lead"}])
   ].join(""));
@@ -254,7 +254,7 @@ test("a factual ledger wake does not display a Work execution instruction", asyn
   await mkdir(work,{recursive:true});
   const message=JSON.stringify({id:"interruption:one",kind:"interruption",taskId:"task",dueAt:"2026-12-17T16:11:45Z",reason:"review-decision-missing"});
   const requests=[
-    formatTurn({role:"work",objective:"Continue the original task.",message}),
+    formatTurn({role:"work",event:"ledger-notice",objective:"Continue the original task.",message}),
     formatTurn({role:"work",objective:"Prepare the sample",message:"Original user request"})
   ];
   await writeFile(join(work,sessionId+".jsonl"),requests.map((content,i)=>JSON.stringify({
@@ -263,5 +263,5 @@ test("a factual ledger wake does not display a Work execution instruction", asyn
   const page=await nativeSessionPage({dataDir:dir,sessionId,query:new URLSearchParams(),active:false,role:"work"});
   assert.equal(page?.items[0]?.text,message);
   assert.doesNotMatch(page?.items[0]?.text??"",/本轮执行指令|Continue the original task/);
-  assert.match(page?.items[1]?.text??"",/Prepare the sample/);
+  assert.equal(page?.items[1]?.text,"Original user request");
 });

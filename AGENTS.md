@@ -18,3 +18,7 @@
 - **按事项找负责人。** 主负责人跟进整体；需求、技术、验收等有明确分工时按任务中的分工找人，再核实名册和沟通权限。只变更明确指定的分工，不覆盖主负责人，也不改变结果发送对象。
 
 A configured fallback conversation is a destination, not a person. Lead may send a reviewed request through Router without a named recipient or mention. Preserve channel authorization and explicitly private routing; wait only after actual delivery. A conversation-wide response must quote the request.
+
+- **会话消息只传消息。** 用户消息保留原文；跨会话只传协作所需的事实、结果与路由引用；账本只发事实提醒。程序不把执行步骤、操作授权流程、角色设定或提示词拼进消息，也不在会话气泡展示这些字段。各角色用自己的设定决定怎么做。
+
+- **业务求助和运行报障分开。** 业务受阻由 Lead 优先联系事项负责人，找不到人时用兜底会话。确认 Bot 本身的投递或执行链路故障，直接报到配置好的兜底会话，同一问题只报一次；正常等待不报。报障不算原任务回复或回单；可以附有权转发的正文，不转发凭据或只限私聊的信息。

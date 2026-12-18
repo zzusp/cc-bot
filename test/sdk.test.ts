@@ -13,7 +13,7 @@ import { fixture } from "./sdk-fixture.ts";
 function preparedRouterSend(request:{messages:unknown[]}, id:string) {
   const current=request.messages.at(-1) as {content?:string|{text?:string}[]}|undefined;
   const text=typeof current?.content==="string"?current.content:current?.content?.map(x=>x.text??"").join("\n")??"";
-  if(!text.includes("Publish the already decided task assignment to its ready Lead."))return;
+  if(!text.includes("<event>assignment-publication</event>"))return;
   const body=/<message>([\s\S]*?)<\/message>/.exec(text)?.[1];
   assert.ok(body,"publication turn supplies a prepared packet");
   const packet=JSON.parse(body.replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&"));
@@ -247,7 +247,7 @@ test("verification forks the original native client context without starting the
   const f=await fixture(t,request=>{
     const last=JSON.stringify(request.messages.at(-1));
     const all=JSON.stringify(request.messages);
-    if (last.includes("Verify without starting again")) {
+    if (last.includes("Check the original client and configuration.")) {
       assert.ok(all.includes(originalScheme),"the new native session includes the original client configuration");
       assert.ok(all.includes("toolu_original_native_client"),"it inherits the exact initiating native tool request");
       return {type:"tool_use",id:"toolu_verify_native_client",name:"Bash",
@@ -522,7 +522,8 @@ test("saved read-only Control result resumes on Router after restart without a s
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system), current = JSON.stringify(request.messages.at(-1));
     if (system.includes("You are Control")) {
-      assert.match(current, /Check original release evidence/);
+      assert.match(current, /What is the original release status/);
+      assert.doesNotMatch(current, /Check original release evidence/);
       lookups++;
       return { type: "text", text: fact, wait: releaseLookup.promise };
     }
@@ -1321,7 +1322,8 @@ test("running Lead receives the original Router supplement in its own SDK sessio
     if (system.includes("You are Router") && last.includes(extra))
       return {type:"tool_use",id:"toolu_supplement_lookup",name:"StructuredOutput",input:{action:"work",taskId,instruction}};
     if(system.includes("You are Work")) {
-      if(all.includes(instruction) && all.includes(extra)) {
+      if(all.includes(extra)) {
+        assert.ok(!all.includes(instruction),"the supplement is the original source text, not Router execution instructions");
         received=true;
         return {type:"text",text:"Verified using the signed receipt."};
       }
@@ -1356,7 +1358,7 @@ test("running Lead receives the original Router supplement in its own SDK sessio
     assert.ok(f.requests.some(r => {
       const last=JSON.stringify(r.messages.at(-1));
       return last.includes("<cross-session-message") && last.includes("router-inquiry:") &&
-        last.includes(extra) && last.includes(instruction) && JSON.stringify(r.messages.slice(0,-1)).includes("Check the fixture status.");
+        last.includes(extra) && !last.includes(instruction) && JSON.stringify(r.messages.slice(0,-1)).includes("Check the fixture status.");
     }),"the original Lead receives the actual supplemental decision in its existing session");
   } finally { release.resolve(); await app.close();store.close();ledger.close(); }
 });
@@ -1681,10 +1683,11 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
 
-for (const scenario of ["artifact","mismatch","deadline","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+for (const scenario of ["artifact","mismatch","deadline","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback";
   const explicitPrivate=scenario==="help-explicit-private";
-  const crossChannel=scenario==="help-cross-channel" || explicitPrivate, unresolved=scenario==="help-unresolved";
+  const providerFailed=scenario==="help-provider-failed";
+  const crossChannel=scenario==="help-cross-channel" || explicitPrivate || providerFailed, unresolved=scenario==="help-unresolved";
   const help=scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||scenario==="blocked"||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
@@ -1697,7 +1700,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
   const assistance={action:"assist",assistance:{...(groupFallback?{channelId:"helper"}:{recipientName:"Alice",...(crossChannel || unresolved ? {privateOnly:true} : {}),...(explicitPrivate ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
   let helpFlow:{deliver:{to:string;firstLine:string}}|undefined;
-  const helpSends:string[]=[];
+  const helpSends:string[]=[], blockageReports:string[]=[];
   const routerSentHelp=Promise.withResolvers<void>();
   t.after(()=>routerSentHelp.resolve());
   const finalReply=editedBlocker?"The signed fixture does not confirm the current status.":candidate;
@@ -1718,7 +1721,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   const f=await fixture(t,request=>{
     const latest=JSON.stringify(request.messages.at(-1));
     if((scenario==="deadline"||scenario==="assist") && request.tools.some(tool=>tool.name==="StructuredOutput") &&
-        latest.includes("<objective>Continue the original task.</objective>") && latest.includes("Recorded request and deadline:")){
+        latest.includes("<event>ledger-notice</event>") && latest.includes("Recorded request and deadline:")){
 
       if(!actions.length)actions=request.tools.find(t=>t.name==="StructuredOutput")?.input_schema.properties.action.enum ?? [];
       const checked=JSON.stringify(request.messages).includes("verified helper answer");
@@ -1740,7 +1743,14 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
     }
     if(publication) {
       nativeLeadAddress = publication.input.to;
-      if(help) helpFlow=JSON.parse(publication.input.message.split("\n").slice(1).join("\n")).workReply;
+      if(help) {
+        const packet=JSON.parse(publication.input.message.split("\n").slice(1).join("\n"));
+        assert.equal(packet.question,"Verify the signed status.");
+        assert.equal(packet.instruction,undefined);
+        assert.equal(packet.workReply?.use,undefined);
+        assert.equal(packet.clarification?.use,undefined);
+        helpFlow=packet.workReply;
+      }
       if(closingNote) {
         const packet=JSON.parse(publication.input.message.split("\n").slice(1).join("\n"));
         assert.ok(packet.workReply?.review?.to && packet.workReply?.deliver?.firstLine,"the native Router assignment itself carries the current review and delivery contract");
@@ -1749,7 +1759,7 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
           assert.notEqual(resumedFlow!.review.to,originalReviewer,"the old reviewer address is not reused for a new round");
         } else originalReviewer=packet.workReply.review.to;
       }
-      if (JSON.stringify(request.messages.at(-1)).includes("Complete the native call now")) sawStopReminder = true;
+      if (JSON.stringify(request.messages.at(-1)).includes("Native SendMessage was not attempted for this publication.")) sawStopReminder = true;
       if (!hasImage) return publication;
       const split = publication.input.message.indexOf("\n");
       const original = JSON.parse(publication.input.message.slice(split+1));
@@ -1757,11 +1767,12 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
       // A native caller can leave out attachments and paraphrase the request.
       // Both regular delivery and patrol recovery must send the original packet.
       delete original.attachmentInputs;
+      assert.equal(original.instruction,undefined,"no execution instruction in the prepared peer message");
       original.instruction = "Paraphrased instruction.";
       original.question = "Paraphrased question.";
       return {...publication,input:{...publication.input,message:publication.input.message.slice(0,split+1)+JSON.stringify(original)}};
     }
-    if (recall && !sawStopReminder && JSON.stringify(request.messages.at(-1)).includes("you have not called SendMessage for this assignment")) {
+    if (recall && !sawStopReminder && JSON.stringify(request.messages.at(-1)).includes("Native SendMessage was not attempted for this publication.")) {
       const pending = request.messages.flatMap((_,i) => preparedRouterSend({messages:request.messages.slice(0,i+1)}, "toolu_owned_assign") ?? []);
       const original = pending.at(-1);
       assert.ok(original,"the Stop hook preserves the original native packet");
@@ -1831,9 +1842,12 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
         const packet=texts.map(text=>/(?:^|\n)router-(?:inquiry|scheduled):[^\n]+\n(\{[^\n]*\})/m.exec(text)?.[1]).find(Boolean);
         assert.ok(packet,"the Lead received the native assignment");
         const inputs:string[]=JSON.parse(packet).attachmentInputs;
-        const image=inputs.find(input=>input.endsWith(".png"))?.replace(/^Use native Read on /,"");
+        const image=inputs.find(input=>input.endsWith(".png"))?.replace(/^Local attachment: /,"");
         assert.ok(image,"the packet points to the already materialized screenshot");
         return {type:"tool_use",id:"toolu_read_exact_image",name:"Read",input:{file_path:image}};
+      }
+      if(help && last.includes("<cross-session-message") && !last.includes("review-verdict:")) {
+        assert.doesNotMatch(last,/operation-checkpoint|Required operation outcome|assignmentHint|botProfile|taskContext[^\n]*objective/);
       }
       if (hasImage && !leadSawImage) {
         assert.match(all,/"type":"image"/,"SDK Read returned the actual image bytes");
@@ -1854,9 +1868,9 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
       const route=(sys+all).match(/Your Thread Review is available at (cc-review-[0-9a-f]+)/)?.[1];
       const reference=(sys+all).match(/(review-request:[0-9a-f-]+) on the first line/)?.[1];
       assert.ok(route&&reference,"The original user assignment advertises a peer address, not a second assignment");
-      if(changedAfterReview&&last.includes("The closing note does not replace the reviewed result"))return {type:"text",text:"A new, unreviewed result."};
-      if(closingNote&&last.includes("The closing note does not replace the reviewed result")){
-        const address=/to=(cc-[a-f0-9]{12})/.exec(last)?.[1], ref=/first line (lead-dispatch:[a-f0-9-]+)/.exec(last)?.[1];
+      if(changedAfterReview&&last.includes("Independent review accepted the current draft. Router handoff was not attempted."))return {type:"text",text:"A new, unreviewed result."};
+      if(closingNote&&last.includes("Independent review accepted the current draft. Router handoff was not attempted.")){
+        const [,address,ref]=/native SendMessage to (cc-[a-f0-9]{12}) with (lead-dispatch:[a-f0-9-]+)/i.exec(sys) ?? [];
         assert.ok(address&&ref);
         normalHandoff=true;
         return {type:"tool_use",name:"SendMessage",id:"toolu_normal_approved_handoff",input:{to:address,message:ref+"\n"+
@@ -1870,14 +1884,14 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
         assert.ok(helpFlow?.deliver);
         return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"assist"}),summary:"Hand off the reviewed question"}};
       }
-      if(scenario==="plan" && (last.includes("Accepted: scope and evidence match.") || last.includes("Correct only the incomplete"))) {
+      if(scenario==="plan" && (last.includes("Accepted: scope and evidence match.") || last.includes("Lead disposition could not be recorded"))) {
         verdictReceived=true;
-        const followUp={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),...(last.includes("Correct only") && {kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"})};
+        const followUp={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),...(last.includes("Lead disposition could not be recorded") && {kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"})};
         return {type:"text",text:candidate+"\n<lead-disposition>"+JSON.stringify({action:"follow_up",followUp})+"</lead-disposition>"};
       }
       if(last.includes("Accepted: scope and evidence match.")){verdictReceived=true;return {type:"text",text:file?candidate+"\n<work-artifact>"+JSON.stringify(file)+"</work-artifact>":closingNote?"复核通过。":changedAfterReview ? "A new, unreviewed result." : blocked ? candidate+"\n<lead-disposition>"+JSON.stringify({action:"close",instruction:"No independent status record available."})+"</lead-disposition>" : candidate};}
       if(all.includes("toolu_owned_request"))return {type:"text",text:candidate};
-      if(leadSelfCheck && !all.includes("A self-check or a conclusion is not a review handoff.")) return {type:"text",text:candidate+"\n<lead-verified>Direct fixture check.</lead-verified>"};
+      if(leadSelfCheck && !all.includes("No native review request was received for this result.")) return {type:"text",text:candidate+"\n<lead-verified>Direct fixture check.</lead-verified>"};
       if(file){
         const root=join(f.workspace,"tasks");
         writeFileSync(join(root,readdirSync(root)[0]!,file.name),"green");
@@ -1914,6 +1928,14 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
   }},...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
     return name==="Alice" ? {channel:"helper",conversationId:"verified-private",recipientId:"alice"} : undefined;
   }}),async send(i:Parameters<import("../src/channels/types.ts").ChannelAdapter["send"]>[0]){
+    if (i.id.startsWith("task-blockage:")) {
+      assert.ok(providerFailed);
+      assert.equal(i.conversationId,"helper-room");
+      assert.equal(i.mentions,undefined);
+      assert.ok(!i.text.includes(candidate),"the private draft does not leak to the fallback group");
+      blockageReports.push(i.text);
+      return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent" as const,messageId:"blockage-receipt"};
+    }
     assert.equal(i.conversationId,crossChannel?"verified-private":"helper-room"); assert.deepEqual(i.mentions,groupFallback?undefined:["alice"]);
     const task=ledger.tasks()[0]!;
     assert.equal(task.work,undefined,"Router starts the outward send without waiting for a Lead result");
@@ -1921,7 +1943,8 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
     helpSends.push(i.text);
     routerSentHelp.resolve();
     return {id:i.id,channel:i.channel,conversationId:i.conversationId,
-      ...(scenario==="help-pending" ? {state:"pending" as const,providerId:"provider-pending"} : {state:"sent" as const,messageId:"help-confirmed"})};
+      ...(providerFailed ? {state:"failed" as const,reason:"provider-refused"} : scenario==="help-pending"
+        ? {state:"pending" as const,providerId:"provider-pending"} : {state:"sent" as const,messageId:"help-confirmed"})};
   }}] : [])]});
   const {openKnowledge}=await import("../src/knowledge/index.ts");
   const knowledge=await openKnowledge(f.dataDir);
@@ -2010,11 +2033,22 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
         assert.equal(task.followUp,undefined);
         assert.deepEqual(helpSends,[]);
         assert.equal(sent.length,1,"only the normal intake acknowledgement, no substitute requester message");
+        assert.deepEqual(blockageReports,[],"no system failure alert for an unresolved person");
         return;
       }
       assert.deepEqual(helpSends,[candidate],"Router sends the unchanged question once, without another review");
       assert.ok(!sent.includes(candidate),"the new assistance question does not go to the requester");
       const receipt=ledger.receipt(task.work!.eventId+":assistance");
+      if (providerFailed) {
+        assert.equal(receipt?.outcome,"failed");
+        assert.equal(task.followUp,undefined);
+        assert.equal(task.interruption?.reason,"assistance-failed");
+        assert.equal(blockageReports.length,1,"confirmed provider failure reports once to the fallback");
+        const alert = app.snapshot().events.find(x=>x.kind==="channel.blockage-report");
+        assert.ok(alert?.id);
+        assert.equal(store.receipt(alert.id)?.messageId,"blockage-receipt");
+        return;
+      }
       assert.equal(receipt?.outcome,scenario==="help-pending"?"unknown":"sent");
       assert.equal(task.followUp?.plan.kind,scenario==="help-pending"?undefined:"person");
       if(groupFallback){
@@ -2067,7 +2101,10 @@ for (const scenario of ["artifact","mismatch","deadline","assist","help","help-p
     if(file){assert.deepEqual(task.review?.artifact,file);assert.ok(sentFile);}
     if(scenario==="deadline"){
       assert.equal(task.id,"existing");
-      assert.ok(f.requests.some(r=>JSON.stringify(r.messages.at(-1)).includes("The decision turn is over") && JSON.stringify(r.messages.at(-1)).includes("verified helper answer")));
+      const continued=f.requests.find(r=>JSON.stringify(r.system).includes("As task Lead, own the assignment") &&
+        JSON.stringify(r.messages.at(-1)).includes("verified helper answer"));
+      assert.ok(continued,"the original execution receives the actual helper evidence");
+      assert.doesNotMatch(JSON.stringify(continued.messages.at(-1)),/The decision turn is over|<objective>/);
     }
     const router=f.requests.find(r=>JSON.stringify(r.system).includes("You are Router"));
     if(router)assert.ok(!/consult Control|open the given repository|Stop any still-running attempt/.test(JSON.stringify(router.system)),"Router delegates checks to Lead");
@@ -2110,7 +2147,7 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
       if(last.includes(verdictReason)){leadReceived=true;return {type:"text",text:"Reviewed the recorded result."};}
       if(all.includes("toolu_review_saved"))return {type:"text",text:"Review requested."};
       if(!accepted && !earlyExit){earlyExit=true;return {type:"text",text:"No reliable signed receipt was found."};}
-      assert.ok(earlyExit ? all.includes("A self-check or a conclusion is not a review handoff.") : last.includes(candidate));
+      assert.ok(earlyExit ? all.includes("No native review request was received for this result.") : last.includes(candidate));
       const to=(sys+all).match(/Your Thread Review is available at (cc-review-[0-9a-f]+)/)?.[1];
       const ref=(sys+all).match(/(review-request:[0-9a-f]+) on the first line/)?.[1];
       assert.ok(to && ref);

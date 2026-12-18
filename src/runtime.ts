@@ -139,9 +139,8 @@ export function buildSessionOptions({
       ...["Read", "Edit", "Write", "Grep"].map(tool => tool + "(" + join(dataDir, "credentials.model-settings.json").replaceAll("\\", "/") + ")")
     ] } },
     ...(!outwardOnly && resources && { additionalDirectories: resources.additionalDirectories, plugins: resources.plugins, skills: resources.skills }),
-    // Lead changes authority between decisions and execution. Review also receives per-turn routing.
-    systemPrompt: { type: "preset", preset: "claude_code", append: instructions,
-      ...((role === "work" || role === "review") && { snapshot: false }) },
+    // The current role settings are supplied separately even for a resumed SDK session.
+    systemPrompt: { type: "preset", preset: "claude_code", append: instructions, snapshot: false },
     tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : nativeReplyPeer ? [...peer] : ["StructuredOutput"]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
     allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : nativeReplyPeer ? [...peer] : []) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel),
       ...githubTools],

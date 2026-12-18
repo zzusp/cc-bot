@@ -33,7 +33,7 @@ test("a second Work turn reads original screenshots through the linked same-room
   const runs: { resume?: string; paths: string[]; message: string }[] = [];
   const app = new CCApplication({ channels, ledger, workspace: dir, dataDir: dir, run: withReplyReview(async (options, turn ) => {
     if (options.role === "work") {
-      const paths = (turn.attachments ?? []).map(line => line.replace(/^Use native Read on /, ""));
+      const paths = (turn.attachments ?? []).map(line => line.replace(/^Local attachment: /, ""));
       assert.equal(paths.length, 2);
       for (const path of paths) assert.deepEqual(await readFile(path), png);
       runs.push({ resume: options.resume, paths: paths.sort(), message: turn.message });

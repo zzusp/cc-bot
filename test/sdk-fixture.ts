@@ -26,7 +26,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
       }
       const n = requests.push(body);
       const current = JSON.stringify(body.messages.at(-1));
-      const isReplyReview = current.includes("<objective>Review the exact outward reply.") ||
+      const isReplyReview = current.includes("<event>reply-review</event>") ||
         (JSON.stringify(body.system).includes("You are the independent outward reply reviewer") && current.includes("<cross-session-message")) ||
         current.includes('"tool_use_id":"toolu_reply_review"');
       const incoming = JSON.stringify(body.system);

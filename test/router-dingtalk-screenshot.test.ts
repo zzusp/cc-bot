@@ -53,7 +53,7 @@ for (const batch of [false, true]) test("Router can read a DingTalk screenshot b
       assert.equal(turn.attachments?.length, 1);
       const label = turn.attachments![0]!;
       if (batch) assert.match(label, /^Position 1: /);
-      const path = label.match(/Use native Read on (.*?) before deciding/)?.[1];
+      const path = label.match(/Local attachment: (.*)/)?.[1];
       assert.ok(path);
       assert.deepEqual(await readFile(path), image);
       routerReads++;
@@ -130,14 +130,14 @@ test("a separately sent addressed request receives the same-room screenshot and 
       assert.match(turn.history?.join("\n") ?? "", /Same-room batch 823/);
       assert.doesNotMatch(turn.history?.join("\n") ?? "", /other-room|other-person|old-reference/);
       assert.equal(turn.attachments?.length, 1);
-      const path = turn.attachments![0]!.match(/Use native Read on (.*?) before deciding/)?.[1];
+      const path = turn.attachments![0]!.match(/Local attachment: (.*)/)?.[1];
       assert.ok(path);
       assert.deepEqual(await readFile(path), image);
       output = {action:"work",title:"Review batch 823",instruction:"Investigate Same-room batch 823 with the attached screenshot"};
     } else if (options.role === "work") {
       assert.match(turn.objective, /Same-room batch 823/);
       assert.equal(turn.attachments?.length, 1);
-      const path = turn.attachments![0]!.match(/Use native Read on (.*)/)?.[1];
+      const path = turn.attachments![0]!.match(/Local attachment: (.*)/)?.[1];
       assert.ok(path);
       assert.deepEqual(await readFile(path), image);
       work.resolve();

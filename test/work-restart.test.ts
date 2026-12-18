@@ -109,14 +109,13 @@ for (const stage of ["running", "returned", "reviewed", "delivery-not-started", 
       if (options.role === "work") {
         calls.push("work");
         resume = options.resume;
-        assert.match(turn.evidence?.join("\n") ?? "", /effect is unknown/);
+        assert.match(turn.evidence?.join("\n") ?? "", /unknown-effect/);
         return result("sdk-original-work", "Resumed from verified state");
       }
       if (options.role === "review") {
         calls.push("review");
         assert.equal(turn.message, "Start");
-        assert.ok(turn.evidence?.includes("Assigned Work instruction: " +
-          (stage === "running" ? "Inspect prior effects before next step" : "Verify exact condition")));
+        assert.ok(!turn.evidence?.some(e=>e.includes("Assigned Work instruction:")));
         return result("after-restart-review", "", {accepted:true,reason:"Verified"});
       }
       if (turn.objective.startsWith("The attached work")) {

@@ -182,7 +182,7 @@ export async function historicalFinalReply(dataDir: string, sessionId: string, o
           const row = parsed(line), stamp = row?.timestamp ? Date.parse(row.timestamp) : NaN;
           return row?.type === "user" && row.sessionId === sessionId && !row.isSidechain &&
             stamp >= recordedAt - 120_000 && stamp <= recordedAt &&
-            typeof row.message?.content === "string" && row.message.content.startsWith("<turn>\n<role>router</role>\n<objective>The attached work passed temporary review");
+            typeof row.message?.content === "string" && reviewedResultInput(row.message.content);
         });
         if (anchored) { lines = window; break; }
       }
@@ -197,7 +197,7 @@ export async function historicalFinalReply(dataDir: string, sessionId: string, o
       const blocks = row.message?.content;
       if (row.type === "user" && typeof blocks === "string") {
         matchingTurn = false;
-        if (!blocks.startsWith("<turn>\n<role>router</role>\n<objective>The attached work passed temporary review")) continue;
+        if (!reviewedResultInput(blocks)) continue;
         let bound = false, recorded = false;
         for (const field of blocks.matchAll(/<reference>([^<]*)<\/reference>/g)) {
           const value = entity(field[1]!);
@@ -226,6 +226,10 @@ export async function historicalFinalReply(dataDir: string, sessionId: string, o
   } finally { await file.close(); }
 }
 
+const reviewedResultInput = (value: string) =>
+  value.startsWith("<turn>\n<role>router</role>\n<event>reviewed-result</event>") ||
+  value.startsWith("<turn>\n<role>router</role>\n<objective>The attached work passed temporary review");
+
 function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls: Map<string, {name: string; protected: boolean}>, secrets: readonly string[], resolveOrigin?: (value: RouterOrigin) => string): Detail[] {
   const createdAt = row.timestamp;
   const originLabel = (value?: RouterOrigin) => role === "router" && resolveOrigin
@@ -236,7 +240,8 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
   if (row.type === "user" && typeof content === "string") {
     const payload = /^<turn>\s*[\s\S]*?<message>([\s\S]*?)<\/message>/.exec(content)?.[1];
     const objective = /^<turn>\s*(?:<role>[^<]+<\/role>\s*)?<objective>([^<]*)<\/objective>/.exec(content)?.[1] ?? "";
-    if (payload !== undefined && objective.startsWith("Process this numbered batch of messages from one conversation")) {
+    const event = /^<turn>\s*(?:<role>[^<]+<\/role>\s*)?<event>([^<]*)<\/event>/.exec(content)?.[1];
+    if (payload !== undefined && (event === "channel-batch" || objective.startsWith("Process this numbered batch of messages from one conversation"))) {
       try {
         const batch: unknown = JSON.parse(entity(payload));
         if (Array.isArray(batch)) return batch.flatMap((entry, index) => {
@@ -250,16 +255,10 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
     }
     // The publication turn is a host-prepared argument envelope, not another
     // inbound message. Its actual SendMessage call/result stay in tool history.
-    if (role === "router" && objective.startsWith(routerPublicationPrefix))
+    if (role === "router" && (event === "assignment-publication" || objective.startsWith(routerPublicationPrefix)))
       return [{id:row.uuid,role:"user",kind:"router-packet-boundary",text:"",createdAt,...nativeTurn}];
-    if (role === "router" && /^(Communicate the recorded Control operation result|Use the completed Control lookup|The attached work passed temporary review|Deliver the already decided supplement)/.test(objective)) return [];
-    const message = payload ? safeText(entity(payload)) : "";
-    const wakeOnly = objective === "Continue the original task." && !!noticeOrigin(objective, entity(payload ?? ""));
-    const workInstruction = role === "work" && !wakeOnly && content.startsWith("<turn>\n<role>work</role>")
-      ? safeText(visibleToolBody(entity(objective), secrets)) : "";
-    const text = workInstruction && workInstruction !== message
-      ? (message ? "本轮执行指令："+workInstruction+"\n\n关联消息："+message : "本轮执行指令："+workInstruction)
-      : message;
+    if (role === "router" && (event === "control-result" || event === "reviewed-result" || /^(Communicate the recorded Control operation result|Use the completed Control lookup|The attached work passed temporary review|Deliver the already decided supplement)/.test(objective))) return [];
+    const text = payload ? safeText(entity(payload)) : /^<turn>/.test(content) ? "" : safeText(content);
     const citation = /<(citation|reference)>Original channel request: ([\s\S]*?)<\/\1>/.exec(content)?.[2];
     const source = (() => {
       try { return citation ? channelOrigin(JSON.parse(entity(citation)).source) : undefined; }
@@ -267,7 +266,7 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
     })();
     const ref = source?.kind === "channel" ? source.source : undefined;
     const requestId = ref?.channel === "web" && uuid.test(ref.messageId) ? ref.messageId : undefined;
-    const origin = source ?? (payload ? noticeOrigin(objective, entity(payload)) : undefined);
+    const origin = source ?? (payload ? noticeOrigin(objective, entity(payload), event === "ledger-notice") : undefined);
     const id = role === "router" && origin && origin.kind !== "channel"
       ? "notice:" + createHash("sha256").update(row.sessionId + ":" + origin.kind + ":" + origin.noticeId).digest("hex")
       : row.uuid;

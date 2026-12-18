@@ -135,7 +135,7 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
       if(verifyCalls) {
         const repair = confirmationResult === "verified-no-checkpoint" || confirmationResult === "unbound-review-receipt";
         if (repair) {
-          assert.ok(turn.evidence?.some(e=>e.includes("A missing checkpoint is not evidence of failure")));
+          assert.ok(turn.evidence?.some(e=>e.includes("No current operation checkpoint is recorded.")));
           assert.ok(turn.evidence?.some(e=>e.includes("The original verification found an authenticated client.")));
         }
         return result("review","",{accepted:true,reason:verified ? "Authenticated provider check passed." : "Assess the current provider check only.",finalApproved:verified || repair,
@@ -154,7 +154,7 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
       ++verifyCalls;
       assert.equal(options.resume,"lead","take context from the exact session that started this attempt");
       assert.equal(options.forkSession,true,"verification runs in a fork, not the SDK process owning the original command");
-      assert.match(turn.objective,/Verify the previously started operation/);
+      assert.equal(turn.operationAttempt?.request,"confirmation");
       if(confirmationResult==="not-verified" || confirmationResult==="verification-rejected") return result("verification-lead","The provider has not produced an authenticated client session.");
       observe?.({type:"assistant",message:{content:[{type:"tool_use",id:"verified-client",name:"Bash"}]}} as SDKMessage);
       observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:"verified-client",content:"The account's authenticated read succeeded."}]}} as SDKMessage);
@@ -166,7 +166,7 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
     }
     assert.equal(turn.message,start);
     assert.ok(!turn.objective.includes(staleApproach));
-    assert.equal(turn.assignmentHint,undefined);
+    assert.ok(!("assignmentHint" in turn));
     observe?.({type:"assistant",message:{content:[{type:"tool_use",id:receiptId,name:"Bash"}]}} as SDKMessage);
     observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:receiptId,
       content:"Open "+authorization.verificationUrl+" confirmation code "+authorization.userCode}]}} as SDKMessage);
@@ -493,7 +493,7 @@ test("review sees the original request and current requirement updates, not othe
   assert.equal(review.message, "Accept only when the fixture has a result CSV.");
   assert.match(review.evidence?.join("\n") ?? "", /Check eleven rows\./);
   assert.doesNotMatch(review.evidence?.join("\n") ?? "", /Check ten rows\.|withdrawn requirement|What is the status/);
-  assert.ok(review.evidence?.includes("Assigned Work instruction: Verify the candidate procedure"));
+  assert.ok(!review.evidence?.some(e=>e.includes("Assigned Work instruction:")));
   assert.ok(review.evidence?.includes("Work result to verify: Evidence is in result.csv"));
 });
 
@@ -1569,7 +1569,7 @@ test("new task gives an explicit or rough estimate, or a distinct progress check
   },undefined,undefined,undefined,async (_options,turn) => {
     if (turn.currentFacts?.includes("Reply purpose: acceptance")) {
       assert.doesNotMatch(turn.message, /UTC|\d{4}-\d{2}-\d{2}|\u5317\u4eac\u65f6\u95f4/u);
-      const label=turn.currentFacts.find(fact=>fact.startsWith("Preserve the exact deadline shown in the draft: "));
+      const label=turn.currentFacts.find(fact=>fact.startsWith("Deadline shown in the draft: "));
       assert.ok(label && !label.includes(expectedAt) && !label.includes("T01:22"));
     }
     return result("outward-review","",{accepted:true,text:turn.message,reason:"Matches the draft."});
@@ -1941,7 +1941,7 @@ test("a quoted answer from an assistance recipient continues the original Lead, 
   assert.equal(f.sent.length,0);
   f.channels.receive({...message("useful-answer","Here is the requested fixture input.","ask-for-help"),senderId:"helper"});
   await f.app.poll(); await f.app.waitForWork();
-  assert.ok(contexts.every(s=>s.includes("Its original task is "+id)));
+  assert.ok(contexts.every(s=>s.includes("confirmed assistance request for task "+id)));
   assert.deepEqual(leadSessions,["same-lead"]);
   assert.equal(f.ledger.tasks().length,1);
   const original=f.ledger.task(id)!;
@@ -2067,13 +2067,13 @@ test("a short unquoted account instruction resumes the uniquely matched login ta
     }
     if(o.role==="review")return result("operation-review","",{accepted:true,finalApproved:true,reason:"Fixture checks capability only"});
     if(o.readOnlyProgress){
-      assert.match((turn.currentFacts??[]).join(" "),/Do not choose final delivery/);
+      assert.match((turn.currentFacts??[]).join(" "),/Requested operation outcome is not established/);
       return result("existing-cli-lead","",{action:"close",blockedSummary:{blocker:"A private verification surface is missing.",ask:""}});
     }
     assert.equal(o.role,"work");assert.equal(o.resume,"existing-cli-lead");assert.equal(turn.task,"old-cli");assert.equal(turn.message,ask);
-    assert.match(turn.objective,/Required operation outcome: verified/);
-    assert.match(turn.objective,/supported native tools/);
-    assert.equal(turn.assignmentHint,undefined);
+    assert.match(turn.objective,/Requested operation outcome: verified/);
+    assert.doesNotMatch(turn.objective,/supported native tools|operation-checkpoint/);
+    assert.ok(!("assignmentHint" in turn));
     assert.match((turn.history??[]).join(" "),/Example CLI/);
     lead++;
     return result("existing-cli-lead",'还没发起登录。\n<operation-checkpoint>{"stage":"not-started","nextOwner":"lead","nextStep":"Find the official private verification surface"}</operation-checkpoint>');
@@ -2382,10 +2382,10 @@ for(const state of ["probe","waiting","verified"] as const)test("operation contr
     if(o.role==="router")return result("router","",{action:"work",title:"Connect an external service",instruction:"Complete and verify the connection",operationGoal:"verified"});
     if(o.role==="review"){outcomeReview++;return result("review","",{accepted:true,finalApproved:true,reason:"Fixture verdict"});}
     if(o.readOnlyProgress){
-      assert.match((turn.currentFacts??[]).join(" "),/Do not choose final delivery/);
+      assert.match((turn.currentFacts??[]).join(" "),/Requested operation outcome is not established/);
       return result("original-lead","",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the named provider confirmation",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
     }
-    assert.match(turn.objective,/Required operation outcome: verified/);
+    assert.match(turn.objective,/Requested operation outcome: verified/);
     observe?.(cast({type:"assistant",message:{content:[{type:"tool_use",id:"observed-call",name:"Bash",input:{}}]}}));
     observe?.(cast({type:"user",message:{content:[{type:"tool_result",tool_use_id:"observed-call",content:"redacted",is_error:false}]}}));
     const operation=state==="probe"?{stage:"verified",nextOwner:"none",nextStep:"Treated a probe as completion",receiptId:"not-observed"}
@@ -2416,8 +2416,8 @@ test("a fresh native request no longer inherits an expired attempt's wait instru
     assert.equal(o.resume,undefined,"expired authorization transcript cannot control the new attempt");
     assert.equal(turn.message,fresh);
     assert.deepEqual(turn.operationAttempt,{prior:"expired",request:"new-input",expiresAt:"2025-01-01T00:00:00.000Z"});
-    assert.match((turn.currentFacts??[]).join(" "),/fresh explicit request to start is not a repeat/);
-    assert.match((turn.currentFacts??[]).join(" "),/authenticated console requester.*original native tool result/);
+    assert.match((turn.currentFacts??[]).join(" "),/Previous operation attempt: expired/);
+    assert.match((turn.currentFacts??[]).join(" "),/requester can view the original native tool output/);
     assert.doesNotMatch((turn.history??[]).join(" "),/Do not start a second attempt/);
     attempts++;
     return result("original-lead","No result from test fixture.\n<operation-checkpoint>"+JSON.stringify({stage:"not-started",nextOwner:"lead",nextStep:"Fixture stopped."})+"</operation-checkpoint>");

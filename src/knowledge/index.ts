@@ -528,7 +528,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
               const index = await readContactsIndex();
               return index ? { hookSpecificOutput: {
                 hookEventName: "SessionStart",
-                additionalContext: "Refreshed private contacts index. Use it directly instead of older lookup entries; do not reopen the index.\n" + index
+                additionalContext: "Current private contacts index:\n" + index
               } } : {};
             }] }]
           }),
