@@ -1683,12 +1683,13 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   } finally {blocked.reject(new Error("End fixture"));await app.close();store.close();ledger.close();}
 });
 
-for (const scenario of ["artifact","mismatch","deadline","deadline-close","assist","help","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
+for (const scenario of ["artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","self-check","structured","stop","durable","revision","plan","changed","blocked","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
   const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved";
-  const help=scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
+  const paired=scenario.startsWith("help-report") || scenario==="report-help";
+  const help=paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||scenario==="blocked"||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing", editedBlocker=scenario==="edited";
@@ -1699,6 +1700,8 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
   const candidate=help?"Could you send the timestamp on the signed status?":blocked?"The current status could not be verified from the available signed fixture.":miss==="structured"
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
   const assistance={action:"assist",assistance:{...(groupFallback?{channelId:"helper"}:{recipientName:"Alice",...((crossChannel && !explicitChannel) || unresolved ? {privateOnly:true} : {}),...(explicitPrivate || explicitChannel ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
+  const update=scenario==="help-report-same"?candidate:"Verification is waiting on the signed timestamp. I will check again once it arrives.";
+  const reviewedMessages:string[]=[];
   let helpFlow:{deliver:{to:string;firstLine:string}}|undefined;
   const helpSends:string[]=[], blockageReports:string[]=[];
   const routerSentHelp=Promise.withResolvers<void>();
@@ -1842,6 +1845,15 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       if(scenario==="revision" && last.includes("Unclear status.")) {
         return {type:"tool_use",id:"toolu_owned_verdict_reject",name:"SendMessage",input:{to:lead,message:"review-verdict:"+reference+"\n"+JSON.stringify({accepted:false,finalApproved:false,reason:"Specify the exact status."}),summary:"Reject vague draft"}};
       }
+      if (paired) {
+        const report=scenario==="help-report-same"?reviewedMessages.length===1:last.includes(update);
+        assert.ok(report ? last.includes("room") && last.includes(update) && (update===candidate || !last.includes(candidate)) : last.includes(candidate) && last.includes("Alice"));
+        reviewedMessages.push(report?"update":"question");
+        const accepted=!report || scenario!=="help-report-rejected";
+        const ref=last.match(/review-verdict:[0-9a-f-]+/)![0];
+        reviewed=true;
+        return {type:"tool_use",id:"toolu_owned_verdict_"+reviewedMessages.length,name:"SendMessage",input:{to:lead,message:ref+"\n"+JSON.stringify({accepted,finalApproved:false,reason:accepted?"Checked this audience.":"Missing evidence."}),summary:"Check one message"}};
+      }
       assert.ok(reference && lead && all.includes(candidate),"Review receives the original Lead's candidate through the SDK");
       if(help) assert.ok(last.includes(groupFallback?"helper":"Alice") && last.includes("Verify the timestamp"),"Review sees the recipient, not just the question");
       assert.match(sys,/adversarial critic/);
@@ -1906,12 +1918,36 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
       }
       if(closingNote&&last.includes("toolu_normal_approved_handoff"))return {type:"text",text:"复核通过。"};
       if(scenario==="revision" && !all.includes("toolu_initial_request")) return {type:"tool_use",id:"toolu_initial_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:"Unclear status."},candidate:"Unclear status.",evidence:"Fixture"}),summary:"First review"}};
+      if (paired) {
+        assert.ok(helpFlow?.deliver);
+        const second=all.includes("toolu_handoff_1");
+        const report=(scenario==="report-help")!==second;
+        const n=second?2:1;
+        const text=report?update:candidate;
+        if(scenario==="help-report-repeat" && last.includes("toolu_handoff_2"))
+          return {type:"tool_use",id:"toolu_duplicate_report",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:update,route:"room"}),summary:"Duplicate handoff"}};
+        if(last.includes("toolu_duplicate_report") || last.includes("toolu_handoff_2") || last.includes("Missing evidence."))return {type:"text",text:"Done.",wait:routerSentHelp.promise};
+        if(last.includes("Checked this audience.")){
+          verdictReceived=true;
+          return {type:"tool_use",id:"toolu_handoff_"+n,name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text,route:report?"room":"assist"}),summary:"Deliver this approved message"}};
+        }
+        if(last.includes("toolu_paired_review_"))return {type:"text",text:"Awaiting verdict."};
+        requested=true;
+        return {type:"tool_use",id:"toolu_paired_review_"+n,name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:text},candidate:text,evidence:"Checked status",...(report?{route:"room"}:{disposition:assistance})}),summary:"Review this message"}};
+      }
       if(help && last.includes("toolu_help_handoff")) return {type:"text",text:"The question was handed to Router.",wait:unresolved?undefined:routerSentHelp.promise};
       if(help && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
         assert.ok(helpFlow?.deliver);
         return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"assist"}),summary:"Hand off the reviewed question"}};
       }
+      if (scenario==="blocked" && last.includes("Accepted: scope and evidence match.")) {
+        verdictReceived=true;
+        const [,to,ref]=/native SendMessage to (cc-[a-f0-9]{12}) with (lead-dispatch:[a-f0-9-]+)/i.exec(sys) ?? [];
+        assert.ok(to&&ref);
+        return {type:"tool_use",id:"toolu_report_only",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:candidate,route:"room"}),summary:"Report the blocker"}};
+      }
+      if (scenario==="blocked" && last.includes("toolu_report_only")) return {type:"text",text:candidate+'\n<lead-disposition>{"action":"close","instruction":"No independent status record available."}</lead-disposition>'};
       if(scenario==="plan" && (last.includes("Accepted: scope and evidence match.") || last.includes("Lead disposition could not be recorded"))) {
         verdictReceived=true;
         const followUp={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),...(last.includes("Lead disposition could not be recorded") && {kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"})};
@@ -1951,6 +1987,12 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
   },async receiveResource(ref) {
     assert.equal(ref.messageId,"owned"); imageDownloads++; return png;
   },async send(i){
+    if (paired && i.text===update) {
+      assert.ok(i.id.endsWith(":round-outcome"),"only the report goes to this channel");
+      assert.equal(i.conversationId,"room");
+      assert.equal(ledger.receipt(i.id)?.outcome,"unknown");
+      if(scenario==="help-report-failed"){sent.push(i.text);return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"failed",reason:"provider-refused"};}
+    }
     if(i.file)sentFile=(await readFile(i.file.path,"utf8"))==="green";
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
   }},...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
@@ -1971,7 +2013,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
     helpSends.push(i.text);
     routerSentHelp.resolve();
     return {id:i.id,channel:i.channel,conversationId:i.conversationId,
-      ...(providerFailed ? {state:"failed" as const,reason:"provider-refused"} : scenario==="help-pending"
+      ...(providerFailed ? {state:"failed" as const,reason:"provider-refused"} : scenario==="help-pending" || scenario==="help-report-pending"
         ? {state:"pending" as const,providerId:"provider-pending"} : {state:"sent" as const,messageId:"help-confirmed"})};
   }}] : [])]});
   const {openKnowledge}=await import("../src/knowledge/index.ts");
@@ -2073,7 +2115,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         return;
       }
       assert.deepEqual(helpSends,[candidate],"Router sends the unchanged question once, without another review");
-      assert.ok(!sent.includes(candidate),"the new assistance question does not go to the requester");
+      assert.equal(sent.filter(text=>text===candidate).length,scenario==="help-report-same"?1:0,"only a separately approved update may repeat the question to the requester");
       const receipt=ledger.receipt(task.work!.eventId+":assistance");
       if (providerFailed) {
         assert.equal(receipt?.outcome,"failed");
@@ -2085,8 +2127,18 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
         assert.equal(store.receipt(alert.id)?.messageId,"blockage-receipt");
         return;
       }
-      assert.equal(receipt?.outcome,scenario==="help-pending"?"unknown":"sent");
-      assert.equal(task.followUp?.plan.kind,scenario==="help-pending"?undefined:"person");
+      if(paired){
+        assert.deepEqual(reviewedMessages,scenario==="report-help"?["update","question"]:["question","update"]);
+        const report=ledger.receipt(task.work!.eventId+":round-outcome");
+        assert.equal(report?.outcome,scenario==="help-report-rejected"?undefined:scenario==="help-report-failed"?"failed":"sent");
+        assert.equal(sent.filter(text=>text===update).length,scenario==="help-report-rejected"?0:1);
+        assert.ok(!report?.final && !task.delivery);
+        assert.equal(task.work?.result,candidate);
+      }
+      const pending=scenario==="help-pending" || scenario==="help-report-pending";
+      assert.equal(receipt?.outcome,pending?"unknown":"sent");
+      assert.equal(task.followUp?.plan.kind,pending?undefined:"person");
+      if (!pending) assert.equal(task.followUp?.plan.receiptId,receipt?.id);
       if(groupFallback){
         assert.equal(receipt?.recipientId,undefined);
         assert.equal(receipt?.assistance?.conversationWide,true);
@@ -2144,6 +2196,7 @@ for (const scenario of ["artifact","mismatch","deadline","deadline-close","assis
     }
     const router=f.requests.find(r=>JSON.stringify(r.system).includes("You are Router"));
     if(router)assert.ok(!/consult Control|open the given repository|Stop any still-running attempt/.test(JSON.stringify(router.system)),"Router delegates checks to Lead");
+    if(scenario==="blocked")assert.equal(ledger.receipt(task.work!.eventId+":round-outcome")?.outcome,"sent");
     if(blocked)assert.deepEqual({sawRequirements,sawContext},{sawRequirements:true,sawContext:true});
     assert.ok(!f.requests.some(r=>JSON.stringify(r.messages).includes("Speak directly to your teammate from this original session.")));
   }finally{await app.close();store.close();ledger.close();}

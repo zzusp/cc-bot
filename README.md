@@ -49,6 +49,8 @@ The Dockerfile packages the runtime and console. The console listens on containe
 
 Use the [independent UAT runbook](docs/independent-uat.md) for setup, acceptance, and rollback.
 
+Lead 根据上下文独立判断向谁求助、是否需要同步进展。两条消息可以同轮按任意顺序交给 Router，各自审核、投递和记录回执。汇报不代替求助，也不会把未完成的任务标为已交付。
+
 ## Attachment delivery
 
 Lead decides what to send and who should receive it from the conversation history. The draft carries the destination conversationId in route. Review checks the content and audience together. Router uses the same address for text and attachments. An unavailable or ambiguous destination stops delivery. DingTalk resolves the peer from the conversation, independently of the sender of the last message. Failed or uncertain delivery never switches conversations.
