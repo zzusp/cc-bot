@@ -5,6 +5,7 @@ import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { Role } from "../runtime.ts";
 import type { RolePrinciple } from "../turn.ts";
 import { openOperatorPrinciples } from "./operator-principles.ts";
+import type { SkillUsageStore } from "./skill-usage.ts";
 import type { MemoryEntryUsage, MemoryUsage, MemoryUsageStore } from "./memory-usage.ts";
 import { validBody,entryPath,lessonPath } from "./review.ts";
 import { memoryBodyGuidance } from "./memory-body-guidance.ts";
@@ -32,6 +33,7 @@ export interface Knowledge {
   readContactsIndex(): Promise<string>;
   readMemoryIndex(): Promise<string>;
   findMemoryHints(message: string): Promise<string[]>;
+  readSkillUsage?(): ReturnType<SkillUsageStore["snapshot"]>;
   readMemoryUsage(): MemoryUsage | undefined;
   readMemoryEntryUsage?(path:string): MemoryEntryUsage | undefined;
   observeContactSenders(senders: readonly { channel: string; id: string; name: string }[]): Promise<void>;
@@ -195,7 +197,7 @@ async function readPrinciples(path: string): Promise<RolePrinciple[]> {
   return principles;
 }
 
-export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): Promise<Knowledge> {
+export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, skillUsage?: SkillUsageStore): Promise<Knowledge> {
   const root = resolve(dataDir, "knowledge");
   const memoryDir = join(root, "memory");
   const memoryEntriesDir = join(memoryDir, "entries");
@@ -502,6 +504,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
     findMemoryHints,
     readMemoryIndex: () => readFile(memoryIndexPath, "utf8"),
     skillsDir, refreshIndexes, saveLessons, stageRouterMemory, readContactsIndex, observeContactSenders, readPrinciples: () => readPrinciples(principlesPath),
+    readSkillUsage: () => skillUsage?.snapshot(),
     readMemoryUsage: () => usage?.snapshot(),
     readMemoryEntryUsage: path => usage?.snapshotEntry(path),
     operatorPrinciples: openOperatorPrinciples(dataDir),
@@ -515,8 +518,10 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore): 
         guidance: [memoryReadGuidance, ...(router ? [memoryWriteGuidance, routerLearningGuidance, contactGuidance]
           : role === "work" ? [memoryWriteGuidance, leadLearningGuidance, contactGuidance] : [])].join("\n"),
         hooks: {
-          ...(usage && { PostToolUse: [{ matcher: "^(Read|Grep)$", hooks: [async event => {
-            if (event.hook_event_name === "PostToolUse") await usage.observe(memoryDir, event);
+          ...((usage || skillUsage) && { PostToolUse: [{ matcher: "^(Read|Grep|Skill)$", hooks: [async event => {
+            if (event.hook_event_name === "PostToolUse") await Promise.all([
+              usage?.observe(memoryDir, event), skillUsage?.observe(skillsDir, event)
+            ]);
             return {};
           }] }] }),
           ...(router && {

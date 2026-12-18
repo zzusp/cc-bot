@@ -8,6 +8,7 @@ import { TaskLedger } from "./ledger/index.ts";
 import { openModelSettings } from "./console/model-settings.ts";
 import { contactFactsForTurn, openKnowledge } from "./knowledge/index.ts";
 import { reviewMemory } from "./knowledge/review.ts";
+import { SkillUsageStore } from "./knowledge/skill-usage.ts";
 import { MemoryUsageStore } from "./knowledge/memory-usage.ts";
 import { startConsole } from "./console/index.ts";
 import { consoleAssets } from "./console/web.ts";
@@ -39,7 +40,10 @@ export async function startService(options: ServiceOptions) {
   let memoryUsage: MemoryUsageStore | undefined;
   try { memoryUsage = new MemoryUsageStore(join(dataDir, "memory-usage.sqlite")); }
   catch { console.error("Memory usage tracking unavailable"); }
-  const knowledge = await openKnowledge(dataDir, memoryUsage).catch(error => { memoryUsage?.close(); throw error; });
+  let skillUsage: SkillUsageStore | undefined;
+  try { skillUsage = new SkillUsageStore(join(dataDir, "skill-usage.sqlite")); }
+  catch { console.error("Skill usage tracking unavailable"); }
+  const knowledge = await openKnowledge(dataDir, memoryUsage, skillUsage).catch(error => { skillUsage?.close(); memoryUsage?.close(); throw error; });
   const modelSettings = openModelSettings(dataDir, options.env, options.model);
   const inbox = new ChannelStore(join(dataDir, "channels.sqlite"));
   const hasLegacyAssets = options.console && await access(new URL("index.html", consoleAssets)).then(() => true, () => false);
@@ -229,6 +233,7 @@ export async function startService(options: ServiceOptions) {
       await app.close();
       await web?.close();
       eventHistory?.close();
+      skillUsage?.close();
       memoryUsage?.close();
       inbox.close();
       await workLog.close();

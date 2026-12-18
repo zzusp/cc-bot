@@ -198,7 +198,7 @@ export async function inventory(memoryIndex: string, skillsDir: string, contacts
   }
   const installed = await Promise.all(skills.filter(x => x.isDirectory()).map(async ({name}) => {
     const content = await read(join(skillsDir, name, "SKILL.md"));
-    return content ? row("skill", name, name, content) : undefined;
+    return content ? {...row("skill", name, name, content), skillKey:name} : undefined;
   }));
   const contacts = new Map<string, ReturnType<typeof row>>();
   if (contactsIndex) {
@@ -222,7 +222,7 @@ export async function inventory(memoryIndex: string, skillsDir: string, contacts
       contacts.set(file, row("contact", link.path, link.label, content, [], link));
     }
   }
-  return { categories, files: [...[...flat].map(([file,row])=>({...row,memoryPath:relativeMemory(file)})), ...installed.filter(x => x !== undefined).map(row=>({...row,memoryPath:undefined})), ...[...contacts.values()].map(row=>({...row,memoryPath:undefined}))] };
+  return { categories, files: [...[...flat].map(([file,row])=>({...row,memoryPath:relativeMemory(file),skillKey:undefined})), ...installed.filter(x => x !== undefined).map(row=>({...row,memoryPath:undefined})), ...[...contacts.values()].map(row=>({...row,memoryPath:undefined,skillKey:undefined}))] };
 }
 
 

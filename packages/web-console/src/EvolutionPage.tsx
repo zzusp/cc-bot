@@ -23,6 +23,8 @@ export function EvolutionListActions({ cache, sessionsRead, loading, onRefresh }
 export function UsageSummary({ data }: { data: Summary }) {
   const memoryTracking = data.memory.trackingSince
     ? "自 " + dateTime(data.memory.trackingSince) + " 起，仅统计成功的记忆工具调用" : "暂无可核实的统计记录";
+  const skillTracking = data.skills.trackingSince
+    ? "从 " + dateTime(data.skills.trackingSince) + " 起，仅统计成功的 Skill 调用和 Read 文件读取" : "暂无可核实的统计记录";
   return <div className="evolution-summary">
     <section className="evolution-card" aria-labelledby="memory-summary">
       <header><RiBrainLine size={20} aria-hidden="true" /><h2 id="memory-summary">记忆</h2></header>
@@ -30,7 +32,7 @@ export function UsageSummary({ data }: { data: Summary }) {
     </section>
     <section className="evolution-card" aria-labelledby="skill-summary">
       <header><RiBookOpenLine size={20} aria-hidden="true" /><h2 id="skill-summary">Skills</h2></header>
-      <dl className="evolution-metrics"><div><dt>技能总数</dt><dd>{number(data.skills.totalCount)}</dd></div><div><dt>模型 Skill 调用</dt><dd>{number(data.skills.modelUseCount)}</dd></div><div><dt>今日更新</dt><dd>{number(data.skills.todayUpdatedCount)}</dd></div><div><dt>技能文件读取</dt><dd>{number(data.skills.fileReadCount)}</dd></div></dl>
+      <dl className="evolution-metrics"><div><dt>技能总数</dt><dd>{number(data.skills.totalCount)}</dd></div><div><dt title={skillTracking}>模型 Skill 调用</dt><dd>{number(data.skills.modelUseCount)}</dd></div><div><dt title="按北京时间统计 SKILL.md 今天更新的技能">今日更新</dt><dd>{number(data.skills.todayUpdatedCount)}</dd></div><div><dt title={skillTracking}>技能文件读取</dt><dd>{number(data.skills.fileReadCount)}</dd></div></dl>
     </section>
   </div>;
 }

@@ -96,7 +96,7 @@ export default function EvolutionEntryList({kind, items, onView, sort, direction
           {item.updatedSinceUse && <span className="evolution-update-hint">载入版本与当前不同</span>}
         </span>
       </Button></td>
-      <td className="evolution-temperature-cell"><span className="evolution-time-label">冷热</span><span data-temperature={item.temperature}>{item.temperature ?? '未记录'}</span></td>
+      <td className="evolution-temperature-cell"><span className="evolution-time-label">冷热</span><span data-temperature={item.temperature} title={item.kind === 'skill' && item.temperature ? '最近 7 天有记录为热' : undefined}>{item.kind === 'skill' && item.temperature ? item.temperature === 'hot' ? '热' : '冷' : item.temperature ?? '未记录'}</span></td>
       <td className="evolution-usage-cell"><span className="evolution-time-label">{usageLabel}</span><UsageTotal item={item}/></td>
       <td className="evolution-last-used-cell"><span className="evolution-time-label">最近使用</span><LastUsedTime item={item}/></td>
       <td className="evolution-updated-cell"><span className="evolution-time-label">最近更新</span><time dateTime={item.updatedAt || undefined}>{dateTime(item.updatedAt || undefined)}</time></td>

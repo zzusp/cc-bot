@@ -586,10 +586,16 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const kind = query.get("kind");
       const { files, categories } = await inventory(knowledge.memoryIndexPath, knowledge.skillsDir,
         kind === "contact" ? knowledge.contactsIndexPath : undefined);
+      const skillUsage = knowledge.readSkillUsage?.();
+      const recentSkillUse = Date.now() - 7 * 86400000;
       const entryUsage = (row: (typeof files)[number]) =>
         row.memoryPath ? knowledge.readMemoryEntryUsage?.(row.memoryPath) : undefined;
-      const withUsage = (row: (typeof files)[number], memoryUse = entryUsage(row)) =>
-        ({ ...row.data, ...(memoryUse && { memoryUse }) });
+      const withUsage = (row: (typeof files)[number], memoryUse = entryUsage(row)) => {
+        const observed = row.skillKey && skillUsage?.entry(row.skillKey);
+        return { ...row.data, ...(memoryUse && { memoryUse }), ...(observed && {
+          ...observed, temperature: observed.lastUsedAt && Date.parse(observed.lastUsedAt) >= recentSkillUse ? "hot" : "cold"
+        }) };
+      };
       if (path !== "/evolution") {
         const row = files.find(x => x.data.id === path.split("/").at(-1) && (kind !== "contact" || x.data.kind === "contact"));
         if (!row) return webError(404, "EVOLUTION_CONTENT_UNAVAILABLE");
@@ -608,7 +614,8 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       }
       const memories = files.filter(x => x.data.kind === "memory");
       const usage = knowledge.readMemoryUsage();
-      const skills = files.filter(x => x.data.kind === "skill").length;
+      const skillEntries = files.filter(x => x.data.kind === "skill");
+      const skills = skillEntries.length;
       const byId = new Map(files.map(x => [x.data.id, x]));
       const memoryOrder = kind === "memory" && query.get("sort") === "usage";
       const usageById = new Map(memoryOrder ? rows.map(row => [row.id, entryUsage(byId.get(row.id)!)] as const) : []);
@@ -620,13 +627,30 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
           return direction * (x - y) || a.id.localeCompare(b.id);
         });
       }
+      const skillSort = query.get("sort");
+      if (kind === "skill" && skillUsage && (skillSort === "usage" || skillSort === "lastUsed")) {
+        const direction = query.get("direction") === "asc" ? 1 : -1;
+        const rank = new Map(rows.map(row => {
+          const observed = skillUsage.entry(byId.get(row.id)!.skillKey!);
+          return [row.id, skillSort === "usage" ? observed.modelUseCount + observed.fileReadCount
+            : observed.lastUsedAt ? Date.parse(observed.lastUsedAt) : null];
+        }));
+        rows.sort((a,b) => {
+          const x=rank.get(a.id)!, y=rank.get(b.id)!;
+          if (x === null || y === null) return Number(x === null) - Number(y === null) || a.id.localeCompare(b.id);
+          return direction * (x-y) || a.id.localeCompare(b.id);
+        });
+      }
       const pageRows = page(rows, offset, limit);
       return ok({ ...pageRows, items: pageRows.items.map(row => withUsage(byId.get(row.id)!, usageById.get(row.id))), limit, status: "ready", coverage: "bot-shared-current-state",
         memory: { categories, learning:ledger?.learning?.snapshot(), acceptedCount: memories.length, candidateCount: 0,
           todayUpdatedCount: countMemoryUpdatesToday(memories.map(x => x.data.updatedAt)),
           readCount: usage?.readCount ?? null, searchCount: usage?.searchCount ?? null,
           lastUsedAt: usage?.lastUsedAt ?? null, trackingSince: usage?.trackingSince ?? null },
-        skills: { activeCount: skills, candidateCount: 0, loadCount: null, lastUsedAt: null, trackingSince: null,
+        skills: { activeCount: skills, candidateCount: 0, loadCount: skillUsage?.modelUseCount ?? null,
+          todayUpdatedCount: countMemoryUpdatesToday(skillEntries.map(x => x.data.updatedAt)),
+          modelUseCount: skillUsage?.modelUseCount ?? null, fileReadCount: skillUsage?.fileReadCount ?? null,
+          lastUsedAt: skillUsage?.lastUsedAt ?? null, trackingSince: skillUsage?.trackingSince ?? null,
           coverage: "bot-installed-and-learned", totalCount: skills, installedCount: skills, inventoryComplete: true } });
     }
     async function session(task?: Task) {
