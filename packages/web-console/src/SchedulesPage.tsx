@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { RiCalendarScheduleLine, RiRefreshLine } from '@remixicon/react';
+import { RiCalendarScheduleLine } from '@remixicon/react';
 import { ApiError, type Page, type ScheduledTask, type ScheduleState } from './api';
 import { dateTime, navigate, useResource } from './hooks';
-import { Button, EmptyState } from './components/BoardPrimitives';
+import { EmptyState } from './components/BoardPrimitives';
 import { Loading, Notice, Pagination } from './components/Shared';
 import {WorkOrigin} from './components/WorkOrigin';
 import './styles/schedules.css';
@@ -33,7 +33,6 @@ export default function SchedulesPage({ route }: { route: URL }) {
     <div className="list-toolbar">
       <nav className="filter-tabs" aria-label="定时任务状态">{states.map(item =>
         <a key={item.value} href={`#/schedules?state=${item.value}`} aria-current={selected.value === item.value ? 'page' : undefined}>{item.label}</a>)}</nav>
-      <Button variant="secondary" icon={<RiRefreshLine size={16} />} busy={query.loading} disabled={query.loading} onClick={query.refresh}>刷新任务</Button>
     </div>
     {query.error && <Notice error={query.error} stale={!!data} onRetry={query.refresh} />}
     <section className="task-table-wrap schedule-results" aria-label={`${selected.label}的定时任务`} aria-busy={query.loading}>
