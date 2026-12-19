@@ -1759,7 +1759,7 @@ test("Lead selects verification scope and keeps its direct check out of the outw
     calls.push(options.role);
     if (options.role === "router") return result("router","",{action:"work",title:"更新测试条目",instruction:"Update the requested item."});
     assert.equal(options.role,"work");
-    assert.match(options.guidance ?? "",/own the task.*verified outcome.*Form and adapt your own team.*what to delegate/);
+    assert.match(options.guidance ?? "",/own the task.*verified outcome.*subagents.*independent Claude sessions as team members.*form or adjust a team/);
     assert.match(options.guidance ?? "",/configured tools and skills, task history, authorized evidence, and teammates/);
     assert.match(options.guidance ?? "",/choose another permitted route or advance independent work\. Reuse what is already verified/);
     assert.match(options.guidance ?? "",/Verify the result yourself first/);
