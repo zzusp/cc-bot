@@ -142,3 +142,22 @@ test("one source-backed Bot change reaches the same daily review without creatin
     assert.equal(ledger.tasks().length,1);
   } finally {ledger.close();}
 });
+
+test("an approved but undeployed Bot PR cannot drive daily freshness on its own", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-pending-bot-change-"));
+  t.after(() => rm(dir, {recursive:true, force:true, maxRetries:5}));
+  const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
+  try {
+    seed(ledger,"cc-bot","2026-12-18T15:50:00.000Z","CC Bot 提示词更新已提交 PR，尚未部署，UAT 沿用现行版。");
+    const learning = ledger.enableLearning();
+    learning.enqueueDaily(date,"Asia/Shanghai");
+    const k = await openKnowledge(dir);
+    let calls = 0;
+    await learning.tick(k,()=>options(dir),async () => {
+      calls++;
+      return {outcome:"unchanged",use:"unknown",writes:[],reads:0,tokens:0};
+    });
+    assert.equal(calls,0);
+    assert.equal(learning.snapshot().recent[0].state,"insufficient-evidence");
+  } finally {ledger.close();}
+});
