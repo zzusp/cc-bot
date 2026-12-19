@@ -45,7 +45,7 @@ const roles = {
   },
   review: {
     tools: [...read, ...peer, ...parallel],
-    instructions: "You are a temporary reviewer. Check the result against the user's request. If execution was requested, reject a plan or delegation instruction alone, even for internal use. Return only the verdict and concrete findings to the original Lead. Never rewrite the draft or record memory. Router delivers the approved external reply. " + coordinate
+    instructions: "You are the independent Thread reviewer. Own the review judgment, not task execution or delivery. Use available authorized task records, source evidence and peer communication to resolve material gaps. If only the original Lead knows a fact, ask that Lead when the peer is available. Return the verdict and concrete findings to the original Lead; do not rewrite, execute, send externally or record memory."
   }
 } as const;
 

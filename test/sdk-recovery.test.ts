@@ -57,7 +57,7 @@ test("an unreceived native relay cancels its SDK sender before reopening the ori
   const f = await fixture(t, request => {
     const system = JSON.stringify(request.system);
     const history = JSON.stringify(request.messages);
-    if (system.includes("You are a temporary reviewer")) {
+    if (system.includes("You are the independent Thread reviewer")) {
       sending.resolve();
       return { type:"tool_use",id:"toolu_late_publish",name:"SendMessage",wait:releaseLate.promise,
         input:{to:receiverName,message:reference,summary:"Late fixture review"} };

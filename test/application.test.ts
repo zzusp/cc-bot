@@ -1974,10 +1974,10 @@ test("Lead writes the public result and Review checks ownership without rewritin
     assert.equal(options.role,"review");
     reviews++;
     assert.deepEqual(options.agents?.["result-ownership-reviewer"]?.tools,["Read","Glob","Grep"]);
-    assert.match(options.guidance ?? "",/invoke the native result-ownership-reviewer only if a concrete remaining question/i);
-    assert.match(options.guidance ?? "",/Do not delegate merely because/);
-    assert.match(options.guidance ?? "",/Optional unrelated findings do not block this result/);
-    assert.match(options.guidance ?? "",/adversarial critic/);
+    assert.match(options.guidance ?? "",/Use a specialist only for an unresolved question that could change your verdict/);
+    assert.match(options.guidance ?? "",/do not delegate by task category/);
+    assert.match(options.guidance ?? "",/Do not block on taste or unrelated findings/);
+    assert.match(options.guidance ?? "",/Independently challenge the exact current candidate/);
     assert.ok(turn.evidence?.some(x=>x.includes("Two fixture records match")));
     return result("review","",{accepted:true,finalApproved:true,reason:"Recorded evidence supports a concrete reply."});
   });

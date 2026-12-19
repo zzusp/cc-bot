@@ -39,7 +39,7 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       assert.ok(to&&ref);
       return {type:"tool_use",id:"toolu_work_review",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,route:"fixture-room",evidence:"The signed fixture passed."}),summary:"Review fixture"}};
     }
-    if (system.includes("You are a temporary reviewer")) {
+    if (system.includes("You are the independent Thread reviewer")) {
       if(all.includes("toolu_fixture_result_return")) return {type:"text",text:"Verdict sent."};
       const reference=current.match(/review-request:([a-f0-9-]+)/)?.[1],to=system.match(/SendMessage to (cc-(?:lead|inquiry|scheduled)-[a-f0-9]+)/)?.[1];
       assert.ok(to&&reference);
@@ -352,8 +352,12 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
         message:flow.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,route:"work-room",evidence:"Signed receipt."}),summary:"Check result"},
         ...(taskId && {wait:releaseWork.promise})};
     }
-    if(system.includes("You are a temporary reviewer")){
+    if(system.includes("You are the independent Thread reviewer")){
       if(last.includes("toolu_busy_verdict_"))return {type:"text",text:"Verdict sent."};
+      assert.match(system,/Use available authorized task records, source evidence and peer communication/);
+      assert.match(system,/ask that Lead when the peer is available/);
+      assert.match(system,/progress or assistance message can be approved without completing the task/);
+      assert.doesNotMatch(system,/Coordinate shared edits/);
       assert.ok(last.includes(flow.review.firstLine) && last.includes(candidate));
       assert.match(last,/Complete the original task/);
       assert.doesNotMatch(last,/Unlinked unrelated text/);
@@ -642,7 +646,7 @@ test("an unsent native Thread handoff preserves the Lead result without approvin
     if(prepared)return prepared;
     if(JSON.stringify(request.messages.at(-1)).includes("toolu_unsent_publish"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_unsent_done",input:{action:"ignore"}};
     if(system.includes("You are Work")) return {type:"text",text:"Durable result pending independent review."};
-    if(system.includes("You are a temporary reviewer")) assert.fail("Review must not act without the native peer message.");
+    if(system.includes("You are the independent Thread reviewer")) assert.fail("Review must not act without the native peer message.");
     return {type:"tool_use",id:"toolu_assign_unsent",name:"StructuredOutput",input:{action:"work",title:"Unsent fixture",instruction:"Perform the fixture test."}};
   },{skipThreadPublisher:true});
   const {CCApplication}=await import("../src/application.ts");
@@ -681,7 +685,7 @@ test("the original Lead and Control exchange a scoped question and answer direct
       review=JSON.parse(prepared.input.message.split("\n")[1]!).workReply.review;
       return prepared;
     }
-    if(system.includes("You are a temporary reviewer")){
+    if(system.includes("You are the independent Thread reviewer")){
       if(last.includes("toolu_facts_verdict"))return {type:"text",text:"已审核。"};
       assert.ok(last.includes(review.firstLine) && last.includes(finding));
       return {type:"tool_use",id:"toolu_facts_verdict",name:"SendMessage",input:{to:lead,summary:"Approve the partial finding",
@@ -794,7 +798,7 @@ test("native outward review cannot approve a different draft than Lead selected"
         to:system.match(/Your Thread Review is available at (cc-review-\w+)/)![1],
         message:system.match(/review-request:[\w-]+/)![0]+"\n"+JSON.stringify({outline:{conclusion:"Wrong draft delivered to the reviewer."},candidate:"Wrong draft delivered to the reviewer.",evidence:"fixture"}),summary:"Check candidate"}};
     }
-    if(system.includes("You are a temporary reviewer")){
+    if(system.includes("You are the independent Thread reviewer")){
       if(last.includes("toolu_wrong_verdict"))return {type:"text",text:"Verdict sent."};
       return {type:"tool_use",name:"SendMessage",id:"toolu_wrong_verdict",input:{
         to:system.match(/SendMessage to (cc-inquiry-\w+)/)![1],
