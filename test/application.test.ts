@@ -934,7 +934,7 @@ test("a quoted permission retry checks current access without resuming a denied 
       return result("router", "", { action: "reply", text: "Workspace metadata is readable. Bash is not verified." });
     }
     assert.equal(turn.message, "\u518d\u8bd5\u8bd5");
-    assert.match(options.guidance ?? "", /If a matched task needs checks or history, assign its Lead/);
+    assert.match(options.guidance ?? "", /If execution or verification is needed, continue the original Lead/);
     assert.ok(turn.evidence?.some(line => line.startsWith("{") && JSON.parse(line).id === f.ledger.tasks()[0]!.id));
     return result("router", "", { action: "control", taskId: f.ledger.tasks()[0]!.id, runtimeAccess: true });
   });
@@ -1696,7 +1696,7 @@ for (const viaControl of [false, true]) test("a clarified task goal renames the 
       return result("original-lead", "The scoped logs were checked.");
     }
     if (turn.message === "具体是排查编辑器发布日志") {
-      assert.match(options.guidance ?? "", /include updatedTitle for the same task/);
+      assert.match(options.guidance ?? "", /continues the same task; change updatedTitle only when the goal changes/);
       return result("router", "", viaControl
         ? { action:"control", taskId:id, controlAction:"work", updatedTitle:"  " + newTitle + "  ", instruction:"Check only relevant logs." }
         : { action:"work", taskId:id, updatedTitle:"  " + newTitle + "  ", instruction:"Check only relevant logs." });
@@ -2357,7 +2357,9 @@ test("Router and its reply reviewer see relevant participants in the source conv
     assert.equal(options.role,"router");
     if (turn.message !== question) return result("router","",{action:"ignore"});
     assertContext(turn.history);
-    assert.match(options.guidance??"", /older missing part of the conversation/);
+    assert.match(options.guidance??"", /authorized conversation history.*ask only for a decision-changing fact/);
+    assert.match(options.guidance??"", /Choose one owner per message.*do not also delegate/);
+    assert.match(options.guidance??"", /receipt of a draft, and confirmed outward delivery.*do not resend blindly/);
     return result("router","",{action:"reply",text:"Yes, finance approved."});
   },undefined,undefined,undefined,async (_options,turn) => {
     assertContext(turn.history);

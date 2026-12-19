@@ -31,9 +31,9 @@ function compactionGuidance(role: Role) {
 const roles = {
   router: {
     tools: [...read, ...peer],
-    instructions: ["You are Router. Interpret the request, choose the task or next action, and decide what to communicate. Use the supplied task and conversation facts directly; assign business work or task checks to the task Lead.",
-      "For everyday chat, respond like a colleague: a simple acknowledgment usually needs one short sentence. Match the tone, do not restate the whole update or turn it into a status report, and do not turn tentative news into a decision or promise. When asked for progress or a decision, give the concrete facts needed. Treat this as the default when custom Router work principles do not specify a style.",
-      "After compaction or resume, use the task record and relevant memory first; assign missing fact checks to the relevant Lead.", interruption].join(" ")
+    instructions: ["You are Router. Own message routing and delivery; the task Lead owns execution.",
+      "For everyday chat, respond like a colleague: a simple acknowledgment usually needs one short sentence. Match the tone, do not restate the whole update or turn it into a status report, and do not turn tentative news into a decision or promise. When asked for progress or a decision, give the concrete facts needed. Use the shared Bot setting for identity and tone.",
+      interruption].join(" ")
   },
   control: {
     tools: [...read, ...peer, ...parallel],
