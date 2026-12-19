@@ -46,7 +46,7 @@ class PageBoundary extends Component<{ children: ReactNode; resetKey: string }, 
   render() { return this.state.failed ? <EmptyState title="这个页面暂时无法显示" action={<Button variant="secondary" onClick={() => this.setState({ failed: false })}>重新显示</Button>} /> : this.props.children; }
 }
 
-function RouterAccount({name, dark, logoutBusy, refresh, openSettings, toggleTheme, logout}: {
+function WorkspaceAccount({name, dark, logoutBusy, refresh, openSettings, toggleTheme, logout}: {
   name: string; dark: boolean; logoutBusy: boolean; refresh: () => void; openSettings: () => void; toggleTheme: () => void; logout: () => void;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
@@ -64,13 +64,13 @@ function RouterAccount({name, dark, logoutBusy, refresh, openSettings, toggleThe
     trigger.current?.focus();
     action();
   };
-  return <details ref={menu} className="router-account" onKeyDown={event=>{
+  return <details ref={menu} className="workspace-account" onKeyDown={event=>{
     if(event.key === 'Escape' && menu.current?.open) {
       event.preventDefault(); event.stopPropagation(); close(); trigger.current?.focus();
     }
   }}>
-    <summary ref={trigger} aria-label={name + '，账户选项'} title={name}><RiUser3Line size={19} aria-hidden="true"/><span className="router-account-name">{name}</span><RiMoreLine size={18} aria-hidden="true"/></summary>
-    <div className="router-account-popover" aria-label="账户选项">
+    <summary ref={trigger} aria-label={name + '，账户选项'} title={name}><RiUser3Line size={19} aria-hidden="true"/><span className="workspace-account-name">{name}</span><RiMoreLine size={18} aria-hidden="true"/></summary>
+    <div className="workspace-account-popover" aria-label="账户选项">
       <button type="button" aria-haspopup="dialog" onClick={()=>act(openSettings)}><RiSettings3Line size={17} aria-hidden="true"/>系统设置</button>
       <button type="button" onClick={()=>act(toggleTheme)}>{dark?<RiSunLine size={17} aria-hidden="true"/>:<RiMoonLine size={17} aria-hidden="true"/>}{dark?'切换浅色外观':'切换深色外观'}</button>
       <button type="button" onClick={()=>act(refresh)}><RiRefreshLine size={17} aria-hidden="true"/>刷新概览</button>
@@ -150,17 +150,13 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
       {(historyOffset > 0 || currentChats.data?.nextOffset != null) && <div className="history-pagination">{historyOffset > 0 && <button onClick={() => setHistoryOffset(Math.max(0, historyOffset - 20))}>上一页</button>}{currentChats.data?.nextOffset != null && <button onClick={() => setHistoryOffset(currentChats.data!.nextOffset!)}>更早对话</button>}</div>}
     </div>
     <div className="sidebar-bottom">
-      {routerPage ? <RouterAccount name={session.operator.name || '操作者'} dark={theme === 'dark'} logoutBusy={logoutBusy} refresh={refresh}
+      <WorkspaceAccount name={session.operator.name || '操作者'} dark={theme === 'dark'} logoutBusy={logoutBusy} refresh={refresh}
         openSettings={()=>{drawer.current?.close();setSettingsOpen(true)}} toggleTheme={toggleTheme} logout={()=>void logout()}/>
-      : <div className="operator"><span className="operator-avatar">{session.operator.name.slice(0, 1) || 'N'}</span><div><strong>{session.operator.name || '操作者'}</strong><span>本机工作空间</span></div><IconButton label="退出登录" disabled={logoutBusy} onClick={() => void logout()}><RiLogoutBoxRLine size={18} /></IconButton></div>}
     </div></>;
-  const locationHeader = <><IconButton label="打开导航" className="mobile-menu" onClick={() => drawer.current?.showModal()}><RiMenuLine size={20} /></IconButton><div className="header-location">{!routerPage && <><span>工作空间</span><span className="breadcrumb-slash">/</span></>}<h1 ref={titleRef} tabIndex={-1}>{title}</h1></div></>;
-  const connectionStatus = <span className={`connection ${overview.error ? 'offline' : ''}`} role="status"><i />{overview.error ? '概览暂不可读' : overview.data ? '已连接' : '连接中'}</span>;
-  const globalTools = <div className="topbar-actions">{connectionStatus}<span className="toolbar-divider" />
-        <IconButton label="刷新概览" onClick={refresh}><RiRefreshLine size={18} /></IconButton><IconButton label="设置" aria-haspopup="dialog" onClick={event=>{event.currentTarget.focus({preventScroll:true});setSettingsOpen(true)}}><RiSettings3Line size={18}/></IconButton><IconButton label={theme === 'light' ? '切换深色外观' : '切换浅色外观'} onClick={toggleTheme}>{theme === 'light' ? <RiMoonLine size={18} /> : <RiSunLine size={18} />}</IconButton></div>;
-  const workspaceHeader = <header className="topbar workspace-topbar">{locationHeader}{routerPage ? <div className="router-header-slot" ref={setRouterHeaderTools} /> : globalTools}</header>;
+  const locationHeader = <><IconButton label="打开导航" className="mobile-menu" onClick={() => drawer.current?.showModal()}><RiMenuLine size={20} /></IconButton><div className="header-location"><h1 ref={titleRef} tabIndex={-1}>{title}</h1></div></>;
+  const workspaceHeader = <header className="topbar workspace-topbar">{locationHeader}{routerPage ? <div className="router-header-slot" ref={setRouterHeaderTools} /> : null}</header>;
 
-  return <AssistantBrandContext.Provider value={brand}><div className={routerPage ? 'app-shell router-shell' : 'app-shell'}><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>跳转到主内容</a><aside className="sidebar desktop-sidebar" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{sidebar()}</aside>
+  return <AssistantBrandContext.Provider value={brand}><div className="app-shell workspace-shell"><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>跳转到主内容</a><aside className="sidebar desktop-sidebar" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{sidebar()}</aside>
     <dialog ref={drawer} className="nav-dialog" aria-label="导航" aria-hidden={settingsOpen||undefined}><div className="sidebar">{sidebar(true)}</div></dialog>
     <div className="main-frame" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{workspaceHeader}
       {!!logoutError && <Notice error={logoutError} />}

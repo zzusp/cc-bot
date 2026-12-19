@@ -1,0 +1,129 @@
+/* The same shell and reading surface across authenticated routes. */
+.workspace-shell, .settings-modal, .login-page {
+  --workspace-chrome:#f5f6f8;
+  --workspace-paper:#fff;
+  --workspace-fill:#f0f1f4;
+  --workspace-selected:#ebedef;
+  --workspace-rule:#eceef2;
+  --workspace-ink:#242733;
+  --workspace-radius:26px;
+}
+:root[data-theme="dark"] :is(.workspace-shell,.settings-modal,.login-page) {
+  --workspace-chrome:var(--board-panel);
+  --workspace-paper:var(--board-surface);
+  --workspace-fill:var(--board-message-user-bg);
+  --workspace-selected:var(--board-hover);
+  --workspace-rule:var(--board-border);
+  --workspace-ink:var(--board-text);
+}
+.app-shell.workspace-shell { gap:0; padding:clamp(8px, 1.55vw, 24px); background:var(--workspace-chrome); }
+.workspace-shell .desktop-sidebar { width:218px; padding:18px 13px 13px; background:transparent; box-shadow:none; }
+.workspace-shell .nav-dialog > .sidebar { background:var(--workspace-chrome); }
+.workspace-shell .primary-nav a, .workspace-shell .sidebar-history a { border-radius:9px; }
+.workspace-shell :is(.primary-nav,.sidebar-history) a[aria-current="page"] {
+  background:var(--workspace-selected); color:var(--workspace-ink); box-shadow:none; font-weight:500;
+}
+.workspace-shell :is(.primary-nav,.sidebar-history) a:focus-visible {
+  outline:2px solid var(--board-focus); outline-offset:2px;
+}
+.workspace-shell .primary-nav a[aria-current="page"] .nav-count { background:var(--workspace-paper); color:var(--board-info); }
+.workspace-shell > .main-frame {
+  min-width:0; gap:0; overflow:hidden; background:var(--workspace-paper);
+  border-radius:var(--workspace-radius); box-shadow:0 9px 32px rgb(30 36 51 / 6%);
+}
+.workspace-shell .workspace-topbar {
+  min-height:62px; border-bottom:1px solid var(--workspace-rule);
+  background:var(--workspace-paper); color:var(--workspace-ink);
+}
+.workspace-shell .workspace-topbar h1 { font-size:14px; font-weight:650; }
+.workspace-shell .main-panel { background:var(--workspace-paper); border-radius:0; box-shadow:none; }
+@media (max-width:520px) {
+  .app-shell.workspace-shell { padding:6px; --workspace-radius:19px; }
+  .workspace-shell .workspace-topbar { min-height:54px; }
+}
+
+/* Keep page controls and scroll ownership; only their presentation changes. */
+.workspace-shell .main-panel > .page-content-slot > .page-content { padding-block:24px 28px; }
+.workspace-shell .page-content .filter-tabs { background:var(--workspace-chrome); border-color:var(--workspace-rule); border-radius:11px; }
+.workspace-shell .page-content .filter-tabs a[aria-current="page"] {
+  background:var(--workspace-paper); color:var(--workspace-ink); border-color:var(--workspace-rule); box-shadow:none;
+}
+.workspace-shell :is(.task-table th,.evolution-table th) { background:var(--workspace-chrome); color:var(--board-muted); }
+.workspace-shell :is(.task-table-wrap,.evolution-library,.evolution-card,.channel-card,.conversation-list,.feedback-page > .settings-card) {
+  border-color:var(--workspace-rule); border-radius:14px; background:var(--workspace-paper); box-shadow:none;
+}
+.workspace-shell .channel-card.selected { border-color:var(--board-focus); background:var(--workspace-chrome); }
+.workspace-shell .task-workspace > .conversation-page { background:var(--workspace-paper); border-radius:0; }
+.workspace-shell .task-info-rail { border-radius:0; border-inline-start:1px solid var(--workspace-rule); background:var(--workspace-chrome); }
+.workspace-shell .task-info-rail .detail-section { background:var(--workspace-paper); border-color:var(--workspace-rule); }
+@media (max-width:760px) {
+  .workspace-shell .task-info-rail { border-inline-start:0; border-block-start:1px solid var(--workspace-rule); }
+}
+
+.settings-modal { border-radius:var(--workspace-radius); background:var(--workspace-paper); border-color:var(--workspace-rule); }
+.settings-modal .settings-sidebar { background:var(--workspace-chrome); }
+.settings-modal .settings-panels { background:var(--workspace-paper); }
+.settings-modal .settings-navigation button[aria-selected="true"] {
+  background:var(--workspace-selected); color:var(--workspace-ink); border-color:transparent; border-radius:9px; box-shadow:none; font-weight:500;
+}
+.settings-modal .settings-card { background:var(--workspace-paper); border-color:var(--workspace-rule); border-radius:14px; box-shadow:none; }
+.login-page { background:var(--workspace-chrome); }
+.login-page .login-card { background:var(--workspace-paper); border-color:var(--workspace-rule); border-radius:var(--workspace-radius); }
+
+.workspace-shell .chat-panel .message-column { max-width:780px; }
+.workspace-shell :is(.chat-panel,.task-dialogue,.router-workspace) .message-user > .message-body {
+  border-radius:20px; padding:9px 14px; color:var(--workspace-ink); background:var(--workspace-fill);
+}
+.workspace-shell :is(.chat-panel,.task-dialogue,.router-workspace) .message-assistant > .message-body { color:var(--workspace-ink); }
+.workspace-shell .execution-transcript { background:var(--workspace-paper); }
+.workspace-shell .composer-dock { background:var(--workspace-paper); }
+
+.workspace-account { position:relative; }
+.workspace-account > summary {
+  display:flex; align-items:center; gap:10px; list-style:none; cursor:pointer;
+  min-height:38px; padding:8px 11px; border-radius:9px;
+  background:transparent; color:var(--board-muted); font-size:13px;
+}
+.workspace-account > summary::-webkit-details-marker { display:none; }
+.workspace-account > summary:hover, .workspace-account[open] > summary {
+  background:var(--workspace-selected); color:var(--workspace-ink);
+}
+.workspace-account-name { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.workspace-account summary > svg { flex:none; }
+.workspace-account-popover {
+  position:absolute; inset-inline:0; inset-block-end:calc(100% + 7px); z-index:3;
+  display:grid; padding:5px; border:1px solid var(--workspace-rule); border-radius:14px;
+  background:var(--workspace-paper); box-shadow:0 9px 24px rgb(30 36 51 / 12%);
+}
+.workspace-account-popover > :is(a, button) {
+  display:flex; align-items:center; gap:9px; min-height:34px; padding:5px 8px;
+  color:var(--workspace-ink); background:none; border:0; border-radius:8px; font:inherit;
+  font-size:13px; text-align:start; cursor:pointer;
+}
+.workspace-account-popover > :is(a, button):not(:disabled):hover { background:var(--workspace-fill); }
+.workspace-account-popover button:disabled { color:var(--board-muted); cursor:default; }
+.workspace-account :is(a,button,summary):focus-visible {
+  outline:2px solid var(--board-focus); outline-offset:-2px;
+}
+
+
+/* Tool traces: one status row with labeled, on-demand details. */
+.workspace-shell .execution-transcript .execution-turn-items:has(> .pi-web-tool-frame) {
+  margin-inline-start:6px; padding-inline-start:9px; border-inline-start:1px solid var(--workspace-rule);
+}
+.workspace-shell .execution-transcript .pi-web-tool-card > summary {
+  min-height:30px; border-radius:8px;
+}
+.workspace-shell .execution-transcript .pi-web-tool-card .pi-web-tool-name { color:var(--workspace-ink); }
+.workspace-shell .execution-transcript .pi-web-tool-card[open] > summary { background:var(--workspace-fill); }
+.workspace-shell .execution-transcript .pi-web-tool-card[open] > summary .pi-tool-state { display:inline; }
+.workspace-shell .execution-transcript .pi-web-tool-card > .pi-tool-body {
+  margin:4px 0 3px; padding:2px 4px; background:var(--workspace-paper); border-color:var(--workspace-rule);
+}
+.workspace-shell .execution-transcript .pi-web-tool-card .pi-web-tool-footer { display:none; }
+.workspace-shell .execution-transcript .pi-web-tool-card .tool-part + .tool-part { border-block-start:1px solid var(--workspace-rule); }
+.workspace-shell .execution-transcript .pi-web-tool-card .tool-part > .tool-part-label {
+  position:static; width:auto; height:auto; margin:0 0 4px; clip:auto; clip-path:none; white-space:normal;
+  color:var(--board-muted); font-size:11px; line-height:1.5; font-weight:600;
+}
+.workspace-shell .execution-transcript .pi-tool-body :is(.pi-read-output,.pi-plain-output) { background:var(--workspace-chrome); border-radius:7px; }
