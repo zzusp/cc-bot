@@ -177,7 +177,7 @@ function toolObject(item: ToolItem): string {
   if (!item.call || item.call.truncated || item.call.textNextOffset != null) return '';
   try {
     const args = JSON.parse(item.call.text);
-    const field = ['bash', 'pwsh'].includes(name) ? args.command
+    const field = isCommandTool(name) ? args.command
       : ['read', 'read_window', 'read_image', 'write', 'edit'].includes(name) ? args.path
       : ['grep', 'find'].includes(name) ? args.pattern || args.glob
       : name === 'web_fetch' ? args.url : undefined;
@@ -287,6 +287,7 @@ function toolOutputPresentation(name: string, text: string, offset: number, outp
 }
 
 const shellToolNames = ['bash', 'pwsh'];
+const isCommandTool = (name?: string) => shellToolNames.includes(name?.toLowerCase() ?? '');
 const showsResourceContent = (item: ToolItem) => item.results.some(result => result.resourceContent === true && !result.isError && !!result.text.trim());
 const foldedResourceTools = new Set(['skill', 'memory_read', 'communication_guidance_read']);
 const defaultToolOpen = (item: ToolItem, disclosures?: Map<string, boolean>) => disclosures?.get(item.id)
@@ -312,6 +313,7 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
   const result = item.results.at(-1);
   const name = message.toolName || '工具';
   const shell = shellToolNames.includes(name);
+  const commandRow = compact && isCommandTool(name);
   const state = toolState(item);
   const running = ['running', 'active'].includes(state);
   const nativeTool = (item.call || item.results[0])?.nativeTool === true;
@@ -325,7 +327,8 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
     previousState.current = state;
   }, [state, running, failed, result]);
   const unavailable = (id: string) => { setSummaryHidden(true); onRecordUnavailable?.(item.id); if (id !== item.id) onRecordUnavailable?.(id); };
-  const object = nativeTool || summaryHidden || failed ? '' : toolObject(item);
+  const privateInput = item.call && (item.call.redacted || item.call.detailState || !wholeToolMessage(item.call));
+  const object = summaryHidden || failed || privateInput || nativeTool && !commandRow ? '' : toolObject(item);
   let duplicateReadPath = false;
   if (object && ['read', 'read_window'].includes(name) && item.call && !item.call.truncated && item.call.textNextOffset == null) {
     try {
@@ -353,7 +356,7 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
   const label = receipt?.label || (state === 'completed' && complete ? '成功' : states[state]?.[0] || state);
   const statusIcon = running ? mdiLoading : failed ? mdiAlertCircle : complete ? mdiCheck : undefined;
   const statusClass = `pi-tool-status${running ? ' is-running' : failed ? ' is-error' : complete ? ' is-complete' : ''}`;
-  const headerIcon = shell ? mdiConsoleLine : ['read', 'read_window', 'read_image'].includes(name)
+  const headerIcon = shell || commandRow ? mdiConsoleLine : ['read', 'read_window', 'read_image'].includes(name)
     ? mdiFileDocumentOutline : ['write', 'edit'].includes(name) ? mdiPencil
     : ['find', 'grep', 'web_search'].includes(name) ? mdiMagnify : mdiWrenchOutline;
   return <article ref={frame} className={`message message-tool pi-tool-frame pi-web-tool-frame${compact ? ' is-compact' : ''}${running ? ' is-running' : ''}`} data-message-id={item.id} data-record-ids={[item.id, ...item.results.map(output => output.id)].join(' ')}>
@@ -363,12 +366,17 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
       disclosures?.set(item.id, event.currentTarget.open);
       if (event.currentTarget.open) setOpened(true);
     }}>
-      <summary className={`pi-web-tool-summary${running ? ' pi-tool-shimmer' : ''}`}>
+      <summary className={`pi-web-tool-summary${running ? ' pi-tool-shimmer' : ''}${compact ? ' tool-trace-summary' : ''}`}>
         <span key={state} className={`pi-web-tool-glyph${running || failed ? ` ${statusClass}` : ''}${completionCue ? ' pi-motion-cue' : ''}`} aria-hidden="true"><PiIcon path={(running || failed) && statusIcon ? statusIcon : headerIcon} size={14} /></span>
-        <span className="pi-web-tool-labels">
+        {compact ? <span className="tool-trace-labels">
+          {(!commandRow || !object) && <span className="tool-trace-name">{commandRow ? '命令' : name}</span>}
+          <span className="pi-tool-state tool-trace-state">{commandRow && complete && !failed && state === 'completed' ? '已运行' : label}</span>
+          <ToolElapsed item={item} running={running}/>
+          {object && <span className="tool-trace-object">{object}</span>}
+        </span> : <span className="pi-web-tool-labels">
           <span className="pi-tool-title">{(!shell || !object) && <strong className="pi-web-tool-name">{shell ? 'Shell' : name}</strong>}{object && <> <span className="pi-web-tool-object" title={name === 'skill' ? object : undefined}>{object}</span></>}</span>
           <span className="pi-web-tool-summary-meta"><span className="pi-tool-state">{label}</span><ToolElapsed item={item} running={running} /></span>
-        </span>
+        </span>}
         <PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} />
       </summary>
       {(opened || open) && <div className="pi-tool-body pi-specialized-tool">
@@ -488,12 +496,15 @@ function TurnProcess({turn, focusId, children}: {turn: ExecutionTurn; focusId?: 
   const targeted = focusId !== undefined && turn.rows.some(row => row.kind === 'message'
     ? row.message.id === focusId : row.id === focusId || row.results.some(result => result.id === focusId));
   const duration = recordedDuration(turn.durationMs);
+  const calls = turn.rows.flatMap(row=>row.kind === 'tool' && row.call ? [row.call] : []);
+  const commandsOnly = calls.length > 0 && calls.every(call=>isCommandTool(call.toolName));
+  const label = turn.toolCount ? turn.toolCount + (commandsOnly ? ' 次命令调用' : ' 次工具调用') : '处理详情';
   return <details className="execution-turn-process" open={open} data-message-id={`process:${turn.id}`} onToggle={event => {
     if (event.target !== event.currentTarget) return;
     const value = event.currentTarget.open;
     if (value !== open) {setChoice(value); setOpen(value); if (value) setOpened(true);}
   }}>
-    <summary><span className="execution-turn-process-label">处理详情</span>{(!!turn.toolCount || duration) && <span className="execution-turn-count">{!!turn.toolCount && <>{turn.toolCount} 次工具调用{duration ? '，' : ''}</>}{duration && <span className="execution-turn-time">用时 {duration}</span>}</span>}<PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} /></summary>
+    <summary>{!!turn.toolCount && <PiIcon path={commandsOnly ? mdiConsoleLine : mdiWrenchOutline} className="tool-trace-group-icon" size={14} />}<span className="execution-turn-process-label">{label}</span>{duration && <span className="execution-turn-time">用时 {duration}</span>}<PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} /></summary>
     {/* Search mounts only the matching fold before the parent locates its row.
         Once opened, keep nested disclosures and body paging alive. */}
     {(opened || open || targeted) && <div className="execution-turn-items">{children()}</div>}

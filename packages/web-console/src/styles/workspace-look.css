@@ -120,11 +120,20 @@
 .workspace-shell .execution-transcript .execution-turn-items:has(> .pi-web-tool-frame) {
   margin-inline-start:6px; padding-inline-start:9px; border-inline-start:1px solid var(--workspace-rule);
 }
-.workspace-shell .execution-transcript .pi-web-tool-card > summary {
-  min-height:30px; border-radius:8px;
+.workspace-shell .execution-transcript .tool-trace-summary {
+  min-height:26px; border-radius:6px; padding:3px 6px; color:var(--board-muted);
 }
-.workspace-shell .execution-transcript .pi-web-tool-card .pi-web-tool-name { color:var(--workspace-ink); }
-.workspace-shell .execution-transcript .pi-web-tool-card[open] > summary { background:var(--workspace-fill); }
+.workspace-shell .execution-transcript .tool-trace-labels {
+  display:flex; flex:1 1 auto; min-width:0; align-items:baseline; gap:6px; font-size:12px; white-space:nowrap;
+}
+.workspace-shell .execution-transcript .tool-trace-name { color:var(--workspace-ink); min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.workspace-shell .execution-transcript .tool-trace-state { font-size:11px; }
+.workspace-shell .execution-transcript .tool-trace-object {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--board-muted); font-size:11px;
+}
+.workspace-shell .execution-transcript .tool-trace-summary .pi-tool-chevron { opacity:.65; }
+.workspace-shell .execution-transcript .pi-web-tool-card[open] > summary { background:var(--workspace-chrome); }
+.workspace-shell .execution-transcript .tool-trace-group-icon { flex:none; }
 .workspace-shell .execution-transcript .pi-web-tool-card[open] > summary .pi-tool-state { display:inline; }
 .workspace-shell .execution-transcript .pi-web-tool-card > .pi-tool-body {
   margin:4px 0 3px; padding:2px 4px; background:var(--workspace-paper); border-color:var(--workspace-rule);
