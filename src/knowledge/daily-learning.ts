@@ -52,7 +52,9 @@ export function dailyEvidence(db: DatabaseSync, { date, timezone }: ReviewDay): 
       delivered && "Ledger confirmed delivery.",
     ].filter(Boolean);
     return checked || feedback || failureKinds.length ? {
-      id: task, kind: "daily-task", text: lines.join("\n"), cross: failureKinds.length > 0 || !!feedback,
+      id: task, kind: checked && /cc[- ]?bot|night[- ]?bot|bot|小小鹏/i.test((scope ?? "") + " " + checked) &&
+        /deployed|roll(?:ed)? out|changed|updated|verified|上线|部署|更新|变更|修复|改为|生效/i.test(checked)
+        ? "daily-bot-change" : "daily-task", text: lines.join("\n"), cross: failureKinds.length > 0 || !!feedback,
       at: events.at(-1)?.at ?? "",
     } : undefined;
   }).filter(x=>x!==undefined);

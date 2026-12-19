@@ -10,8 +10,8 @@ import type { MemoryEntryUsage, MemoryUsage, MemoryUsageStore } from "./memory-u
 import { validBody,entryPath,lessonPath } from "./review.ts";
 import { memoryBodyGuidance } from "./memory-body-guidance.ts";
 
-export type RouterMemoryChange = { entry: string; text: string; replace?: string; revision?: string };
-export type WriteReceipt = {entry:string; status:"created"|"updated"|"unchanged"|"conflict"|"failed"|"rejected"; revision?:string};
+export type RouterMemoryChange = { entry: string; text: string; replace?: string; revision?: string; retire?: true };
+export type WriteReceipt = {entry:string; status:"created"|"updated"|"removed"|"unchanged"|"conflict"|"failed"|"rejected"; revision?:string};
 export const revisionOf = (text:string) => createHash("sha256").update(text).digest("hex");
 
 type SessionKnowledge = Pick<Options, "additionalDirectories" | "plugins" | "skills"> & {
@@ -231,7 +231,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
   }
 
   let indexTail: Promise<void> = Promise.resolve();
-  function refreshChangedMemory(files: ReadonlySet<string>) {
+  function refreshChangedMemory(files: ReadonlySet<string>, retired: ReadonlySet<string> = new Set()) {
     const next = indexTail.then(async () => {
       const grouped = new Map<string, Set<string>>();
       for (const file of files) {
@@ -274,19 +274,24 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
             return description ? start + description + link : line;
           });
           for (const category of touched) for (const path of grouped.get(category)!) {
-            if (linked.has(path)) continue;
+            if (linked.has(path) || retired.has(path)) continue;
             const entry = await entryHeader(path);
             updated = updated.trimEnd() + "\n- [" + escapeLabel(entry.summary ?? entry.title) + "](<" +
               markdownPath(relative(memoryEntriesDir, path).split(sep).join("/")) + ">)\n";
           }
+          if (retired.size) updated = updated.replace(links, (line, _start, _label, _link, target: string) => {
+            const path = markdownLinkTarget(target);
+            return path && retired.has(path) ? "" : line;
+          });
           if (updated !== content) await replaceFile(file, updated);
         }
       }
       let newIndex = false;
       for (const [category, paths] of grouped) {
-        if (indexedCategories.has(category)) continue;
+        if (indexedCategories.has(category) || [...paths].every(path => retired.has(path))) continue;
         const lines = ["# " + category, "", "> 分类索引", ""];
         for (const path of paths) {
+          if (retired.has(path)) continue;
           const entry = await entryHeader(path);
           lines.push("- [" + escapeLabel(entry.summary ?? entry.title) + "](<" +
             markdownPath(relative(memoryEntriesDir, path).split(sep).join("/")) + ">)");
@@ -347,7 +352,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
   const pendingMemory = new Map<string, RouterMemoryChange>();
   const rememberChanges = (changes: readonly RouterMemoryChange[]) => {
     for (const change of changes) {
-      if (!/^(?:categories\/[a-z0-9][a-z0-9_-]{0,79}\/entries\/|entries\/)?[a-z0-9][a-z0-9_-]{0,119}\.md$/.test(change.entry) || !change.text.trim()) continue;
+      if (!/^(?:categories\/[a-z0-9][a-z0-9_-]{0,79}\/entries\/|entries\/)?[a-z0-9][a-z0-9_-]{0,119}\.md$/.test(change.entry) || !(change.retire ? change.revision && !change.replace && entryPath.test(change.entry) && !change.entry.endsWith("-index.md") : change.text.trim())) continue;
       pendingMemory.set(JSON.stringify([change.entry, change.replace]), change);
     }
   };
@@ -371,6 +376,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
   async function writeStagedMemory(receipts: Map<string, WriteReceipt>) {
     if (!pendingMemory.size) return;
     const applied = new Map<string, string>();
+    const retired = new Set<string>();
     for (const [key, change] of pendingMemory) {
       const path = change.entry.includes("/") ? join(memoryDir, change.entry) : join(memoryEntriesDir, change.entry);
       try {
@@ -378,6 +384,14 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
         receipts.set(key, receipt);
         await checkPath(path);
         const before = await readFile(path,"utf8").catch(error=>{if(error.code!=="ENOENT")throw error;return undefined});
+        if (change.retire) {
+          if (before !== undefined && revisionOf(before) !== change.revision) {
+            receipt.status = "conflict"; pendingMemory.delete(key); continue;
+          }
+          if (before !== undefined) await unlink(path);
+          receipt.status = "removed";
+          retired.add(path); applied.set(key, path); continue;
+        }
         if(change.revision && (before===undefined || revisionOf(before)!==change.revision) && before?.trimEnd()!==change.text.trimEnd()) {
           receipt.status="conflict"; pendingMemory.delete(key); continue;
         }
@@ -423,7 +437,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
     }
     if (applied.size) {
       try {
-        await refreshChangedMemory(new Set(applied.values()));
+        await refreshChangedMemory(new Set(applied.values()), retired);
         for (const key of applied.keys()) pendingMemory.delete(key);
       } catch {
         for (const key of applied.keys()) receipts.get(key)!.status="failed";

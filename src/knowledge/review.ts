@@ -6,7 +6,7 @@ import { type Knowledge, revisionOf, type RouterMemoryChange, type WriteReceipt 
 import { sensitive, type Observation } from "./history.ts";
 
 export type Lesson = {
-  action: "create" | "update" | "merge" | "split";
+  action: "create" | "update" | "merge" | "split" | "retire";
   entry: string;
   content: string;
   evidenceRefs: string[];
@@ -17,7 +17,7 @@ type Decision = {
   use: "applied" | "ignored" | "missed" | "incorrect" | "incomplete" | "unknown";
   changes: Lesson[];
 };
-const schema = (refs: string[]) => ({
+const schema = (refs: string[], daily: boolean) => ({
   type: "object",
   required: ["outcome", "use", "changes"],
   additionalProperties: false,
@@ -31,7 +31,7 @@ const schema = (refs: string[]) => ({
         additionalProperties: false,
         required: ["action", "entry", "content", "evidenceRefs", "reason"],
         properties: {
-          action: { enum: ["create", "update", "merge", "split"] },
+          action: { enum: ["create", "update", "merge", "split", ...(daily ? ["retire"] : [])] },
           entry: {
             type: "string",
             description:
@@ -84,7 +84,7 @@ export function validBody(text: string) {
 export const lessonPath = (path:string) => path.replace(/^memory\//, "");
 export const entryPath = /^(?:categories\/[a-z0-9][a-z0-9_-]{0,79}\/entries|entries)\/[a-z0-9][a-z0-9_-]{0,119}\.md$/;
 
-export async function applyDecision(k: Knowledge, d: Decision, evidence: Observation[], reads: Map<string, string>) {
+export async function applyDecision(k: Knowledge, d: Decision, evidence: Observation[], reads: Map<string, string>, daily = false) {
   if (
     !d ||
     !["changes", "unchanged", "insufficient-evidence"].includes(d.outcome) ||
@@ -98,11 +98,13 @@ export async function applyDecision(k: Knowledge, d: Decision, evidence: Observa
     const { content, evidenceRefs, action } = change;
     const entry = lessonPath(change.entry);
     const revision = reads.get(entry);
+    const botChange = evidenceRefs.some(id => evidence.some(e => e.id === id && e.kind === "daily-bot-change"));
     if (
       !entryPath.test(entry) ||
       entry.endsWith("-index.md") ||
       seen.has(entry) ||
-      !validBody(content) ||
+      !(action === "retire" ? daily && botChange : validBody(content)) ||
+      (daily && new Set(evidenceRefs).size < 2 && (!["update", "retire"].includes(action) || !botChange)) ||
       !change.reason.trim() ||
       !evidenceRefs.length ||
       !evidenceRefs.every((id) => refs.has(id))
@@ -111,7 +113,7 @@ export async function applyDecision(k: Knowledge, d: Decision, evidence: Observa
     seen.add(entry);
     if (action === "create" ? revision || !entry.startsWith("categories/") : !revision)
       throw Error("unverified-target");
-    return { entry, text: content, revision };
+    return action === "retire" ? { entry, text: "", revision, retire: true as const } : { entry, text: content, revision };
   });
   if (d.changes.some((c) => ["split", "merge"].includes(c.action)) && updates.length < 2) throw Error("invalid-lesson");
   const results = updates.length ? await k.stageRouterMemory(updates) : [];
@@ -153,7 +155,7 @@ export async function reviewMemory(
       reviewScope: "memory",
       workspace: root,
       resources: { additionalDirectories: [root] },
-      guidance: guide + (daily ? "\nDaily cross-task synthesis: look for patterns in independent tasks, including what worked, avoidable rework and verified checks. Do not copy a work log or individual task result. Only propose a lasting difference in how comparable future tasks should be done, and cite evidence from at least two distinct task records for each change. If the existing entry already covers it, return unchanged. These records do not demonstrate later use; set use to unknown." : ""),
+      guidance: (daily ? guide.replace("Do not delete files.", "") + "\nDaily cross-task synthesis: cite at least two independent task records for new lessons, merges or splits. Also check only existing entries affected by verified changes to Bot code, runtime behavior or role prompts in today’s evidence. Skip that check if nothing changed; do not scan all entries or treat pending PRs, one-off failures or reported guesses as current behavior. For each affected entry, read the full body. Update it against an identified deployed version, verified behavior or current authorized setting; preserve still-useful historical clues and label their version. Retire only when primary evidence confirms the entire entry is obsolete and it has no remaining value. For retire, use the existing path and leave content fields empty. An authoritative record can suffice for a targeted correction or retirement; cite it and explain why. If no change is supported, return unchanged. Do not notify anyone. These records do not demonstrate later use; set use to unknown." : guide),
       maxTurns: 16,
       hooks: {
         PreToolUse: [
@@ -205,7 +207,7 @@ export async function reviewMemory(
           },
         ],
       },
-      outputFormat: { type: "json_schema", schema: schema(inputs.map((x) => x.id)) },
+      outputFormat: { type: "json_schema", schema: schema(inputs.map((x) => x.id), daily) },
     },
     {
       objective: daily ? "Synthesize reusable cross-task experience from the day’s recorded evidence." : "Review verified task evidence for reusable knowledge. Output the structured decision.",
@@ -230,8 +232,7 @@ export async function reviewMemory(
       ].join("\n\n"),
     })),
   };
-  if (daily && decision.changes.some(change=>new Set(change.evidenceRefs).size < 2)) throw Error("invalid-lesson");
-  const writes = await applyDecision(k, decision, inputs, reads);
+  const writes = await applyDecision(k, decision, inputs, reads, daily);
   const sources = new Map(inputs.map((e, i) => [e.id, evidence[i].id]));
   const references = decision.changes.map((c) => c.evidenceRefs.map((id) => sources.get(id)!));
   return {
