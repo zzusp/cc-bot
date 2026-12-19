@@ -58,5 +58,5 @@ test("a task continuation decision can read evidence without gaining execution t
   }
   const execution = buildSessionOptions({ ...base, role:"work", resume:"lead" });
   assert.ok(Array.isArray(execution.tools) && execution.tools.includes("Bash"));
-  assert.match(prompt("work"), /available authenticated Git or gh/);
+  assert.match(prompt("work"), /Capability is not authorization/);
 });
