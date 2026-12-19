@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createWebAPI } from "../src/console/web-api.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConsoleEvent } from "../src/console/index.ts";
@@ -50,4 +54,56 @@ test("SDK window sections exclude reserves, free space and deferred tools", () =
   ] } as SDKControlGetContextUsageResponse;
   assert.deepEqual(windowCategories(usage), [{ key: "messages", tokens: 11 }, { key: "systemTools", tokens: 5 }]);
   assert.deepEqual(windowCategories({...usage, totalTokens: 12}), []);
+});
+
+test("a task context window reads the latest saved Lead input after console history rotates", async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), "cc-context-history-"));
+  const history = new ConsoleHistory(":memory:");
+  t.after(async () => { history.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const sessionId = "17b397d1-eda5-44ba-912c-e231f2fa678a";
+  const foreignId = "17b397d1-eda5-44ba-912c-e231f2fa678b";
+  const taskRows = new Map([
+    ["old", {id: "old", sessions: {work: sessionId}}],
+    ["missing", {id: "missing", sessions: {work: foreignId}}],
+    ["never-started", {id: "never-started", sessions: {work: undefined}}]
+  ]);
+  const dir = join(dataDir, "claude", "projects", "fixture");
+  await mkdir(dir, { recursive: true });
+  const base = { id: "before-trim", at: "2026-12-14T01:00:00.000Z", kind: "session.context",
+    label: "SDK", role: "work" as const, taskId: "old",
+    contextWindow: { compactId: "latest", estimatedTokens: 222, maxTokens: 1000, autoCompactEnabled: true,
+      categories: [{ key: "messages", tokens: 222 }] } };
+  history.append([base, ...Array.from({length: 2_000}, (_, i) => ({
+    at: base.at, id: "other-" + i, role: "router" as const, kind: "tool.call", label: "Other"
+  }))]);
+  assert.equal(history.contextEvents("work", "old").length, 0);
+
+  const row = (id: string, timestamp: string, values: object, attrs: object = {}, model = "fixture") =>
+    JSON.stringify({type: "assistant", sessionId, timestamp, ...attrs, message:{id,model,usage:values,content:[{type:"text",text:"never projected"}]}}) + "\n";
+  const requestAt = "2026-12-14T00:59:00.000Z";
+  const recorded = {input_tokens: 12, cache_read_input_tokens: 34, cache_creation_input_tokens: 5, output_tokens: 99};
+  const later = "2026-12-14T01:00:00.000Z";
+  await writeFile(join(dir, sessionId + ".jsonl"), row("old-request", base.at, {...recorded,input_tokens: 10}) +
+    row("current-request", requestAt, recorded) +
+    row("foreign", later, recorded, {sessionId: foreignId}) + row("side", later, recorded, {isSidechain: true}) +
+    row("synthetic", later, recorded, {}, "<synthetic>") +
+    row("incomplete-counts", later, {input_tokens: 150}) + row("uncommitted", later, recorded).trimEnd());
+
+  const {api} = createWebAPI({ dataDir, workspace: dataDir, knowledge: { skillsDir: dataDir }, options: {env: {CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000"}},
+    adapters: [], ledger: {task: (id: string) => taskRows.get(id)}, history,
+  } as unknown as Parameters<typeof createWebAPI>[0]);
+  const get = async (path: string) => (await api({
+    method:"GET", path, query:new URLSearchParams(), base:"http://localhost", sessionId:"test", body:async()=>null,
+  }))?.value;
+  assert.deepEqual(await get("/tasks/old/context-window"), {
+    status:"ready", reason:undefined, basis:"last-provider-input", configuredSdkWindow:1000, tokens:51, requestAt
+  });
+  assert.deepEqual(await get("/tasks/missing/context-window"), {status:"unavailable", reason:undefined, configuredSdkWindow:1000});
+  assert.deepEqual(await get("/tasks/never-started/context-window"), {status:"unavailable", reason:"task-not-started", configuredSdkWindow:1000});
+  assert.deepEqual(await get("/router/context-window"), {status:"unavailable", reason:undefined, configuredSdkWindow:1000});
+  history.append([{...base, id:"after-trim"}]);
+  assert.deepEqual(await get("/tasks/old/context-window"), {
+    status:"ready", basis:"sdk-session-estimate", tokens:222, configuredSdkWindow:1000, sdkWindow:1000,
+    requestAt:base.at, categories:base.contextWindow.categories
+  });
 });

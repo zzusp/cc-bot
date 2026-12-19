@@ -2,7 +2,7 @@ import { workCompletion } from "../work-result.ts";
 import { createHash } from "node:crypto";
 import { open, readdir, lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { committedNativeUsage } from "./native-usage.ts";
+import { committedNativeUsage, latestCommittedInput } from "./native-usage.ts";
 import { routerPublicationPrefix } from "../turn.ts";
 import { channelOrigin, noticeOrigin, type RouterOrigin } from "./router-origin.ts";
 
@@ -77,6 +77,16 @@ export async function nativeTranscriptPath(dataDir: string, sessionId: string) {
     });
     if (f?.isFile()) return path;
   }
+}
+
+export async function nativeSessionLastInput(dataDir: string, sessionId: string) {
+  const path = await nativeTranscriptPath(dataDir, sessionId);
+  if (!path) return;
+  const handle = await open(path, "r");
+  try {
+    const stat = await handle.stat();
+    if (stat.isFile()) return await latestCommittedInput(handle, stat.size, sessionId);
+  } finally { await handle.close(); }
 }
 
 /** Recover a lost result only from a native Lead draft also recorded by its Review receiver. */

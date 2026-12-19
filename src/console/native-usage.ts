@@ -80,6 +80,33 @@ async function committedEnd(file: FileHandle, start: number, end: number) {
   return start;
 }
 
+// This is one recorded request, not the session aggregate. Keep the read
+// bounded to the size of a transcript page and ignore uncommitted tail data.
+export async function latestCommittedInput(file: FileHandle, size: number, sessionId: string) {
+  const start = Math.max(0, size - 2 * 1024 * 1024);
+  if (start >= size) return;
+  const buffer = Buffer.allocUnsafe(size - start);
+  const {bytesRead} = await file.read(buffer, 0, buffer.length, start);
+  if (bytesRead !== buffer.length) return;
+  const begin = start === 0 ? 0 : buffer.indexOf(10) + 1;
+  const end = buffer.lastIndexOf(10);
+  if ((start > 0 && begin === 0) || end < begin) return;
+  const lines = buffer.toString("utf8", begin, end).split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let row: { type?: string; sessionId?: string; isSidechain?: boolean; timestamp?: string;
+      message?: { id?: unknown; model?: unknown; usage?: Record<string, unknown> } } | null;
+    try { row = JSON.parse(lines[i]!); } catch { continue; }
+    if (row?.type !== "assistant" || row.sessionId !== sessionId || row.isSidechain ||
+        typeof row.message?.id !== "string" || !row.message.id.trim() || row.message.model === "<synthetic>" ||
+        typeof row.timestamp !== "string" || !Number.isFinite(Date.parse(row.timestamp))) continue;
+    const {usage} = row.message;
+    const values = [usage?.[fields.input], usage?.[fields.cacheRead], usage?.[fields.cacheWrite]];
+    if (!values.every(knownCount)) continue;
+    const tokens = values.reduce((total, value) => total + value, 0);
+    if (Number.isSafeInteger(tokens) && tokens > 0) return {tokens, requestAt: row.timestamp};
+  }
+}
+
 /** Usage belongs to one persisted Lead session, independent of the displayed history page. */
 export function committedNativeUsage(path: string, file: FileHandle, stat: Stats, sessionId: string):
   Promise<NativeTokenUsage | undefined> {

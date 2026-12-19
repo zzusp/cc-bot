@@ -16,11 +16,12 @@ const compact = (n: number) => n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M
 export function ContextWindow({snapshot, loading, task = false, collapsible = false}: {snapshot?: ContextWindowSnapshot; loading: boolean; task?: boolean; collapsible?: boolean}) {
   const [open,setOpen]=useState(()=>collapsible && typeof globalThis.matchMedia === 'function' && globalThis.matchMedia('(min-width: 1150px)').matches);
   const total = snapshot?.tokens, window = snapshot?.contextWindow;
+  const historicalInput = task && snapshot?.basis === "last-provider-input";
   const sdk = snapshot?.basis === "last-provider-input" || snapshot?.basis === 'sdk-session-estimate';
   const sdkWindow = snapshot?.configuredSdkWindow ?? snapshot?.sdkWindow;
   const committed = task && snapshot?.basis === 'pi-committed-context-estimate';
   const hasReportedWindow = !sdk && Number.isSafeInteger(window) && window! > 0;
-  const displayWindow = hasReportedWindow ? window : sdk && Number.isSafeInteger(sdkWindow) && sdkWindow! > 0 ? sdkWindow : undefined;
+  const displayWindow = historicalInput ? undefined : hasReportedWindow ? window : sdk && Number.isSafeInteger(sdkWindow) && sdkWindow! > 0 ? sdkWindow : undefined;
   const hasWindow = displayWindow !== undefined;
   const ready = snapshot?.status === 'ready' && Number.isSafeInteger(total) && total! > 0 && (hasWindow || committed || sdk);
   const categories = ready ? snapshot.categories ?? [] : [];
@@ -42,11 +43,11 @@ export function ContextWindow({snapshot, loading, task = false, collapsible = fa
   const percent = (n: number) => `${(n / displayWindow! * 100).toFixed(1)}%`;
   const caption = <span className="context-window-summary" title={exact}>{valid ? `${compact(total!)}${displayWindow ? ` / ${compact(displayWindow)}` : ' tokens'}` : '—'}</span>;
   const content = <>
-    {valid && (hasWindow || sdk && rows.length > 0) && <div className="context-window-bar" role="img" aria-label={hasWindow ? `上下文占用 ${percent(total!)}，可用 ${percent(available)}` : "已用上下文构成"}>
+    {valid && !historicalInput && (hasWindow || sdk && rows.length > 0) && <div className="context-window-bar" role="img" aria-label={hasWindow ? `上下文占用 ${percent(total!)}，可用 ${percent(available)}` : "已用上下文构成"}>
           {rows.map((row,index) => <i key={`${row.key}-${index}`} className={`context-color-${row.key}`} style={{width:`${row.tokens / Math.max(displayWindow ?? total!, total!) * 100}%`}}/>)}
         </div>}
     <div>
-      {valid ? <div className="context-window-legend">
+      {valid && historicalInput ? <p className="context-window-estimate">最近一次记录的输入，不含分类明细</p> : valid ? <div className="context-window-legend">
         {rows.map((row,index) => <div className="context-window-row" key={`${row.key}-${index}`}><i className={`context-color-${row.key}`}/><span>{kinds[row.key as keyof typeof kinds]}</span><span className="context-window-tokens">{compact(row.tokens)}</span><span className="context-window-percent">{hasWindow ? percent(row.tokens) : ''}</span></div>)}
         {hasWindow && <div className="context-window-row"><i className="context-color-available"/><span>可用空间</span><span className="context-window-tokens">{compact(available)}</span><span className="context-window-percent">{percent(available)}</span></div>}
       </div> : <p className="rail-empty">{loading ? '读取中…' : '暂无可靠的上下文计数'}{!loading && snapshot?.status === 'unavailable' && snapshot.reason && Object.hasOwn(unavailableDetails, snapshot.reason) && <><br/>{unavailableDetails[snapshot.reason]}</>}</p>}

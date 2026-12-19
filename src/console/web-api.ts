@@ -18,7 +18,7 @@ import type { Task } from "../ledger/types.ts";
 import type { ConsoleEvent } from "./index.ts";
 import type { ConsoleHistory } from "./history.ts";
 import { routerOriginLabel, type RouterOrigin } from "./router-origin.ts";
-import { nativeSessionPage } from "./web-sessions.ts";
+import { nativeSessionPage, nativeSessionLastInput } from "./web-sessions.ts";
 import { attachmentKey } from "../channels/material.ts";
 import type { openModelSettings } from "./model-settings.ts";
 import { createWebSettings } from "./web-settings.ts";
@@ -242,9 +242,13 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
   };
   const operator = options.env?.CC_BOT_CONSOLE_OPERATOR || "Operator";
   const taskAt = (id: string) => ledger.task(decodeURIComponent(id)) ?? webError(404, "TASK_NOT_FOUND");
-  const contexts = (scope: "router" | "work", task?: Task) => {
-    return projectContextWindow(history.contextEvents(scope, task?.id), task && !task.sessions.work ? "task-not-started" : undefined,
+  const contexts = async (scope: "router" | "work", task?: Task) => {
+    const live = projectContextWindow(history.contextEvents(scope, task?.id), task && !task.sessions.work ? "task-not-started" : undefined,
       (modelSettings?.forRole(scope).env ?? options.env ?? process.env).CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+    const sessionId = task?.sessions.work;
+    if (live.status !== "unavailable" || !sessionId) return live;
+    const recorded = await nativeSessionLastInput(dataDir, sessionId).catch(() => undefined);
+    return recorded ? { ...live, status: "ready", basis: "last-provider-input", ...recorded } : live;
   };
   const webapi: WebAPI = async request => {
     const { path, query, method, body, sessionId } = request;
@@ -285,13 +289,13 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const task = taskAt(taskRow[1]!);
       switch (taskRow[2]) {
         case undefined: return ok(project(task, history.leadExecutionMilliseconds(task.id)));
-        case "context-window": return ok(contexts("work", task));
+        case "context-window": return ok(await contexts("work", task));
         case "learning": return ok({ status: "unavailable", reason: "CC_SDK_LEARNING_PROVENANCE_UNAVAILABLE", reviews: null, changes: null });
         case "session": return ok(await session(task));
         case "executions": return ok(page(ledger.events(task.id).filter(event => event.kind === "work-complete" || event.kind === "review").map(event => ({ id: event.id, kind: event.kind, at: event.at, sessionId: event.sessionId })), offset, limit));
       }
     }
-    if (get && path === "/router/context-window") return ok(contexts("router"));
+    if (get && path === "/router/context-window") return ok(await contexts("router"));
     if (get && path === "/router/session") return ok(await session());
     if (get && path === "/router/inbox-summary") {
       const { items, counts, total } = channels.store.consoleInbox(offset, limit, query.get("status"));
