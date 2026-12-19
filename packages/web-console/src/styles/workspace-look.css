@@ -17,6 +17,9 @@
   --workspace-ink:var(--board-text);
 }
 .app-shell.workspace-shell { gap:0; padding:clamp(8px, 1.55vw, 24px); background:var(--workspace-chrome); }
+@media (min-width:1024px) {
+  .app-shell.workspace-shell { padding-inline-start:8px; }
+}
 .workspace-shell .desktop-sidebar { width:218px; padding:18px 13px 13px; background:transparent; box-shadow:none; }
 .workspace-shell .nav-dialog > .sidebar { background:var(--workspace-chrome); }
 .workspace-shell .primary-nav a, .workspace-shell .sidebar-history a { border-radius:9px; }
@@ -62,13 +65,6 @@
   border-color:var(--workspace-rule); border-radius:14px; background:var(--workspace-paper); box-shadow:none;
 }
 .workspace-shell .channel-card.selected { border-color:var(--board-focus); background:var(--workspace-chrome); }
-.workspace-shell .task-workspace > .conversation-page { background:var(--workspace-paper); border-radius:0; }
-.workspace-shell .task-info-rail { border-radius:0; border-inline-start:1px solid var(--workspace-rule); background:var(--workspace-chrome); }
-.workspace-shell .task-info-rail .detail-section { background:var(--workspace-paper); border-color:var(--workspace-rule); }
-@media (max-width:760px) {
-  .workspace-shell .task-info-rail { border-inline-start:0; border-block-start:1px solid var(--workspace-rule); }
-}
-
 .settings-modal { border-radius:var(--workspace-radius); background:var(--workspace-paper); border-color:var(--workspace-rule); }
 .settings-modal .settings-sidebar { background:var(--workspace-chrome); }
 .settings-modal .settings-panels { background:var(--workspace-paper); }
@@ -139,14 +135,9 @@
   margin:4px 0 3px; padding:2px 4px; background:var(--workspace-paper); border-color:var(--workspace-rule);
 }
 .workspace-shell .execution-transcript .pi-web-tool-card .pi-web-tool-footer { display:none; }
-.workspace-shell .execution-transcript .pi-web-tool-card .tool-part + .tool-part { border-block-start:1px solid var(--workspace-rule); }
-.workspace-shell .execution-transcript .pi-web-tool-card .tool-part > .tool-part-label {
-  position:static; width:auto; height:auto; margin:0 0 4px; clip:auto; clip-path:none; white-space:normal;
-  color:var(--board-muted); font-size:11px; line-height:1.5; font-weight:600;
-}
 .workspace-shell .execution-transcript .pi-tool-body :is(.pi-read-output,.pi-plain-output) { background:var(--workspace-chrome); border-radius:7px; }
 
-.tasks-page .task-status-tabs { position:relative; isolation:isolate; }
+.tasks-page .task-status-tabs { position:relative; isolation:isolate; column-gap:0; }
 .tasks-page .task-status-tabs > a { position:relative; z-index:1; }
 .workspace-shell .tasks-page .task-status-tabs:has(> .task-status-indicator) > a[aria-current="page"] {
   background:transparent; border-color:transparent; box-shadow:none;
@@ -160,3 +151,25 @@
 @media (forced-colors: active) {
   .workspace-shell .tasks-page .task-status-tabs:has(> .task-status-indicator) > a[aria-current="page"] { border-color:Highlight; }
 }
+
+.execution-header-slot { display:flex; min-width:0; max-width:100%; }
+.execution-header-tools { display:flex; min-width:0; gap:8px; align-items:center; }
+.execution-header-search { min-width:0; display:contents; }
+.execution-header-search:has(> .execution-search) { display:block; width:min(300px, 52vw); }
+.execution-header-search > .board-icon-button { border-radius:999px; background:var(--workspace-chrome); gap:6px; padding-inline:10px; width:auto; }
+.execution-header-search > .board-icon-button::after { content:"搜索会话"; font-size:12px; }
+.execution-header-search[data-task] > .board-icon-button::after { content:"搜索记录"; }
+.execution-header-search .execution-search .search-field { border-radius:999px; }
+@media (max-width:520px) {
+  .execution-header-search > .board-icon-button::after { content:none; }
+  .execution-header-search:has(> .execution-search) { width:min(220px, 57vw); }
+}
+
+.workspace-shell .execution-transcript .pi-web-tool-card > .tool-trace-raw {
+  padding:8px 10px; background:var(--workspace-chrome);
+}
+.workspace-shell .execution-transcript .tool-trace-raw .tool-content {
+  margin:0; padding:0; white-space:pre-wrap; overflow-wrap:anywhere;
+  max-height:320px; overflow:auto; background:transparent; border:0; font-size:12px;
+}
+.workspace-shell .execution-transcript .tool-trace-raw > * + * { margin-top:6px; }

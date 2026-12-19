@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {createPortal} from 'react-dom';
+import {ExecutionHeaderTools} from './components/ExecutionHeaderTools';
 import {useResource} from './hooks';
 import {ContextWindow, type ContextWindowSnapshot} from './components/ContextWindow';
 import './styles/activity-panel.css';
@@ -12,10 +12,7 @@ export default function RouterPage({headerTools}: {headerTools: HTMLElement | nu
   const [sync,setSync]=useState<HTMLDivElement|null>(null);
   const context=useResource<ContextWindowSnapshot>('/router/context-window',15000,{pauseWhenHidden:true});
   return <section className="router-workspace" aria-label="Router 会话">
-    {headerTools && createPortal(<div className="router-tools">
-      <div ref={setSync} className="execution-sync-status" role="status" />
-      <div ref={setSearch} className="router-search-slot" />
-    </div>,headerTools)}
+    <ExecutionHeaderTools target={headerTools} search={setSearch} sync={setSync}/>
     <aside className="router-context-float">
       <ContextWindow snapshot={context.error?undefined:context.data??undefined} loading={context.loading} collapsible />
     </aside>

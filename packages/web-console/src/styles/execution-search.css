@@ -7,26 +7,6 @@
 .execution-search-count { color: var(--board-muted); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .execution-search .search-field .board-icon-button { flex: none; width: 26px; height: 26px; }
 .execution-search-owner > .execution-search { padding: 8px 16px; }
-.task-panel-tools .conversation-search-slot:has(> .execution-search) { display: block; flex: 0 1 342px; min-width: 0; }
-.task-panel-tools:has(.execution-search) { width: min(380px, calc(100% - 32px)); }
-.task-panel-tools:has(.execution-search) .topbar-actions { display: flex; justify-content: flex-end; }
-.task-panel-tools:has(.execution-search) .topbar-actions > .board-icon-button { flex-shrink: 0; }
-
-.task-dialogue .execution-search-owner { min-height: 44px; }
-@container execution-canvas (width < 1496px) {
-  .task-dialogue .execution-history:has(> .execution-search-owner) > .execution-todos {
-    inset-inline-end: calc(24px + 2 * var(--board-control-height));
-    max-width: calc(100% - 40px - 2 * var(--board-control-height));
-  }
-}
-@container execution-canvas (width < 840px) {
-  .task-workspace:has(.execution-search) .task-dialogue .execution-todos { visibility: hidden; }
-}
-.task-workspace > .conversation-page { container: task-search-canvas / inline-size; }
-@container task-search-canvas (width < 450px) {
-  .task-panel-tools:has(.execution-search) { inset-inline-start: 12px; width: auto; }
-}
-
 .execution-transcript [data-execution-search-match] {
   outline: 2px solid var(--board-focus);
   outline-offset: 3px;

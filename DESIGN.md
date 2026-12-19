@@ -2,7 +2,7 @@
 
 ## Shared workspace
 
-Authenticated pages use one quiet light shell: pale gray navigation, neutral rounded selection, an upward account menu and a white rounded content canvas. Forms, filters, tables and task details keep their existing controls and scroll ownership. Share the quiet expandable tool trace across execution readers; settings and sign-in use the same surface palette without changing their workflows. Dark mode retains the existing theme.
+Authenticated pages use one quiet light shell: pale gray navigation, neutral rounded selection, an upward account menu and a white rounded content canvas. Forms, filters, tables and task details keep their existing controls and scroll ownership. Task details use the same page-header search as Router and a floating information card on the white canvas; narrow screens show the collapsible card above the transcript. Share the quiet expandable tool trace across execution readers, with raw visible records in one panel; settings and sign-in use the same surface palette without changing their workflows. Dark mode retains the existing theme.
 
 ## Router conversation
 

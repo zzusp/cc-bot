@@ -379,7 +379,16 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
         </span>}
         <PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} />
       </summary>
-      {(opened || open) && <div className="pi-tool-body pi-specialized-tool">
+      {(opened || open) && <div className={compact ? "pi-tool-body tool-trace-raw" : "pi-tool-body pi-specialized-tool"}>
+        {compact ? <>
+          {inputNotice ? <ToolDetailState phase="input" text={inputNotice} /> : item.call && <MessageBody message={item.call} history={history} plain onUnavailable={()=>unavailable(item.call!.id)}/>}
+          {outputs.map(output=>{
+            const notice=toolDetailNotice('output',output);
+            return notice ? <ToolDetailState key={output.id} phase="output" text={notice}/> :
+              <MessageBody key={output.id} message={output} history={history} plain onUnavailable={()=>unavailable(output.id)}/>;
+          })}
+          {outputNotice && <ToolDetailState phase="output" text={outputNotice}/>}
+        </> : <>
         {shell && <div className="pi-web-tool-body-title">Shell</div>}
         {!inputRepresented && <section className="tool-part">{inputNotice ? <ToolDetailState phase="input" text={inputNotice} /> : item.call && <><p className="sr-only tool-part-label">输入</p><MessageBody message={item.call} history={history} plain formatText={(text, offset) => nativeTool ? plainOutputPresentation(text) : hasSpecializedToolContent(name)
           ? <SpecializedToolContent toolName={name} phase="input" text={offset === 0 ? residentInput ?? text : text} offset={offset} status={item.call?.status} complete={wholeToolMessage(item.call)} todoRecorded={todoRecorded} />
@@ -390,6 +399,7 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
         })}
         {outputNotice && <section className="tool-part"><ToolDetailState phase="output" text={outputNotice} /></section>}
         <div className="pi-web-tool-footer"><span className={statusClass}>{statusIcon && <PiIcon path={statusIcon} size={13} />}<span className="pi-tool-state">{label}</span></span></div>
+        </>}
       </div>}
     </details>
   </article>;

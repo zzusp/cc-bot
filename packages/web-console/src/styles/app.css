@@ -555,14 +555,6 @@ html, body, #root { width: 100%; min-width: 0; }
 .settings-page > .settings-card, .settings-page > .settings-grid { max-width: 1100px; margin-inline: auto; }
 .feedback-page > .settings-card { max-width: 1000px; margin-inline: auto; }
 .chat-panel { position: relative; }
-.task-panel-tools { position: absolute; top: 8px; right: 16px; }
-.task-panel-tools .conversation-search-slot { display: contents; }
-.task-panel-tools .execution-sync-status { margin-inline-end: 6px; }
-@media (max-width: 520px) {
-  .task-panel-tools { right: 12px; }
-  .task-panel-tools .conversation-search-slot > .board-icon-button { width: 30px; height: 32px; }
-}
-
 .chat-panel .message-column { padding-top: 16px; }
 .chat-panel .transcript { scroll-padding-top: 0; }
 @media (max-width: 760px) { .main-frame { --content-inset: 16px; } }
