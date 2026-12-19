@@ -8,7 +8,6 @@
 .evolution-metrics dt { color: var(--board-muted); font-size: 12px; }
 .evolution-metrics dd { margin: 6px 0 0; font-size: 24px; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .evolution-library { border: 1px solid var(--board-border); border-radius: 14px; background: var(--board-surface); min-width: 0; overflow: clip; }
-.evolution-list-toolbar { min-height: 56px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--board-border); }
 .evolution-category { display: inline-flex; align-items: center; gap: 8px; color: var(--board-muted); font-size: 12px; max-width: 100%; }
 .evolution-category select { min-width: 0; max-width: 100%; padding: 6px 8px; border: 1px solid var(--board-border); border-radius: 6px; background: var(--board-surface); color: var(--board-text); font: inherit; }
 
@@ -68,7 +67,6 @@
 .evolution-source dd { margin: 0; overflow-wrap: anywhere; }
 .evolution-location { overflow-wrap: anywhere; font-family: var(--board-mono); font-size: 11px; }
 .evolution-update-hint { display: block; font-size: 11px; line-height: 18px; color: var(--board-info); }
-.evolution-list-body > .pagination { margin: 0; padding: 10px 16px; border-top: 1px solid var(--board-border); }
 @media (max-width: 1100px) {
   .evolution-col-last-used, .evolution-col-updated { width: 150px; }
   .evolution-table th, .evolution-table td { padding-left: 12px; padding-right: 12px; }
@@ -77,7 +75,6 @@
 @media (max-width: 760px) {
   .evolution-summary { grid-template-columns: minmax(0, 1fr); }
   .evolution-card { padding: 18px; }
-  .evolution-list-toolbar { padding: 8px 12px; }
   .evolution-category { display: inline-flex; align-items: center; gap: 8px; color: var(--board-muted); font-size: 12px; max-width: 100%; }
 .evolution-category select { min-width: 0; max-width: 100%; padding: 6px 8px; border: 1px solid var(--board-border); border-radius: 6px; background: var(--board-surface); color: var(--board-text); font: inherit; }
 
@@ -98,10 +95,9 @@
   .evolution-use-counts dd { font-size: 11px; }
   .evolution-table .evolution-temperature-cell, .evolution-table .evolution-usage-cell, .evolution-table .evolution-last-used-cell, .evolution-table .evolution-updated-cell { grid-column: 1; padding-left: 28px; margin-top: 2px; font-size: 11px; }
   .evolution-time-label { display: inline; margin-right: 8px; }
-  .evolution-list-body > .pagination { padding: 10px 12px; }
 }
 
-.evolution-library[hidden] { display: none; }
+.evolution-page > .list-toolbar[hidden], .evolution-library[hidden] { display: none; }
 .evolution-content { min-width: 0; border: 1px solid var(--board-border); border-radius: var(--board-radius-card); padding: 0; margin: 0; background: var(--board-surface); }
 .evolution-reader-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 20px 0; }
 .evolution-content-heading { padding: 24px 32px 18px; }

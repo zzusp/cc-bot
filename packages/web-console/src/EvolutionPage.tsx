@@ -5,6 +5,7 @@ import { RiBookOpenLine, RiBrainLine, RiRefreshLine } from '@remixicon/react';
 import { ApiError, EVOLUTION_SNAPSHOT_TIMEOUT_MS, type Evolution, type EvolutionItem, type EvolutionReady } from './api';
 import { dateTime, navigate, useResource } from './hooks';
 import { Button, EmptyState } from './components/BoardPrimitives';
+import { SlidingFilterNav } from './components/SlidingFilterNav';
 import { Loading, Notice, Pagination } from './components/Shared';
 import './styles/evolution.css';
 
@@ -89,11 +90,12 @@ export default function EvolutionPage({ route }: { route: URL }) {
   return <div className="page-content evolution-page">
     {selected && <EvolutionContent key={`${selected.id}:${selected.revision}`} item={selected} onClose={closeContent} onRefreshList={refreshList} />}
     <div hidden={!!selected}>{summary && <UsageSummary data={summary} />}</div>
+    <div className="list-toolbar" hidden={!!selected}>
+      <SlidingFilterNav label="自进化记录类型" active={kind} controls="evolution-list-body"
+        items={[[ 'contact','联系人' ],[ 'memory','记忆' ],[ 'skill','Skills' ]].map(([value,label])=>({value,label,href:'#/evolution?kind='+value+sortQuery}))}/>
+      <EvolutionListActions cache={summary?.cache} sessionsRead={summary?.usageCoverage?.sessionsRead} loading={query.loading} onRefresh={refreshList}/>
+    </div>
     <section className="evolution-library" aria-label="联系人、记忆与技能条目" hidden={!!selected}>
-      <div className="evolution-list-toolbar">
-        <nav className="filter-tabs" aria-label="自进化记录类型">{[['contact', '联系人'], ['memory', '记忆'], ['skill', 'Skills']].map(([value, label]) => <a key={value} href={`#/evolution?kind=${value}${sortQuery}`} aria-current={kind === value ? 'page' : undefined} aria-controls="evolution-list-body">{label}</a>)}</nav>
-        <EvolutionListActions cache={summary?.cache} sessionsRead={summary?.usageCoverage?.sessionsRead} loading={query.loading} onRefresh={refreshList} />
-      </div>
       <div ref={body} id="evolution-list-body" className="evolution-list-body" aria-busy={query.loading} style={!ready && query.loading ? {minHeight: bodyHeight.current} : undefined}>
         {!selected && query.error && <Notice error={query.error} stale={!!ready || !!summary} onRetry={query.refresh} />}
         {!data && query.loading ? <div className="evolution-pending"><Loading>正在读取自进化记录…</Loading></div>
@@ -102,9 +104,9 @@ export default function EvolutionPage({ route }: { route: URL }) {
             {kind === 'skill' && ready.skills.inventoryComplete === false && <p className="evolution-list-notice" role="status">技能盘点不完整：{ready.skills.inventoryIssues?.join('；') || '部分资源不可读'}</p>}
             {!ready.items.length ? <EmptyState title={offset ? '这一页已没有记录' : kind === 'contact' ? '暂无联系人' : '暂无自进化记录'} action={offset ? <Button variant="secondary" onClick={() => changePage(0)}>返回第一页</Button> : undefined} />
               : <EvolutionEntryList kind={kind} sort={sort} direction={direction} onSort={next => navigate(`/evolution?kind=${kind}&sort=${next}&direction=${next === sort && direction === 'desc' ? 'asc' : 'desc'}`)} items={ready.items} onView={(item, button) => { opener.current = button; setSelection({item, route: route.search}); }} />}
-            <Pagination pageSize={10} offset={offset} total={ready.total} nextOffset={ready.nextOffset} onPage={changePage} loading={query.loading} />
           </>}
       </div>
     </section>
+    {!selected && ready && <Pagination pageSize={10} offset={offset} total={ready.total} nextOffset={ready.nextOffset} onPage={changePage} loading={query.loading} />}
   </div>;
 }

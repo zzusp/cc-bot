@@ -7,7 +7,7 @@ import { useResource } from './hooks';
 import { useChannelMessages } from './useChannelMessages';
 import { channelHealthPresentation, channelRecoveryError } from './channel-health';
 import { channelPath } from './channel-url';
-import { ingressAction, ingressUnavailable, validChannelIngress } from './channel-ingress';
+import { ingressAction, ingressMenuDescription, ingressUnavailable, validChannelIngress } from './channel-ingress';
 import { validDingtalkCreated, channelApplicationText } from './channel-response';
 import { ChannelRemovalDialog, type ChannelRemovalRequest } from './components/ChannelRemovalDialog';
 import { ChannelIngressDialog, type ChannelIngressRequest } from './components/ChannelIngressDialog';
@@ -203,7 +203,7 @@ function ChannelConfiguration({ onSaved, channelId, onDelete, onIngress, ingress
   const reset = () => { setDraft(emptyChannel()); setErrors({}); setError(null); setFeedback(''); setSaved(false); setUnknownSave(null); };
   return <>
     {editing ? <ActionMenu label={`渠道操作：${channelId}`} actions={[{ label: '编辑配置', onSelect: openDialog, disabled: !managed && channelStatus?.configurationSource === 'runtime' },
-      ...(onIngress && channelStatus ? [{ label: ingressPending ? '核对接收状态' : ingressAction(channelStatus), onSelect: onIngress, disabled: !ingressPending && !!ingressUnavailable(channelStatus), description: managed ? undefined : ingressPending ? '上次操作结果未确认，只读核对后才能继续。' : ingressUnavailable(channelStatus) }] : []),
+      ...(onIngress && channelStatus ? [{ label: ingressPending ? '核对接收状态' : ingressAction(channelStatus), onSelect: onIngress, disabled: !ingressPending && !!ingressUnavailable(channelStatus), description: managed ? undefined : ingressPending ? '上次操作结果未确认，只读核对后才能继续。' : ingressMenuDescription(channelStatus) }] : []),
       ...(fallbackAction ? [fallbackAction] : []),
       ...(onDelete || managed ? [{ label: '删除渠道', onSelect: onDelete ?? (() => {}), danger: true, disabled: managed || channelStatus?.configurationSource === 'runtime' }] : [])]} />
       : <button ref={addTriggerRef} type="button" className="channel-card channel-card--add" aria-haspopup="dialog" onClick={event => openDialog(event.currentTarget)}>
@@ -441,7 +441,7 @@ export default function ChannelsPage({ id, initialChannel, onConversationRenamed
         : item.type === 'dingtalk-dws'
         ? <ChannelConfiguration channelId={item.channelId} channelStatus={item} fallbackAction={fallbackAction(item.channelId)} onSaved={channels.refresh} onDelete={trigger => setRemovalRequest({ item, trigger })} onIngress={trigger => setIngressRequest({ item, trigger })} ingressPending={pendingIngress.has(item.channelId)} />
         : <ActionMenu label={`渠道操作：${item.channelId}`} actions={[
-          { label: pendingIngress.has(item.channelId) ? '核对接收状态' : ingressAction(item), disabled: !pendingIngress.has(item.channelId) && !!ingressUnavailable(item), description: pendingIngress.has(item.channelId) ? '上次操作结果未确认，只读核对后才能继续。' : ingressUnavailable(item), onSelect: trigger => setIngressRequest({ item, trigger }) },
+          { label: pendingIngress.has(item.channelId) ? '核对接收状态' : ingressAction(item), disabled: !pendingIngress.has(item.channelId) && !!ingressUnavailable(item), description: pendingIngress.has(item.channelId) ? '上次操作结果未确认，只读核对后才能继续。' : ingressMenuDescription(item), onSelect: trigger => setIngressRequest({ item, trigger }) },
           { label: '编辑会话名称', disabled: !own.length, description: !conversations.data ? '会话列表暂不可用。' : undefined, onSelect: trigger => { if (trigger && own.length) setRename({ item: own[0], choices: own.length > 1 ? own : undefined, trigger }); } },
           fallbackAction(item.channelId),
           { label: '删除渠道', danger: true, disabled: item.configurationSource === 'runtime', onSelect: trigger => setRemovalRequest({ item, trigger }) }]} />}</div>}

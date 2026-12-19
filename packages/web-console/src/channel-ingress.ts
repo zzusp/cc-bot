@@ -7,11 +7,16 @@ export function validChannelIngress(value: ChannelIngress | undefined): value is
     ['paused', 'pausing', 'receiving', 'recovering', 'error', 'unavailable'].includes(value.state) &&
     (value.errorCode === null || typeof value.errorCode === 'string');
 }
+const ingressUnsupported = '此渠道未声明暂停接收能力。';
 export function ingressUnavailable(item: Channel) {
-  if (!validChannelIngress(item.ingress) || !item.ingress.supported || item.ingress.backfill === null) return '此渠道未声明暂停接收能力。';
+  if (!validChannelIngress(item.ingress) || !item.ingress.supported || item.ingress.backfill === null) return ingressUnsupported;
   if (!item.ingress.available) return '当前接入不可操作，请先核对渠道运行状态。';
   if (!validChannelVersion(item.savedVersion)) return '缺少有效配置版本，请刷新渠道列表。';
   return '';
+}
+export function ingressMenuDescription(item: Channel) {
+  const reason = ingressUnavailable(item);
+  return reason === ingressUnsupported ? undefined : reason;
 }
 export const ingressAction = (item: Channel) => item.ingress?.state === 'error' ? (item.ingress.requestedPaused ? '重试暂停接收' : '重试恢复接收')
   : item.ingress?.requestedPaused ? '恢复接收' : '暂停接收';

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RiArrowRightLine } from '@remixicon/react';
 import { ApiError, type Page, type Task } from './api';
 import { dateTime, navigate, textOf, useResource } from './hooks';
@@ -6,6 +6,7 @@ import { Button, EmptyState } from './components/BoardPrimitives';
 import { Loading, Notice, Pagination, Search } from './components/Shared';
 import { ConversationFrame } from './components/ConversationFrame';
 import { ExecutionHistory } from './components/ExecutionHistory';
+import { SlidingFilterNav } from './components/SlidingFilterNav';
 import { ExecutionHeaderTools } from './components/ExecutionHeaderTools';
 import { ExecutionSearchToolbar } from './components/ExecutionSearch';
 import { taskDurationText } from './task-duration';
@@ -19,33 +20,6 @@ const taskListFilters = [
   ['', '全部'], ['progressing', '执行中'], ['follow-up', '等待中'], ['finished', '已完成'],
 ] as const;
 const legacyTaskFilters = new Map([['running', 'progressing'], ['queued', 'not-running'], ['interrupted', 'follow-up'], ['attention', 'follow-up'], ['delivered', 'finished'], ['closed', 'finished']]);
-
-function TaskStatusTabs({state}: {state: string}) {
-  const nav = useRef<HTMLElement>(null);
-  const [position,setPosition] = useState<{x:number;y:number;width:number;height:number} | null>(null);
-  useLayoutEffect(() => {
-    const element=nav.current;
-    const active=element?.querySelector<HTMLAnchorElement>('a[aria-current="page"]');
-    if (!element || !active) {setPosition(null); return;}
-    const measure=()=>{
-      const next={x:active.offsetLeft,y:active.offsetTop,width:active.offsetWidth,height:active.offsetHeight};
-      setPosition(previous=>previous && previous.x===next.x && previous.y===next.y
-        && previous.width===next.width && previous.height===next.height ? previous : next);
-    };
-    measure();
-    const observer=new ResizeObserver(measure);
-    observer.observe(element);
-    element.querySelectorAll('a').forEach(link=>observer.observe(link));
-    return ()=>observer.disconnect();
-  },[state]);
-  return <nav ref={nav} className="filter-tabs task-status-tabs" aria-label="任务状态">
-    {position && <span className="task-status-indicator" aria-hidden="true" style={{
-      transform:'translate(' + position.x + 'px, ' + position.y + 'px)',width:position.width,height:position.height
-    }}/>}
-    {taskListFilters.map(([value,label])=><a key={value} href={'#/tasks' + (value ? '?state=' + value : '')}
-      aria-current={state===value?'page':undefined}>{label}</a>)}
-  </nav>;
-}
 
 export function TaskList({ route }: { route: URL }) {
   const requestedState = route.searchParams.get('state') || '';
@@ -70,7 +44,7 @@ export function TaskList({ route }: { route: URL }) {
   const changePage = (next: number) => navigate(`/tasks?state=${encodeURIComponent(state)}&offset=${next}${search ? `&q=${encodeURIComponent(search)}` : ''}`);
   const items = (query.data?.items || []).filter(task => `${task.title || ''} ${task.objective || ''}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   return <div className="page-content tasks-page">
-    <div className="list-toolbar"><div className="task-filter-groups"><TaskStatusTabs state={state}/>
+    <div className="list-toolbar"><div className="task-filter-groups"><SlidingFilterNav active={state} label="任务状态" items={taskListFilters.map(([value,label])=>({value,label,href:'#/tasks' + (value ? '?state=' + value : '')}))}/>
       {legacyFilter && <nav className="filter-tabs task-exception-filters" aria-label="历史任务筛选"><a href="#/tasks?state=not-running" aria-current="page">历史筛选</a></nav>}
     </div>
       <Search value={search} onChange={value => { setSearch(value); const url = new URL(route); value ? url.searchParams.set('q', value) : url.searchParams.delete('q'); history.replaceState(null, '', '#' + url.pathname + url.search); }} />
