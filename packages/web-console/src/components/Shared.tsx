@@ -371,8 +371,8 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
         {compact ? <span className="tool-trace-labels">
           {(!commandRow || !object) && <span className="tool-trace-name">{commandRow ? '命令' : name}</span>}
           <span className="pi-tool-state tool-trace-state">{commandRow && complete && !failed && state === 'completed' ? '已运行' : label}</span>
-          <ToolElapsed item={item} running={running}/>
           {object && <span className="tool-trace-object">{object}</span>}
+          <ToolElapsed item={item} running={running}/>
         </span> : <span className="pi-web-tool-labels">
           <span className="pi-tool-title">{(!shell || !object) && <strong className="pi-web-tool-name">{shell ? 'Shell' : name}</strong>}{object && <> <span className="pi-web-tool-object" title={name === 'skill' ? object : undefined}>{object}</span></>}</span>
           <span className="pi-web-tool-summary-meta"><span className="pi-tool-state">{label}</span><ToolElapsed item={item} running={running} /></span>

@@ -18,7 +18,7 @@
 }
 .app-shell.workspace-shell { gap:0; padding:clamp(8px, 1.55vw, 24px); background:var(--workspace-chrome); }
 @media (min-width:1024px) {
-  .app-shell.workspace-shell { padding-inline-start:8px; }
+  .app-shell.workspace-shell { padding-inline-start:12px; }
 }
 .workspace-shell .desktop-sidebar { width:218px; padding:18px 13px 13px; background:transparent; box-shadow:none; }
 .workspace-shell .nav-dialog > .sidebar { background:var(--workspace-chrome); }
@@ -124,6 +124,7 @@
 }
 .workspace-shell .execution-transcript .tool-trace-name { color:var(--workspace-ink); min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .workspace-shell .execution-transcript .tool-trace-state { font-size:11px; }
+.workspace-shell .tool-trace-labels > .pi-web-tool-duration { margin-inline-start:auto; }
 .workspace-shell .execution-transcript .tool-trace-object {
   min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--board-muted); font-size:11px;
 }
