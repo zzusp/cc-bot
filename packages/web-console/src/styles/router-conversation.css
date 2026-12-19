@@ -4,6 +4,7 @@
   --router-chrome: #f5f6f8;
   --router-paper: #fff;
   --router-bubble: #f0f1f4;
+  --router-nav-selected: #ebedef;
   --router-hairline: #eceef2;
   --router-ink: #242733;
   --router-radius: 26px;
@@ -15,6 +16,7 @@
   --router-chrome: var(--board-panel);
   --router-paper: var(--board-surface);
   --router-bubble: var(--board-message-user-bg);
+  --router-nav-selected: var(--board-hover);
   --router-hairline: var(--board-border);
   --router-ink: var(--board-text);
 }
@@ -26,10 +28,11 @@
 }
 .router-shell .primary-nav a { border-radius: 14px; }
 .router-shell .primary-nav a[aria-current="page"] {
-  background: var(--router-bubble);
+  background: var(--router-nav-selected);
   color: var(--router-ink);
   box-shadow: none;
-  font-weight: 650;
+  border-radius: 9px;
+  font-weight: 500;
 }
 .router-shell .primary-nav a[aria-current="page"]:focus-visible {
   outline: 2px solid var(--board-focus);
