@@ -124,7 +124,6 @@
 .workspace-shell .transcript-wrap .tool-trace-labels {
   display:flex; flex:1 1 auto; min-width:0; align-items:baseline; gap:6px; font-size:12px; white-space:nowrap;
 }
-.workspace-shell .transcript-wrap .tool-trace-name { color:var(--workspace-ink); min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .workspace-shell .transcript-wrap .tool-trace-state { font-size:11px; }
 .workspace-shell .tool-trace-labels > .pi-web-tool-duration { margin-inline-start:auto; }
 .workspace-shell .transcript-wrap .tool-trace-object {

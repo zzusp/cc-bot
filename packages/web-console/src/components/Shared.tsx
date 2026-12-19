@@ -254,7 +254,9 @@ function ToolActivity({ item, history, disclosures, onRecordUnavailable }: { ite
   const outputs = item.results;
   const inputNotice = toolDetailNotice('input', item.call, {elsewhere: item.inputElsewhere});
   const outputNotice = !result && toolDetailNotice('output', undefined, {elsewhere: !!item.resultStatus, running});
-  const label = receipt?.label || (state === 'completed' && complete ? '成功' : states[state]?.[0] || state);
+  const label = complete && !failed && state === 'completed' && (!receipt || commandRow)
+    ? '已运行' : receipt?.label || states[state]?.[0] || state;
+  const activity = commandRow ? object || '命令' : object ? name + ' ' + object : name;
   const statusIcon = running ? mdiLoading : failed ? mdiAlertCircle : undefined;
   const statusClass = `pi-tool-status${running ? ' is-running' : failed ? ' is-error' : ''}`;
   const headerIcon = shell || commandRow ? mdiConsoleLine : ['read', 'read_window', 'read_image'].includes(name)
@@ -270,9 +272,8 @@ function ToolActivity({ item, history, disclosures, onRecordUnavailable }: { ite
       <summary className={`pi-web-tool-summary${running ? ' pi-tool-shimmer' : ''} tool-trace-summary`}>
         <span key={state} className={`pi-web-tool-glyph${running || failed ? ` ${statusClass}` : ''}${completionCue ? ' pi-motion-cue' : ''}`} aria-hidden="true"><PiIcon path={(running || failed) && statusIcon ? statusIcon : headerIcon} size={14} /></span>
         <span className="tool-trace-labels">
-          {(!commandRow || !object) && <span className="tool-trace-name">{commandRow ? '命令' : name}</span>}
-          <span className="pi-tool-state tool-trace-state">{commandRow && complete && !failed && state === 'completed' ? '已运行' : label}</span>
-          {object && <span className="tool-trace-object">{object}</span>}
+          <span className="pi-tool-state tool-trace-state">{label}</span>
+          <span className="tool-trace-object">{activity}</span>
           <ToolElapsed item={item} running={running}/>
         </span>
         <PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} />
