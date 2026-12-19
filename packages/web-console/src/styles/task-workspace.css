@@ -14,7 +14,21 @@
     position:absolute; inset-block-start:14px; inset-inline-end:12px; max-height:calc(100% - 28px);
     margin:0; z-index:2;
   }
-  .task-workspace > .conversation-page { margin-inline:clamp(0px, calc(100% - 1072px), 300px) 300px; }
+  .task-workspace {
+    --record-inset-start:clamp(0px, calc(100% - 1072px), 300px);
+    --record-inset-end:300px;
+  }
+  .task-workspace .execution-transcript > .transcript {
+    padding-inline:var(--record-inset-start) var(--record-inset-end);
+  }
+  .task-workspace > .conversation-page > :not(.task-dialogue),
+  .task-workspace .execution-history > :not(.execution-transcript, .execution-todos),
+  .task-workspace .execution-transcript > .notice {
+    margin-inline:var(--record-inset-start) var(--record-inset-end);
+  }
+  .task-workspace .execution-transcript > .jump-latest {
+    left:calc(50% + (var(--record-inset-start) - var(--record-inset-end)) / 2);
+  }
 }
 .task-workspace .task-dialogue { display: flex; flex: 1; min-height: 0; min-width: 0; height: auto; overflow: hidden; border: 0; border-radius: 0; background: transparent; }
 .task-workspace .execution-pagination:empty { display: none; }
@@ -53,7 +67,7 @@
 }
 /* Keep narrow collapsed controls above the scroller; wide cards use free side space. */
 .task-dialogue .execution-history { position: relative; container: execution-canvas / inline-size; }
-.task-dialogue .execution-todos { position: absolute; inset: 8px 56px auto auto; z-index: 3; padding: 0; max-width: calc(100% - 72px); pointer-events: none; }
+.task-dialogue .execution-todos { position: absolute; inset: 8px calc(56px + var(--record-inset-end, 0px)) auto auto; z-index: 3; padding: 0; max-width: calc(100% - 72px - var(--record-inset-start, 0px) - var(--record-inset-end, 0px)); pointer-events: none; }
 .task-dialogue .execution-todos .agent-progress { width: 300px; pointer-events: auto; max-height: min(560px, calc(100dvh - 180px)); overflow: hidden; }
 .task-dialogue .execution-history:has(> .execution-todos) .execution-transcript { margin-top: 56px; }
 .task-dialogue .agent-progress > .agent-progress-heading { min-height: 36px; }
@@ -61,8 +75,8 @@
 .task-dialogue .agent-progress .pi-task-meta { display: none; }
 .task-dialogue .agent-progress-steps { max-height: min(500px, calc(100dvh - 230px)); overflow-y: auto; }
 .task-dialogue .agent-progress-steps:focus-visible { outline: 2px solid var(--board-primary); outline-offset: -2px; }
-@container execution-canvas (min-width: 1496px) {
-  .task-dialogue .execution-todos { inset: 56px 16px auto auto; max-width: calc(100% - 32px); }
+@container execution-canvas (min-width: 2096px) {
+  .task-dialogue .execution-todos { inset: 56px calc(16px + var(--record-inset-end)) auto auto; max-width: calc(100% - 32px - var(--record-inset-start) - var(--record-inset-end)); }
   .task-dialogue .execution-history:has(> .execution-todos) .execution-transcript { margin-top: 0; }
 }
 .task-dialogue .execution-transcript .message-user { width: fit-content; max-width: 90%; align-self: flex-end; }

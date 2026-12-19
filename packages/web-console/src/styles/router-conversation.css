@@ -28,7 +28,22 @@
 .router-context-float .rail-empty { padding:8px 0 3px; }
 @media (min-width:1150px) {
   .router-context-float { position:absolute; inset-block-start:18px; inset-inline-end:18px; margin:0; z-index:1; }
-  .router-workspace > .conversation-session-records { margin-inline:clamp(0px, calc(100% - 1036px), 262px) 262px; }
+  .router-workspace {
+    --record-inset-start:clamp(0px, calc(100% - 1036px), 262px);
+    --record-inset-end:262px;
+  }
+  /* Keep the reading lane narrow without reserving the card space outside
+     the scroller: the transcript's native track belongs at the canvas edge. */
+  .router-workspace .execution-transcript > .transcript {
+    padding-inline:var(--record-inset-start) var(--record-inset-end);
+  }
+  .router-workspace .execution-history > :not(.execution-transcript),
+  .router-workspace .execution-transcript > .notice {
+    margin-inline:var(--record-inset-start) var(--record-inset-end);
+  }
+  .router-workspace .execution-transcript > .jump-latest {
+    left:calc(50% + (var(--record-inset-start) - var(--record-inset-end)) / 2);
+  }
 }
 @media (max-width:520px) {
   .router-context-float { margin:8px 12px 0; width:min(236px, calc(100% - 24px)); }
