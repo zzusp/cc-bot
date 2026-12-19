@@ -9,7 +9,7 @@ import { Badge, Button, EmptyState, IconButton, Spinner } from './BoardPrimitive
 import { isTaskState, TaskStateBadge } from './TaskState';
 import { ApiError, errorText, operationErrorText, type ExecutionLive, type HistoryReader, type Message, type MessageBodyPage, type MessageSource } from '../api';
 import { dateTime, useResource } from '../hooks';
-import { executionItems, toolState, type ExecutionItem, type ToolItem } from '../execution-items';
+import { toolState, type TranscriptItem, type ToolItem } from '../execution-items';
 import { mdiAlertCircle, mdiLoading, mdiChevronRight, mdiHeadLightbulb, mdiFileDocumentOutline, mdiConsoleLine, mdiPencil, mdiMagnify, mdiWrenchOutline } from '@mdi/js';
 import { ThreeLineMessage } from './ThreeLineMessage';
 import { executionTurns, type ExecutionTurn } from '../execution-turns';
@@ -389,12 +389,11 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
   const following = useRef(true);
   const previousScroll = useRef(0);
   const [showLatest, setShowLatest] = useState(false);
-  const items = useMemo(() => compact ? [] : executionItems(messages), [messages, compact]);
   const turnKeys = useRef(new Map<string, string>());
   const turns = useMemo(() => {
     const next = new Map<string, string>();
     const used = new Set<string>();
-    const keyed = (compact ? executionTurns(messages, !!older?.hasMore) : []).map(turn => {
+    const keyed = executionTurns(messages, !!older?.hasMore, !compact).map(turn => {
       if (turn.kind === 'standalone') return turn;
       const rowIds = turn.rows.map(row => row.kind === 'message' ? row.message.id : row.id);
       // Loading the preceding page can reveal the start of an existing
@@ -409,22 +408,6 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
     turnKeys.current = next;
     return keyed;
   }, [messages, compact, older?.hasMore]);
-  // A prepend can extend the first tool group. Reuse its existing key so an
-  // expanded group and its nested input/output disclosures stay open.
-  const groupKeys = useRef(new Map<string, string>());
-  const keyedItems = useMemo(() => {
-    const next = new Map<string, string>();
-    const keyed = items.map(item => {
-      if (item.kind !== 'tool-group') {
-        return {item, key: item.kind === 'message' ? item.message.id : item.id};
-      }
-      const key = item.tools.map(tool => groupKeys.current.get(tool.id)).find(Boolean) || `group:${item.id}`;
-      for (const tool of item.tools) next.set(tool.id, key);
-      return {item, key};
-    });
-    groupKeys.current = next;
-    return keyed;
-  }, [items]);
   const anchor = useRef<{id?: string; top: number; height: number; scroll: number} | null>(null);
   // Keep the pre-insert anchor immutable until child layout measurements settle.
   // Programmatic scroll events must not replace it with a displaced row.
@@ -534,14 +517,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
     return () => { cancelAnimationFrame(frame); delete row.dataset.executionSearchMatch; };
   }, [focusRecord]);
   const latest = () => { cancelRestore(); following.current = true; setShowLatest(false); ref.current?.scrollTo({ top: ref.current.scrollHeight, behavior: 'instant' }); };
-  const renderItem = (item: ExecutionItem, key: string) => {
-        if (item.kind === 'tool-group') {
-          const turn: ExecutionTurn = {kind: 'turn', id: key, rows: item.tools, complete: true, toolCount: item.tools.filter(tool => tool.call).length};
-          const preferOpen = item.tools.some(tool => defaultToolOpen(tool, disclosures) || ['error', 'failed'].includes(toolState(tool)));
-          return <TurnProcess key={key} turn={turn} focusId={focusRecord?.id} preferOpen={preferOpen}>
-            {() => item.tools.map(tool => <ToolActivity key={tool.id} item={tool} history={history} disclosures={disclosures} onRecordUnavailable={onRecordUnavailable} />)}
-          </TurnProcess>;
-        }
+  const renderItem = (item: TranscriptItem, key: string) => {
         if (item.kind === 'tool') return <ToolActivity key={item.id} item={item} history={history} disclosures={disclosures} onRecordUnavailable={onRecordUnavailable} />;
         const message = item.message;
         if (message.kind === 'router-packet-boundary') return null;
@@ -580,10 +556,12 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
       {older && hasDisplayMessages && <div className="execution-history-start" role="status">{older.error ? <Notice error={older.error} onRetry={older.onLoad} /> : older.loading ? '正在载入更早记录…' : older.hasMore ? older.manual
         ? <Button variant="ghost" disabled={older.disabled} onClick={() => {following.current = false; captureAnchor(); loadOlder();}}>加载更早记录</Button>
         : '向上滚动载入更早记录' : '已到当前上下文的开始'}</div>}
-      {!hasDisplayMessages ? (live?.active || live?.notice ? null : empty ?? <EmptyState title="暂无消息" />) : (compact ? turns.map(turn => turn.kind === 'standalone'
+      {!hasDisplayMessages ? (live?.active || live?.notice ? null : empty ?? <EmptyState title="暂无消息" />) : turns.map(turn => turn.kind === 'standalone'
         ? renderItem(turn.row, turn.row.kind === 'message' ? turn.row.message.id : turn.row.id)
-        : <TurnProcess key={`process:${turn.id}`} turn={turn} focusId={focusRecord?.id}>{() => turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))}</TurnProcess>)
-        : keyedItems.map(({item, key}) => renderItem(item, key)))}
+        : <TurnProcess key={`process:${turn.id}`} turn={turn} focusId={focusRecord?.id}
+          preferOpen={!compact && turn.rows.some(row => row.kind === 'tool' && (defaultToolOpen(row, disclosures) || ['error','failed'].includes(toolState(row))))}>
+          {() => turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))}
+        </TurnProcess>)}
       {(live?.notice || live?.active && !(live.phase === 'thinking' && messages.some(message => message.transient && message.kind === 'thinking') || live.phase === 'tool' && messages.some(message => message.role === 'tool' && message.status === 'running'))) && <LivePhase live={live} />}
       {pending && <div className="thinking" role="status"><span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>Bot 正在处理，完成后会更新回复</div>}
       {footer}

@@ -1,5 +1,5 @@
 import type { Message } from './api';
-import { transcriptItems, type TranscriptItem } from './execution-items.ts';
+import { toolState, transcriptItems, type TranscriptItem } from './execution-items.ts';
 
 export type ExecutionTurn = {
   kind: 'turn'; id: string; rows: TranscriptItem[]; complete: boolean;
@@ -11,7 +11,7 @@ const standalone = (message: Message) => ['task-result', 'router-reply', 'compac
 const interruption = (message: Message) => message.role === 'assistant' && ['error', 'failed', 'aborted', 'length'].includes(message.status || '');
 const ordinaryAnswer = (message: Message) => message.role === 'assistant' && !message.transient && (message.kind === 'message' || !message.kind) && message.status === 'stop';
 
-export function executionTurns(messages: Message[], earlierNotLoaded = false): ExecutionTurnRow[] {
+export function executionTurns(messages: Message[], earlierNotLoaded = false, toolsOnly = false): ExecutionTurnRow[] {
   const items = transcriptItems(messages);
   const sessionOf = (message?: Message) => message?.nativeSessionId ?? message?.source?.sessionId;
   const output: ExecutionTurnRow[] = [];
@@ -32,6 +32,39 @@ export function executionTurns(messages: Message[], earlierNotLoaded = false): E
     }
     rows = [];
   };
+  // A conversation keeps normal messages in the timeline. Only tool runs fold;
+  // their raw rows still share the execution reader's disclosure.
+  if (toolsOnly) {
+    const settled = new Set(['completed', 'complete', 'done', 'succeeded', 'error', 'failed', 'cancelled', 'canceled', 'aborted', 'not-executed']);
+    const rowSession = (row: TranscriptItem) => sessionOf(row.kind === 'tool' ? row.call || row.results[0] : row.message);
+    const flushTools = (end?: Message) => {
+      if (!rows.length) return;
+      const complete = rows.every(row => row.kind === 'tool' && settled.has(toolState(row)));
+      // Only use a measured turn boundary when the tool run and both messages
+      // belong to the same session. Outputs without a visible input stay visible.
+      if (!rows.some(row => row.kind === 'tool' && row.call)) {
+        for (const row of rows) output.push({kind:'standalone', row});
+        rows = [];
+        return;
+      }
+      const sameSession = !!sessionOf(anchor) && rows.every(row => rowSession(row) === sessionOf(anchor));
+      flush(complete, sameSession && end?.role === 'assistant' && !end.transient ? end : undefined);
+    };
+    for (const row of items) {
+      if (row.kind === 'message') {
+        flushTools(row.message);
+        output.push({kind:'standalone', row});
+        anchor = row.message;
+        anchored = anchor.role === 'user';
+      } else {
+        const last = rows.at(-1);
+        if (last && rowSession(last) !== rowSession(row)) { flushTools(); anchor = undefined; anchored = false; }
+        rows.push(row);
+      }
+    }
+    flushTools();
+    return output;
+  }
   for (let i = 0; i < items.length; i++) {
     const row = items[i];
     if (row.kind === 'message') {
