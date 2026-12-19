@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { RiArrowRightLine, RiArrowDownSLine } from '@remixicon/react';
+import { RiArrowRightLine } from '@remixicon/react';
 import { ApiError, type Page, type Task } from './api';
 import { dateTime, navigate, textOf, useResource } from './hooks';
 import { Button, EmptyState } from './components/BoardPrimitives';
@@ -95,21 +95,19 @@ export function TaskDetail({ id, headerTools }: { id: string; headerTools: HTMLE
   const [tokenTarget, setTokenTarget] = useState<HTMLDivElement | null>(null);
   const [commitStatus, setCommitStatus] = useState<HTMLDivElement | null>(null);
   const [searchToolbar, setSearchToolbar] = useState<HTMLDivElement | null>(null);
-  const [infoOpen,setInfoOpen]=useState(()=>window.matchMedia('(min-width: 1150px)').matches);
   useEffect(() => { if (forbidden) setDenied(true); }, [forbidden]);
   useEffect(() => { if (!query.error) setDenied(false); }, [query.updatedAt]);
   const task = forbidden || denied ? undefined : query.data;
-  const context = useResource<ContextWindowSnapshot>(infoOpen && task && !query.error
+  const context = useResource<ContextWindowSnapshot>(task && !query.error
     ? `/tasks/${encodeURIComponent(id)}/context-window` : null, task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden:true,quiet:true,refreshKey:task?.session?.sessionId});
   return <div className="task-workspace">
     <ExecutionHeaderTools target={headerTools} search={setSearchToolbar} sync={setCommitStatus} task/>
-    <aside className="task-info-card" aria-label="任务信息">
-      <details open={infoOpen} onToggle={event=>setInfoOpen(event.currentTarget.open)}>
-        <summary>任务信息 <RiArrowDownSLine size={16} aria-hidden="true"/></summary>
-        <div className="task-info-content" tabIndex={0} aria-label="任务信息卡片">
-          {!task ? <p className="muted">{query.loading ? '正在读取任务信息…' : '任务信息暂不可读。'}</p> : <><TaskOverview task={task} /><ContextWindow task snapshot={context.error ? undefined : context.data ?? undefined} loading={context.loading} /><div ref={setTokenTarget} /></>}
-        </div>
-      </details>
+    <aside className="task-info-stack" tabIndex={0} aria-label="任务信息卡片">
+      {!task ? <section className="detail-section"><p className="muted">{query.loading ? '正在读取任务信息…' : '任务信息暂不可读。'}</p></section> : <>
+        <TaskOverview task={task} />
+        <ContextWindow task snapshot={context.error ? undefined : context.data ?? undefined} loading={context.loading} />
+        <div ref={setTokenTarget} />
+      </>}
     </aside>
     <ConversationFrame label="任务执行记录">
       {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!task} />}
