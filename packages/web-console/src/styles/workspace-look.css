@@ -18,11 +18,12 @@
 }
 .app-shell.workspace-shell { gap:0; padding:clamp(8px, 1.55vw, 24px); background:var(--workspace-chrome); }
 @media (min-width:1024px) {
-  .app-shell.workspace-shell { padding-inline-start:12px; }
+  .app-shell.workspace-shell { padding-inline-start:8px; }
 }
 .workspace-shell .desktop-sidebar { width:218px; padding:18px 13px 13px; background:transparent; box-shadow:none; }
 .workspace-shell .nav-dialog > .sidebar { background:var(--workspace-chrome); }
 .workspace-shell .primary-nav a, .workspace-shell .sidebar-history a { border-radius:9px; }
+.workspace-shell .primary-nav > a { padding-inline-start:15px; }
 .workspace-shell :is(.primary-nav,.sidebar-history) a[aria-current="page"] {
   background:var(--workspace-selected); color:var(--workspace-ink); box-shadow:none; font-weight:500;
 }
