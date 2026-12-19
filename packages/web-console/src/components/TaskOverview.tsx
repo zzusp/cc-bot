@@ -54,6 +54,6 @@ export function TaskOverview({ task }: { task: Task }) {
         {presentation.state === 'finished' && task.state !== 'delivered' && <div><dt>关闭原因</dt><dd>{task.closeReason || '未记录'}</dd></div>}
       </dl>
     </section>
-    <section className="detail-section task-objective-card"><h3>任务目标</h3>{task.objective ? <ObjectiveMarkdown text={task.objective} /> : <p className="task-empty">暂无任务目标</p>}</section>
+    <section className="detail-section task-objective-card"><h3>任务目标</h3>{task.objective ? <ObjectiveMarkdown text={task.objective} preview /> : <p className="task-empty">暂无任务目标</p>}</section>
   </>;
 }

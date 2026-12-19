@@ -174,3 +174,12 @@
   max-height:320px; overflow:auto; background:transparent; border:0; font-size:12px;
 }
 .workspace-shell .execution-transcript .tool-trace-raw > * + * { margin-top:6px; }
+
+.workspace-shell .execution-transcript .execution-record-meta {
+  display:flex; align-items:center; gap:5px; margin:4px 3px 0; max-width:100%;
+  color:var(--board-muted); font-size:11px; line-height:1.35; white-space:nowrap;
+}
+.workspace-shell .execution-transcript .message-user > .execution-record-meta { align-self:flex-end; justify-self:end; }
+.execution-record-meta .router-message-origin { min-width:0; margin:0; }
+.execution-record-meta .router-message-origin > span { border:0; padding:0; }
+.execution-record-meta time { flex:none; }

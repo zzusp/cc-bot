@@ -94,8 +94,10 @@ const markdownComponents: Components = {
   a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
   img: ({ src, alt }) => <a href={typeof src === 'string' ? src : undefined} target="_blank" rel="noopener noreferrer">查看图片：{alt || '附件'}</a>,
 };
-export function Markdown({ text }: { text: string }) {
-  return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</ReactMarkdown></div>;
+export function Markdown({ text, preview = false }: { text: string; preview?: boolean }) {
+  return <div className={preview ? 'markdown markdown-preview' : 'markdown'} title={preview ? text : undefined}><ReactMarkdown
+    remarkPlugins={[remarkGfm]} components={markdownComponents}
+    allowedElements={preview ? ['strong', 'em', 'del', 'code'] : undefined} unwrapDisallowed={preview}>{text}</ReactMarkdown></div>;
 }
 
 function MessageProvenance({ source }: { source?: MessageSource }) {
@@ -521,7 +523,7 @@ function TurnProcess({turn, focusId, children}: {turn: ExecutionTurn; focusId?: 
   </details>;
 }
 
-export function MessageList({ messages, pending, empty, footer, footerVersion, userLabel = '你', routerView, history, presentation = 'chat', older, live, focusRecord, onRecordUnavailable }: { onRecordUnavailable?: (id: string) => void; focusRecord?: {id: string; version: number}; live?: ExecutionLive; presentation?: 'chat' | 'execution'; messages: Message[]; pending?: boolean; empty?: ReactNode; footer?: ReactNode; footerVersion?: string | null; userLabel?: string; routerView?: boolean; history?: HistoryReader; older?: OlderHistory }) {
+export function MessageList({ messages, pending, empty, footer, footerVersion, userLabel = '你', history, presentation = 'chat', older, live, focusRecord, onRecordUnavailable }: { onRecordUnavailable?: (id: string) => void; focusRecord?: {id: string; version: number}; live?: ExecutionLive; presentation?: 'chat' | 'execution'; messages: Message[]; pending?: boolean; empty?: ReactNode; footer?: ReactNode; footerVersion?: string | null; userLabel?: string; history?: HistoryReader; older?: OlderHistory }) {
   const disclosures = useRef(new Map<string, boolean>()).current;
   const brand = useAssistantBrand();
   const compact = presentation === 'execution';
@@ -697,7 +699,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
           {message.kind === 'router-trigger' && <div className="scheduled-message-origin"><span>Router 事件</span></div>}
           {message.kind === 'scheduled-trigger' && <div className="scheduled-message-origin" aria-label="定时触发"><RiTimeLine size={12} aria-hidden="true" /><span>由已安排任务发送</span></div>}
           <div className="message-body">{message.kind === 'context-summary' && <div className="message-origin-label">上下文摘要</div>}{message.kind === 'thinking' ? <ThinkingMessage message={message} history={history} compact={compact} live={live} onUnavailable={() => onRecordUnavailable?.(message.id)} /> : <MessageBody key={message.id} message={message} history={history} showSource={!compact} onUnavailable={() => onRecordUnavailable?.(message.id)} />}</div>
-          {routerView && origin ? <div className="router-record-meta">{origin}{timestamp && <><span aria-hidden="true">·</span>{timestamp}</>}</div> : <>{origin}{timestamp}</>}
+          {compact && origin ? <div className="execution-record-meta">{origin}{timestamp && <><span aria-hidden="true">·</span>{timestamp}</>}</div> : <>{origin}{timestamp}</>}
         </article>;
   };
   const hasDisplayMessages = messages.some(message => message.kind !== 'router-packet-boundary');
