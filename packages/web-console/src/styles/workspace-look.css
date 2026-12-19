@@ -65,6 +65,7 @@
 .workspace-shell :is(.task-table-wrap,.evolution-library,.evolution-card,.channel-card,.conversation-list,.feedback-page > .settings-card) {
   border-color:var(--workspace-rule); border-radius:14px; background:var(--workspace-paper); box-shadow:none;
 }
+.workspace-shell .task-table-wrap:has(> .task-table) { min-height:0; }
 .workspace-shell .channel-card.selected { border-color:var(--board-focus); background:var(--workspace-chrome); }
 .settings-modal { border-radius:var(--workspace-radius); background:var(--workspace-paper); border-color:var(--workspace-rule); }
 .settings-modal .settings-sidebar { background:var(--workspace-chrome); }
