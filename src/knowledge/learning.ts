@@ -128,7 +128,7 @@ export class Learning {
     if (last.source === "daily-review") {
       const day = (JSON.parse(last.result ?? "{}") as {day: ReviewDay}).day;
       const evidence = dailyEvidence(db,day);
-      const result = evidence.length >= 2 ? await review(k,options,evidence,undefined,true) : undefined;
+      const result = evidence.length >= 2 || evidence.some(x => x.kind === "daily-bot-change") ? await review(k,options,evidence,undefined,true) : undefined;
       db.prepare("UPDATE learning SET state=?,result=?,error=NULL WHERE id=?")
         .run(result?.outcome ?? "insufficient-evidence", JSON.stringify({...result,day,use:"unknown",sampledTasks:evidence.length}),last.id);
       return;

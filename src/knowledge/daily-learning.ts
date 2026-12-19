@@ -5,6 +5,16 @@ import { sensitive, type Observation } from "./history.ts";
 export type ReviewDay = { date: string; timezone: string };
 const dayMs = 86_400_000;
 
+function confirmedBotChange(scope: string, finding: string) {
+  if (!/\b(?:cc[- ]?bot|night[- ]?bot|bot)\b|小小鹏/i.test(scope + " " + finding)) return false;
+  // A change proposal is useful as a task observation, not as authority over current memory.
+  if (/尚未|未部署|未上线|未生效|待部署|待上线|待生效|部署失败|仅提交|沿用现行|not (?:yet )?(?:deployed|live|active|verified|effective)|(?:pending|awaiting) (?:deployment|rollout)|deployment failed|no (?:deployment|rollout)/i.test(finding)) return false;
+  const deployed = /已(?:部署|上线|生效)|\b(?:deployed|rolled out|is (?:now )?(?:live|active|effective))\b/i.test(finding);
+  const readBack = /运行态|在役|已验证|已核对|回读|实测|\b(?:runtime|verified|readback|read back|running)\b/i.test(finding);
+  const revision = /\b(?:commit|sha|digest|revision|main)\b|提交版本|在役版本|镜像摘要|设定版本/i.test(finding);
+  return deployed && readBack && revision;
+}
+
 export function dailyEvidence(db: DatabaseSync, { date, timezone }: ReviewDay): Observation[] {
   const clock = new Intl.DateTimeFormat("en-GB", {
     timeZone: timezone === "local" ? undefined : timezone,
@@ -52,7 +62,7 @@ export function dailyEvidence(db: DatabaseSync, { date, timezone }: ReviewDay): 
       delivered && "Ledger confirmed delivery.",
     ].filter(Boolean);
     return checked || feedback || failureKinds.length ? {
-      id: task, kind: "daily-task", text: lines.join("\n"), cross: failureKinds.length > 0 || !!feedback,
+      id: task, kind: checked && confirmedBotChange(scope ?? "", checked) ? "daily-bot-change" : "daily-task", text: lines.join("\n"), cross: failureKinds.length > 0 || !!feedback,
       at: events.at(-1)?.at ?? "",
     } : undefined;
   }).filter(x=>x!==undefined);

@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TaskLedger } from "../src/ledger/index.ts";
 import { createWorkLog } from "../src/console/work-log.ts";
-import { openKnowledge } from "../src/knowledge/index.ts";
-import { reviewMemory } from "../src/knowledge/review.ts";
+import { openKnowledge, revisionOf } from "../src/knowledge/index.ts";
+import { applyDecision, reviewMemory } from "../src/knowledge/review.ts";
 import { DatabaseSync } from "node:sqlite";
 
 const date = "2026-12-18";
@@ -95,3 +95,69 @@ test("daily review uses the work-log cutoff, resumes once, and exposes a cross-t
   } finally { ledger.close(); }
 });
 
+
+test("daily review retires only a fully read obsolete entry backed by a verified Bot change", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-freshness-"));
+  t.after(() => rm(dir, {recursive:true, force:true, maxRetries:5}));
+  const k = await openKnowledge(dir);
+  const body = "> Obsolete Bluebird tool lookup.\n\nSummary: Old tool.\n\n**Why:** Historical.\n\n**How to apply:** Use the old tool.\n\n**Clues:** Bluebird release instructions.\n";
+  const seedEntry = async (entry: string) => k.stageRouterMemory([{entry,text:body}]);
+  const keep = "categories/deployments/entries/keep.md";
+  await seedEntry(target);
+  await seedEntry(keep);
+  const proof = [{id:"E1",kind:"daily-bot-change",text:"CC Bot deployed a replacement verified from commit abcdef1."}];
+  const retire = {outcome:"changes",use:"unknown",changes:[{action:"retire",entry:target,evidenceRefs:["E1"],reason:"Obsolete mechanism verified",content:""}]} as const;
+  const decision = {...retire,changes:retire.changes.map(c=>({...c,evidenceRefs:[...c.evidenceRefs]}))};
+  const baseline = new Map([[target,revisionOf(body)]]);
+  await assert.rejects(applyDecision(k,decision,proof,baseline), /invalid-lesson/);
+  await assert.rejects(applyDecision(k,decision,[{...proof[0],kind:"daily-task"}],baseline,true), /invalid-lesson/);
+  await assert.rejects(applyDecision(k,decision,proof,new Map(),true), /unverified-target/);
+  await assert.rejects(applyDecision(k,decision,proof,new Map([[target,revisionOf("prior")]]),true), /conflict/);
+  await access(join(k.memoryDir,target));
+  const result = await applyDecision(k,decision,proof,baseline,true);
+  assert.equal(result[0].status,"removed");
+  await assert.rejects(access(join(k.memoryDir,target)), {code:"ENOENT"});
+  await access(join(k.memoryDir,keep));
+  assert.doesNotMatch(await readFile(join(k.memoryEntriesDir,"category-deployments-index.md"),"utf8"), /bluebird-receipt\.md/);
+});
+
+test("one source-backed Bot change reaches the same daily review without creating a new task", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-one-bot-change-"));
+  t.after(() => rm(dir, {recursive:true, force:true, maxRetries:5}));
+  const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
+  try {
+    seed(ledger, "cc-bot", "2026-12-18T15:50:00.000Z", "CC Bot deployed and verified a new reply mechanism at commit abcdef1.");
+    const learning = ledger.enableLearning();
+    learning.enqueueDaily(date,"Asia/Shanghai");
+    const k = await openKnowledge(dir);
+    let calls = 0;
+    await learning.tick(k,()=>options(dir),async (_k,_o,evidence,_runner,daily)=>{
+      calls++;
+      assert.equal(daily,true);
+      assert.equal(evidence.length,1);
+      assert.equal(evidence[0].kind,"daily-bot-change");
+      return {outcome:"unchanged",use:"unknown",writes:[],reads:0,tokens:0};
+    });
+    assert.equal(calls,1);
+    assert.equal(ledger.tasks().length,1);
+  } finally {ledger.close();}
+});
+
+test("an approved but undeployed Bot PR cannot drive daily freshness on its own", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-pending-bot-change-"));
+  t.after(() => rm(dir, {recursive:true, force:true, maxRetries:5}));
+  const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
+  try {
+    seed(ledger,"cc-bot","2026-12-18T15:50:00.000Z","CC Bot 提示词更新已提交 PR，尚未部署，UAT 沿用现行版。");
+    const learning = ledger.enableLearning();
+    learning.enqueueDaily(date,"Asia/Shanghai");
+    const k = await openKnowledge(dir);
+    let calls = 0;
+    await learning.tick(k,()=>options(dir),async () => {
+      calls++;
+      return {outcome:"unchanged",use:"unknown",writes:[],reads:0,tokens:0};
+    });
+    assert.equal(calls,0);
+    assert.equal(learning.snapshot().recent[0].state,"insufficient-evidence");
+  } finally {ledger.close();}
+});
