@@ -86,11 +86,6 @@
 
 .router-shell .workspace-topbar h1 { font-size:14px; font-weight:650; }
 .router-workspace .execution-transcript .message-user > .message-body { width:fit-content; }
-.router-workspace .execution-transcript .message-assistant:has(.router-record-speaker) > .execution-message-role {
-  height:auto;
-  color:var(--router-ink);
-}
-.router-record-speaker { font-size:11px; font-weight:650; }
 
 .router-workspace { position: relative; }
 .router-workspace .router-record-meta {
@@ -102,45 +97,39 @@
 .router-record-meta .router-message-origin > span { border:0; padding:0; }
 .router-record-meta time { flex:none; }
 
-.router-task-float {
+.router-context-float {
   min-width:0; flex:none; margin:12px 16px 0; align-self:flex-end; width:min(236px, calc(100% - 32px));
-  color:var(--router-ink); background:var(--router-paper); border:1px solid var(--router-hairline);
   border-radius:16px; box-shadow:0 6px 18px rgb(30 36 51 / 6%);
 }
-.router-task-float summary, .router-account summary {
-  display:flex; align-items:center; gap:8px; list-style:none; cursor:pointer; user-select:none;
-}
-.router-task-float summary::-webkit-details-marker, .router-account summary::-webkit-details-marker { display:none; }
-.router-task-float summary { min-height:40px; padding:8px 12px; border-radius:15px; font-size:13px; font-weight:650; }
-.router-task-float summary > svg { flex:none; color:var(--board-muted); }
-.router-task-float summary:hover, .router-account[open] summary { background:var(--router-bubble); }
-.router-task-float .router-task-chevron { margin-inline-start:auto; }
-.router-task-float details[open] .router-task-chevron { transform:rotate(180deg); }
-.router-task-float .rail-task-list { max-height:min(42vh, 315px); overflow:auto; padding:0 6px 6px; }
-.router-task-float .rail-task { padding:8px; }
-.router-task-float .rail-task-meta { margin-top:4px; }
-.router-task-float .rail-task-meta time { color:var(--board-muted); }
+.router-context-float .context-window { border-radius:16px; }
+.router-context-float .context-window-heading { cursor:pointer; list-style:none; }
+.router-context-float summary::-webkit-details-marker { display:none; }
+.router-context-title { color:var(--router-ink); font-size:13px; font-weight:600; }
+.router-context-float summary svg { color:var(--board-muted); flex:none; }
+.router-context-float details[open] summary svg { transform:rotate(180deg); }
+.router-context-float .context-window-legend { max-height:min(45vh, 290px); overflow:auto; padding-top:12px; gap:8px; }
+.router-context-float .context-window-row { grid-template-columns:8px minmax(0,1fr) 34px 39px; font-size:11px; gap:6px; }
+.router-context-float .rail-empty { padding:8px 0 3px; }
 @media (min-width:1150px) {
-  .router-task-float { position:absolute; inset-block-start:18px; inset-inline-end:18px; margin:0; z-index:1; }
+  .router-context-float { position:absolute; inset-block-start:18px; inset-inline-end:18px; margin:0; z-index:1; }
   .router-workspace > .conversation-session-records { margin-inline:clamp(0px, calc(100% - 1036px), 262px) 262px; }
 }
 @media (max-width:520px) {
-  .router-task-float { margin:8px 12px 0; width:min(220px, calc(100% - 24px)); }
-  .router-task-float .rail-task-list { max-height:30vh; }
+  .router-context-float { margin:8px 12px 0; width:min(236px, calc(100% - 24px)); }
+  .router-context-float .context-window-legend { max-height:28vh; }
 }
-
 .router-account { position:relative; }
-.router-account summary {
-  min-height:44px; padding:6px 9px; border-radius:13px;
-  background:var(--router-bubble); color:var(--router-ink); font-size:13px;
+.router-account > summary {
+  display:flex; align-items:center; gap:10px; list-style:none; cursor:pointer;
+  min-height:38px; padding:8px 11px; border-radius:9px;
+  background:transparent; color:var(--board-muted); font-size:13px;
 }
-.router-account summary:hover { background:var(--board-hover); }
-.router-account summary strong { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550; }
-.router-account summary > svg { color:var(--board-muted); flex:none; }
-.router-account-avatar {
-  display:grid; place-items:center; width:28px; height:28px; flex:none;
-  border-radius:50%; background:var(--board-hover); color:var(--board-muted);
+.router-account > summary::-webkit-details-marker { display:none; }
+.router-account > summary:hover, .router-account[open] > summary {
+  background:var(--router-nav-selected); color:var(--router-ink);
 }
+.router-account-name { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.router-account summary > svg { flex:none; }
 .router-account-popover {
   position:absolute; inset-inline:0; inset-block-end:calc(100% + 7px); z-index:3;
   display:grid; padding:5px; border:1px solid var(--router-hairline); border-radius:14px;
@@ -153,6 +142,27 @@
 }
 .router-account-popover > :is(a, button):not(:disabled):hover { background:var(--router-bubble); }
 .router-account-popover button:disabled { color:var(--board-muted); cursor:default; }
-.router-task-float :is(a,summary):focus-visible, .router-account :is(a,button,summary):focus-visible {
+.router-context-float summary:focus-visible, .router-account :is(a,button,summary):focus-visible {
   outline:2px solid var(--board-focus); outline-offset:-2px;
 }
+
+/* Router tool traces: one status row with labeled, on-demand details. */
+.router-workspace .execution-turn-items:has(> .pi-web-tool-frame) {
+  margin-inline-start:6px; padding-inline-start:9px; border-inline-start:1px solid var(--router-hairline);
+}
+.router-workspace .pi-web-tool-card > summary {
+  min-height:30px; border-radius:8px;
+}
+.router-workspace .pi-web-tool-card .pi-web-tool-name { color:var(--router-ink); }
+.router-workspace .pi-web-tool-card[open] > summary { background:var(--router-bubble); }
+.router-workspace .pi-web-tool-card[open] > summary .pi-tool-state { display:inline; }
+.router-workspace .pi-web-tool-card > .pi-tool-body {
+  margin:4px 0 3px; padding:2px 4px; background:var(--router-paper); border-color:var(--router-hairline);
+}
+.router-workspace .pi-web-tool-card .pi-web-tool-footer { display:none; }
+.router-workspace .pi-web-tool-card .tool-part + .tool-part { border-block-start:1px solid var(--router-hairline); }
+.router-workspace .pi-web-tool-card .tool-part > .tool-part-label {
+  position:static; width:auto; height:auto; margin:0 0 4px; clip:auto; clip-path:none; white-space:normal;
+  color:var(--board-muted); font-size:11px; line-height:1.5; font-weight:600;
+}
+.router-workspace .pi-tool-body :is(.pi-read-output,.pi-plain-output) { background:var(--router-chrome); border-radius:7px; }
