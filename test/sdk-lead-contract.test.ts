@@ -195,7 +195,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       }
       assert.ok(reference && lead && all.includes(candidate),"Review receives the original Lead's candidate through the SDK");
       if(help) assert.ok(last.includes(groupFallback?"helper":"Alice") && last.includes("Verify the timestamp"),"Review sees the recipient, not just the question");
-      assert.match(sys,/adversarial critic/);
+      assert.match(sys,/Independently challenge the exact current candidate against the original request/);
       assert.doesNotMatch(sys,/Rewrite report-like wording directly|set requesterReply/);
       sawRequirements=(sys+all).includes("Verify the signed status.");
       reviewed=true;
