@@ -1,6 +1,6 @@
 import {ReadErrorScope, ReadErrorOutlet} from './components/ReadErrors';
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { RiUser3Line, RiMoreLine, RiBugLine, RiArrowRightLine, RiChat3Line, RiCheckboxCircleLine, RiCloseLine, RiEyeLine, RiEyeOffLine, RiGlobalLine, RiLogoutBoxRLine, RiMenuLine, RiMoonLine, RiRefreshLine, RiSeedlingLine, RiSettings3Line, RiShieldCheckLine, RiSunLine, RiCalendarScheduleLine, RiRouteLine } from '@remixicon/react';
+import { RiUser3Line, RiMoreLine, RiBugLine, RiArrowRightLine, RiChat3Line, RiCheckboxCircleLine, RiCloseLine, RiEyeLine, RiEyeOffLine, RiGlobalLine, RiLogoutBoxRLine, RiMenuLine, RiMoonLine, RiSeedlingLine, RiSettings3Line, RiShieldCheckLine, RiSunLine, RiCalendarScheduleLine, RiRouteLine } from '@remixicon/react';
 import { api, errorText, setSession, type ChatSummary, type RecentConversation, type Conversation, type Overview, type Page, type Session, type OperatorSettings } from './api';
 import { navigate, useResource, useRoute } from './hooks';
 import { Badge, Button, EmptyState, IconButton, Logo } from './components/BoardPrimitives';
@@ -46,8 +46,8 @@ class PageBoundary extends Component<{ children: ReactNode; resetKey: string }, 
   render() { return this.state.failed ? <EmptyState title="这个页面暂时无法显示" action={<Button variant="secondary" onClick={() => this.setState({ failed: false })}>重新显示</Button>} /> : this.props.children; }
 }
 
-function WorkspaceAccount({name, dark, logoutBusy, refresh, openSettings, toggleTheme, logout}: {
-  name: string; dark: boolean; logoutBusy: boolean; refresh: () => void; openSettings: () => void; toggleTheme: () => void; logout: () => void;
+function WorkspaceAccount({name, dark, logoutBusy, openSettings, toggleTheme, logout}: {
+  name: string; dark: boolean; logoutBusy: boolean; openSettings: () => void; toggleTheme: () => void; logout: () => void;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
@@ -73,8 +73,6 @@ function WorkspaceAccount({name, dark, logoutBusy, refresh, openSettings, toggle
     <div className="workspace-account-popover" aria-label="账户选项">
       <button type="button" aria-haspopup="dialog" onClick={()=>act(openSettings)}><RiSettings3Line size={17} aria-hidden="true"/>系统设置</button>
       <button type="button" onClick={()=>act(toggleTheme)}>{dark?<RiSunLine size={17} aria-hidden="true"/>:<RiMoonLine size={17} aria-hidden="true"/>}{dark?'切换浅色外观':'切换深色外观'}</button>
-      <button type="button" onClick={()=>act(refresh)}><RiRefreshLine size={17} aria-hidden="true"/>刷新概览</button>
-      <a href="#/feedback" onClick={close}><RiBugLine size={17} aria-hidden="true"/>报错反馈</a>
       <button type="button" disabled={logoutBusy} onClick={()=>act(logout)}><RiLogoutBoxRLine size={17} aria-hidden="true"/>退出登录</button>
     </div>
   </details>;
@@ -150,7 +148,7 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
       {(historyOffset > 0 || currentChats.data?.nextOffset != null) && <div className="history-pagination">{historyOffset > 0 && <button onClick={() => setHistoryOffset(Math.max(0, historyOffset - 20))}>上一页</button>}{currentChats.data?.nextOffset != null && <button onClick={() => setHistoryOffset(currentChats.data!.nextOffset!)}>更早对话</button>}</div>}
     </div>
     <div className="sidebar-bottom">
-      <WorkspaceAccount name={session.operator.name || '操作者'} dark={theme === 'dark'} logoutBusy={logoutBusy} refresh={refresh}
+      <WorkspaceAccount name={session.operator.name || '操作者'} dark={theme === 'dark'} logoutBusy={logoutBusy}
         openSettings={()=>{drawer.current?.close();setSettingsOpen(true)}} toggleTheme={toggleTheme} logout={()=>void logout()}/>
     </div></>;
   const locationHeader = <><IconButton label="打开导航" className="mobile-menu" onClick={() => drawer.current?.showModal()}><RiMenuLine size={20} /></IconButton><div className="header-location"><h1 ref={titleRef} tabIndex={-1}>{title}</h1></div></>;

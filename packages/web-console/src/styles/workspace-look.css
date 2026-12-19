@@ -26,7 +26,16 @@
 .workspace-shell :is(.primary-nav,.sidebar-history) a:focus-visible {
   outline:2px solid var(--board-focus); outline-offset:2px;
 }
-.workspace-shell .primary-nav a[aria-current="page"] .nav-count { background:var(--workspace-paper); color:var(--board-info); }
+.workspace-shell .primary-nav .nav-count {
+  display:inline-grid; place-items:center; flex:none; align-self:center;
+  inline-size:max-content; min-inline-size:18px; aspect-ratio:1; box-sizing:border-box;
+  padding:0 4px; border-radius:50%; background:var(--workspace-selected); color:var(--board-muted);
+  font-weight:650; font-variant-numeric:tabular-nums; line-height:1;
+}
+.workspace-shell .primary-nav a[aria-current="page"] .nav-count { background:#dce6f5; color:#28446d; }
+:root[data-theme="dark"] .workspace-shell .primary-nav a[aria-current="page"] .nav-count {
+  background:var(--board-info-soft); color:var(--board-info);
+}
 .workspace-shell > .main-frame {
   min-width:0; gap:0; overflow:hidden; background:var(--workspace-paper);
   border-radius:var(--workspace-radius); box-shadow:0 9px 32px rgb(30 36 51 / 6%);
