@@ -25,9 +25,15 @@
   box-shadow: none;
 }
 .router-shell .primary-nav a { border-radius: 14px; }
-:root:not([data-theme="dark"]) .router-shell .primary-nav a[aria-current] {
-  background: #e8eaef;
+.router-shell .primary-nav a[aria-current="page"] {
+  background: var(--router-bubble);
   color: var(--router-ink);
+  box-shadow: none;
+  font-weight: 650;
+}
+.router-shell .primary-nav a[aria-current="page"]:focus-visible {
+  outline: 2px solid var(--board-focus);
+  outline-offset: 2px;
 }
 .router-shell > .main-frame {
   min-width: 0;
@@ -76,7 +82,6 @@
 }
 
 .router-shell .workspace-topbar h1 { font-size:14px; font-weight:650; }
-:root:not([data-theme="dark"]) .router-shell .primary-nav a[aria-current] { border-color:transparent; }
 .router-workspace .execution-transcript .message-user > .message-body { width:fit-content; }
 .router-workspace .execution-transcript .message-assistant:has(.router-record-speaker) > .execution-message-role {
   height:auto;
@@ -93,11 +98,6 @@
 .router-record-meta .router-message-origin { min-width:0; margin:0; }
 .router-record-meta .router-message-origin > span { border:0; padding:0; }
 .router-record-meta time { flex:none; }
-.router-tool-names {
-  min-width:0; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-  border-radius:7px; padding:1px 6px; background:var(--router-bubble);
-  color:var(--board-muted); font-size:11px;
-}
 
 .router-task-float {
   min-width:0; flex:none; margin:12px 16px 0; align-self:flex-end; width:min(236px, calc(100% - 32px));
@@ -113,12 +113,10 @@
 .router-task-float summary:hover, .router-account[open] summary { background:var(--router-bubble); }
 .router-task-float .router-task-chevron { margin-inline-start:auto; }
 .router-task-float details[open] .router-task-chevron { transform:rotate(180deg); }
-.router-task-float .rail-task-list { max-height:min(42vh, 315px); overflow:auto; padding:0 6px; }
+.router-task-float .rail-task-list { max-height:min(42vh, 315px); overflow:auto; padding:0 6px 6px; }
 .router-task-float .rail-task { padding:8px; }
 .router-task-float .rail-task-meta { margin-top:4px; }
 .router-task-float .rail-task-meta time { color:var(--board-muted); }
-.router-task-more { display:flex; align-items:center; justify-content:space-between; min-height:36px; padding:4px 14px; border-top:1px solid var(--router-hairline); color:var(--board-muted); font-size:12px; }
-.router-task-more:hover { color:var(--router-ink); }
 @media (min-width:1150px) {
   .router-task-float { position:absolute; inset-block-start:18px; inset-inline-end:18px; margin:0; z-index:1; }
   .router-workspace > .conversation-session-records { margin-inline:clamp(0px, calc(100% - 1036px), 262px) 262px; }
@@ -128,7 +126,6 @@
   .router-task-float .rail-task-list { max-height:30vh; }
 }
 
-.router-sidebar-connection { margin:0 9px 8px; }
 .router-account { position:relative; }
 .router-account summary {
   min-height:44px; padding:6px 9px; border-radius:13px;

@@ -150,11 +150,9 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
       {(historyOffset > 0 || currentChats.data?.nextOffset != null) && <div className="history-pagination">{historyOffset > 0 && <button onClick={() => setHistoryOffset(Math.max(0, historyOffset - 20))}>上一页</button>}{currentChats.data?.nextOffset != null && <button onClick={() => setHistoryOffset(currentChats.data!.nextOffset!)}>更早对话</button>}</div>}
     </div>
     <div className="sidebar-bottom">
-      {routerPage ? <>
-        <div className="router-sidebar-connection">{connectionStatus}</div>
-        <RouterAccount name={session.operator.name || '操作者'} dark={theme === 'dark'} logoutBusy={logoutBusy} refresh={refresh}
-          openSettings={()=>{drawer.current?.close();setSettingsOpen(true)}} toggleTheme={toggleTheme} logout={()=>void logout()}/>
-      </> : <div className="operator"><span className="operator-avatar">{session.operator.name.slice(0, 1) || 'N'}</span><div><strong>{session.operator.name || '操作者'}</strong><span>本机工作空间</span></div><IconButton label="退出登录" disabled={logoutBusy} onClick={() => void logout()}><RiLogoutBoxRLine size={18} /></IconButton></div>}
+      {routerPage ? <RouterAccount name={session.operator.name || '操作者'} dark={theme === 'dark'} logoutBusy={logoutBusy} refresh={refresh}
+        openSettings={()=>{drawer.current?.close();setSettingsOpen(true)}} toggleTheme={toggleTheme} logout={()=>void logout()}/>
+      : <div className="operator"><span className="operator-avatar">{session.operator.name.slice(0, 1) || 'N'}</span><div><strong>{session.operator.name || '操作者'}</strong><span>本机工作空间</span></div><IconButton label="退出登录" disabled={logoutBusy} onClick={() => void logout()}><RiLogoutBoxRLine size={18} /></IconButton></div>}
     </div></>;
   const locationHeader = <><IconButton label="打开导航" className="mobile-menu" onClick={() => drawer.current?.showModal()}><RiMenuLine size={20} /></IconButton><div className="header-location">{!routerPage && <><span>工作空间</span><span className="breadcrumb-slash">/</span></>}<h1 ref={titleRef} tabIndex={-1}>{title}</h1></div></>;
   const connectionStatus = <span className={`connection ${overview.error ? 'offline' : ''}`} role="status"><i />{overview.error ? '概览暂不可读' : overview.data ? '已连接' : '连接中'}</span>;
