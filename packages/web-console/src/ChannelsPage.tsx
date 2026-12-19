@@ -209,7 +209,7 @@ function ChannelConfiguration({ onSaved, channelId, onDelete, onIngress, ingress
       : <button ref={addTriggerRef} type="button" className="channel-card channel-card--add" aria-haspopup="dialog" onClick={event => openDialog(event.currentTarget)}>
           <span className="channel-symbol" aria-hidden="true"><RiAddLine size={21} /></span><span>添加渠道</span>
         </button>}
-    <dialog ref={dialog} className="channel-create-dialog" aria-labelledby={`${prefix}-title`}
+    <dialog ref={dialog} className={showingDingtalk ? "channel-create-dialog dingtalk-config-dialog" : "channel-create-dialog"} aria-labelledby={`${prefix}-title`}
       onClose={() => {
         // A queued close event from an earlier opening must not close or steal
         // focus from a dialog that has already been opened again.
@@ -231,46 +231,71 @@ function ChannelConfiguration({ onSaved, channelId, onDelete, onIngress, ingress
           {plugins.error && <Notice error={plugins.error} onRetry={plugins.refresh} stale={!!plugins.data}/>}
           {!plugins.loading && addablePlugins?.length === 0 && <p className="field-help">暂无自定义插件</p>}
         </div>}
-        <div hidden={!showingDingtalk}>
-        <dl className="channel-account"><dt>账号</dt><dd>{editing ? '已保存账号' : 'Bot 当前登录账号'}</dd></dl>
-        {statusNote && <p className="channel-create-feedback">{statusNote}</p>}
-        {dingtalkCreateUnavailable && <p className="channel-create-feedback" role="status">此部署的钉钉订阅由部署管理，不能在网页新增。</p>}
-        {error != null && <Notice error={error} />}
-        {feedback && <p className="channel-create-feedback" role="status">{feedback}</p>}
-        {editing && (!version || stale) && !unknownSave && <Button variant="secondary" busy={busy === 'loading'} disabled={!!busy} onClick={() => void load()}>重新加载最新配置</Button>}
-        {unknownSave && <Button variant="secondary" busy={busy === 'checking'} disabled={!!busy} onClick={() => void check()}>核对保存状态</Button>}
-        <form ref={form} noValidate onSubmit={event => void submit(event)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+        <div className="dingtalk-config" hidden={!showingDingtalk}>
+          <dl className="channel-account"><dt>账号</dt><dd>{editing ? '已保存账号' : 'Bot 当前登录账号'}</dd></dl>
+          {statusNote && <p className="channel-create-feedback">{statusNote}</p>}
+          {dingtalkCreateUnavailable && <p className="channel-create-feedback" role="status">此部署的钉钉订阅由部署管理，不能在网页新增。</p>}
+          {error != null && <Notice error={error} />}
+          {feedback && <p className="channel-create-feedback" role="status">{feedback}</p>}
+          {(unknownSave || editing && (!version || stale)) && <div className="dingtalk-config-recovery">
+            {unknownSave
+              ? <Button variant="secondary" busy={busy === 'checking'} disabled={!!busy} onClick={() => void check()}>核对保存状态</Button>
+              : <Button variant="secondary" busy={busy === 'loading'} disabled={!!busy} onClick={() => void load()}>重新加载最新配置</Button>}
+          </div>}
+          {busy && <p className="field-help dingtalk-config-status" role="status">{busy === 'saving' ? '正在保存…' : busy === 'loading' ? '正在读取配置…' : '正在核对保存状态…'}</p>}
+          {(!editing || version) && <form className="dingtalk-config-form" ref={form} noValidate onSubmit={event => void submit(event)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
           onKeyDown={event => { if (event.key === 'Enter' && (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}>
-          <fieldset className="channel-create-fields" disabled={locked}><legend className="sr-only">钉钉渠道配置</legend>
-            <div className="channel-create-field"><label htmlFor={`${prefix}-channelId`}>渠道标识</label>
-              <input {...field('channelId')} autoFocus={!editing} readOnly={editing} autoComplete="off" maxLength={128} value={draft.channelId} onChange={event => edit('channelId', event.target.value)} />
-
-              {errors.channelId && <p id={`${prefix}-channelId-error`} className="field-error" role="alert">{errors.channelId}</p>}</div>
-            <div className="channel-create-field"><label htmlFor={`${prefix}-conversationType`}>会话类型</label>
-              <BoardSelect id={`${prefix}-conversationType`} value={draft.conversationType} disabled={managed} onChange={event => { setDraft(previous => ({ ...previous, conversationType: event.target.value as DingtalkChannelInput['conversationType'], target: '', writesAuthorized: false })); setErrors(previous => ({ ...previous, target: undefined })); }}><option value="chat-room">群聊</option><option value="chat">私聊</option></BoardSelect></div>
-            <div className="channel-create-field"><label htmlFor={`${prefix}-targetKind`}>目标填写方式</label>
-              <BoardSelect id={`${prefix}-targetKind`} value={draft.targetKind} disabled={managed} onChange={event => { setDraft(previous => ({ ...previous, targetKind: event.target.value as DingtalkChannelInput['targetKind'], target: '', writesAuthorized: false })); setErrors(previous => ({ ...previous, target: undefined })); }}><option value="id">按 ID</option><option value="name">按名称</option></BoardSelect></div>
-            <div className="channel-create-field"><label htmlFor={`${prefix}-target`}>{targetLabel}</label>
-              <input {...field('target')} readOnly={managed} autoComplete="off" value={draft.target} onChange={event => edit('target', event.target.value)} />
-
-              {errors.target && <p id={`${prefix}-target-error`} className="field-error" role="alert">{errors.target}</p>}</div>
-            <div className="channel-create-field channel-create-wide"><label htmlFor={`${prefix}-name`}>显示名称（可选）</label>
-              <input {...field('name')} autoComplete="off" value={draft.name} onChange={event => edit('name', event.target.value)} />
-
-              {errors.name && <p id={`${prefix}-name-error`} className="field-error" role="alert">{errors.name}</p>}</div>
-            <div className="channel-create-field channel-create-wide"><label htmlFor={`${prefix}-writesAuthorized`}>外发授权</label>
+            <fieldset className="channel-create-fields dingtalk-config-fields" disabled={locked}><legend className="sr-only">钉钉渠道配置</legend>
+              <section className="dingtalk-config-section" aria-labelledby={prefix + '-destination'}>
+                <h3 id={prefix + '-destination'}>会话目标</h3>
+                <div className="dingtalk-config-grid">
+                  <fieldset className="dingtalk-config-choice" disabled={managed}>
+                    <legend>会话类型</legend>
+                    <div>{([{value: 'chat-room', label: '群聊'}, {value: 'chat', label: '私聊'}] as const).map(option =>
+                      <label key={option.value}><input type="radio" name="conversationType" value={option.value} checked={draft.conversationType === option.value}
+                        onChange={() => { setDraft(previous => ({ ...previous, conversationType: option.value, target: '', writesAuthorized: false })); setErrors(previous => ({ ...previous, target: undefined })); }} />
+                        <span>{option.label}</span></label>)}</div>
+                  </fieldset>
+                  <fieldset className="dingtalk-config-choice" disabled={managed}>
+                    <legend>目标填写方式</legend>
+                    <div>{([{value: 'id', label: '按 ID'}, {value: 'name', label: '按名称'}] as const).map(option =>
+                      <label key={option.value}><input type="radio" name="targetKind" value={option.value} checked={draft.targetKind === option.value}
+                        onChange={() => { setDraft(previous => ({ ...previous, targetKind: option.value, target: '', writesAuthorized: false })); setErrors(previous => ({ ...previous, target: undefined })); }} />
+                        <span>{option.label}</span></label>)}</div>
+                  </fieldset>
+                  <div className="channel-create-field channel-create-wide"><label htmlFor={`${prefix}-target`}>{targetLabel}</label>
+                    <input {...field('target')} readOnly={managed} autoComplete="off" value={draft.target} onChange={event => edit('target', event.target.value)} />
+                    {errors.target && <p id={`${prefix}-target-error`} className="field-error" role="alert">{errors.target}</p>}</div>
+                </div>
+              </section>
+              <section className="dingtalk-config-section" aria-labelledby={prefix + '-identity'}>
+                <h3 id={prefix + '-identity'}>渠道信息</h3>
+                <div className="dingtalk-config-grid">
+                  <div className="channel-create-field"><label htmlFor={`${prefix}-channelId`}>渠道标识</label>
+                    <input {...field('channelId')} autoFocus={!editing} readOnly={editing} autoComplete="off" maxLength={128} value={draft.channelId} onChange={event => edit('channelId', event.target.value)} />
+                    {errors.channelId && <p id={`${prefix}-channelId-error`} className="field-error" role="alert">{errors.channelId}</p>}</div>
+                  <div className="channel-create-field"><label htmlFor={`${prefix}-name`}>显示名称（可选）</label>
+                    <input {...field('name')} autoComplete="off" value={draft.name} onChange={event => edit('name', event.target.value)} />
+                    {errors.name && <p id={`${prefix}-name-error`} className="field-error" role="alert">{errors.name}</p>}</div>
+                </div>
+              </section>
+              <section className="dingtalk-config-section dingtalk-config-authorization channel-create-field">
+                <h3><label htmlFor={prefix + '-writesAuthorized'}>外发授权</label></h3>
               <BoardSelect {...field('writesAuthorized')} value={draft.writesAuthorized === true ? 'true' : 'false'} disabled={locked || targetEdited || managedOutbound || receiveOnlyCreate}
                 onChange={event => setDraft(previous => ({ ...previous, writesAuthorized: event.target.value === 'true' }))}>
                 <option value="false">关闭：仅接收消息</option><option value="true">开启：允许回复和通知</option>
               </BoardSelect>
               <p id={`${prefix}-writesAuthorized-help`} className="field-help">{receiveOnlyCreate ? '网页新增只接收消息，不会开启外发。' : managedOutbound ? '外发授权由部署管理。' : targetEdited
                 ? '目标已修改，外发授权已关闭；请先保存目标，再重新编辑授权。'
-                : '允许 Bot 向此会话发送回复、通知和附件，包括已排队未发送的通知。支持在线应用，是否生效以保存结果为准；关闭不会撤回已发送的消息。'}</p></div>
-          </fieldset>
-          <div className="channel-create-actions"><Button type="submit" variant="primary" busy={busy === 'saving'} disabled={locked}>{editing ? '保存渠道修改' : '保存钉钉渠道'}</Button>
-            {saved && (editing ? <Button disabled={!!busy} onClick={() => void load()}>重新读取并编辑</Button> : <Button onClick={reset}>添加另一个渠道</Button>)}<Button variant="ghost" disabled={!!busy || customBusy} onClick={() => setOpen(false)}>关闭</Button></div>
-          {busy && <p className="field-help" role="status">{busy === 'saving' ? '正在保存…' : busy === 'loading' ? '正在读取配置…' : '正在核对保存状态…'}</p>}
-        </form>
+                : '允许 Bot 向此会话发送回复、通知和附件，包括已排队未发送的通知。支持在线应用，是否生效以保存结果为准；关闭不会撤回已发送的消息。'}</p>
+              </section>
+            </fieldset>
+            <div className="channel-create-actions dingtalk-config-actions">
+              {saved && (editing ? <Button disabled={!!busy} onClick={() => void load()}>重新读取并编辑</Button> : <Button onClick={reset}>添加另一个渠道</Button>)}
+              <Button variant="ghost" disabled={!!busy || customBusy} onClick={() => setOpen(false)}>关闭</Button>
+              <Button type="submit" variant="primary" busy={busy === 'saving'} disabled={locked}>{editing ? '保存渠道修改' : '保存钉钉渠道'}</Button>
+            </div>
+          </form>}
         </div>
         {!editing && addablePlugins?.filter(item => item.configurable).map(item => <div key={item.type} hidden={type !== item.type}>
           <CustomChannelForm plugin={item} snapshot={plugins.data!} onSaved={() => { plugins.refresh(); onSaved(); }} onBusyChange={setCustomBusy}/>

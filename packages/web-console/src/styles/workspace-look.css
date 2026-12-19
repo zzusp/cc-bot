@@ -184,3 +184,58 @@
 .execution-record-meta .router-message-origin { min-width:0; margin:0; }
 .execution-record-meta .router-message-origin > span { border:0; padding:0; }
 .execution-record-meta time { flex:none; }
+
+/* DingTalk: target choices, channel details and outbound permission. */
+.workspace-shell .dingtalk-config-dialog {
+  --dingtalk-inset:24px;
+  width:min(600px, calc(100vw - 32px)); border-radius:20px;
+  background:var(--workspace-paper); box-shadow:0 24px 72px rgb(22 29 43 / 18%);
+}
+.dingtalk-config-dialog .channel-create-heading { padding:16px var(--dingtalk-inset); }
+.dingtalk-config-dialog .channel-create-heading h2 { font-weight:650; }
+.dingtalk-config-dialog .channel-create-body {
+  padding:16px var(--dingtalk-inset) 0; scrollbar-gutter:auto; scroll-padding-bottom:76px;
+}
+.dingtalk-config .channel-account {
+  align-items:baseline; gap:8px; margin:0; padding:9px 12px;
+  background:var(--workspace-chrome); border-radius:8px; overflow-wrap:anywhere;
+}
+.channel-create-field + .dingtalk-config:not([hidden]) { margin-top:16px; }
+.dingtalk-config > .notice, .dingtalk-config-recovery { margin-top:12px; }
+.dingtalk-config-status { margin-top:8px; }
+.dingtalk-config:not(:has(form)) { padding-bottom:18px; }
+.dingtalk-config .dingtalk-config-fields { display:block; margin-top:16px; }
+.dingtalk-config-section { min-width:0; }
+.dingtalk-config-section + .dingtalk-config-section { margin-top:16px; padding-top:16px; border-top:1px solid var(--workspace-rule); }
+.dingtalk-config-section h3 { margin:0 0 10px; color:var(--workspace-ink); font-size:14px; font-weight:650; }
+.dingtalk-config-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 14px; }
+.dingtalk-config-choice { min-width:0; margin:0; border:0; padding:0; }
+.dingtalk-config-choice legend { padding:0; margin:0 0 8px; font-size:12px; font-weight:500; }
+.dingtalk-config-choice > div { display:flex; padding:2px; border-radius:9px; background:var(--workspace-fill); }
+.dingtalk-config-choice label { position:relative; flex:1; min-width:0; cursor:pointer; }
+.dingtalk-config-choice input { position:absolute; opacity:0; inline-size:1px; block-size:1px; }
+.dingtalk-config-choice span {
+  display:grid; place-items:center; min-height:32px; padding:4px 5px;
+  border:1px solid transparent; border-radius:7px; color:var(--board-muted); font-size:13px;
+}
+.dingtalk-config-choice input:checked + span {
+  background:var(--workspace-paper); color:var(--workspace-ink); border-color:var(--workspace-rule); font-weight:600;
+}
+.dingtalk-config-choice input:focus-visible + span { outline:2px solid var(--board-focus); outline-offset:-2px; }
+.dingtalk-config-choice input:disabled + span { cursor:not-allowed; opacity:.63; }
+@media (forced-colors: active) { .dingtalk-config-choice input:checked + span { border-color:Highlight; } }
+.dingtalk-config .channel-create-field :is(input:not([type=radio]),.board-select) { border-radius:9px; }
+.dingtalk-config-authorization h3 { margin-bottom:8px; }
+.dingtalk-config-authorization h3 label { margin:0; font:inherit; }
+.dingtalk-config-authorization .field-help { margin-top:7px; line-height:1.55; }
+.dingtalk-config .dingtalk-config-actions {
+  position:sticky; z-index:1; bottom:0; justify-content:flex-end;
+  margin:16px calc(-1 * var(--dingtalk-inset)) 0; padding:12px var(--dingtalk-inset);
+  border-top:1px solid var(--workspace-rule); background:var(--workspace-paper);
+}
+@media (max-width:520px) {
+  .workspace-shell .dingtalk-config-dialog { --dingtalk-inset:16px; }
+  .dingtalk-config-grid { column-gap:10px; }
+  .dingtalk-config-choice span { min-height:40px; }
+}
+@media (max-width:350px) { .dingtalk-config-grid { grid-template-columns:minmax(0,1fr); } }
