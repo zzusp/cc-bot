@@ -1759,10 +1759,10 @@ test("Lead selects verification scope and keeps its direct check out of the outw
     calls.push(options.role);
     if (options.role === "router") return result("router","",{action:"work",title:"更新测试条目",instruction:"Update the requested item."});
     assert.equal(options.role,"work");
-    assert.match(options.guidance ?? "",/Handle simple tasks directly.*Before multi-step work, make a brief internal plan.*Start work in the same turn/);
-    assert.match(options.guidance ?? "",/independent sessions.*ListAgents.*SendMessage.*Verify returned evidence/);
-    assert.match(options.guidance ?? "",/update only the remaining steps.*Reuse unchanged findings/);
-    assert.match(options.guidance ?? "",/Decide yourself what verification this task needs/);
+    assert.match(options.guidance ?? "",/own the task.*verified outcome.*what is worth doing now.*what can be delegated/);
+    assert.match(options.guidance ?? "",/configured tools and skills, task history, authorized evidence, and teammates/);
+    assert.match(options.guidance ?? "",/choose another permitted route or advance independent work\. Reuse what is already verified/);
+    assert.match(options.guidance ?? "",/Verify the result yourself first/);
     return result("lead",final + "\n<lead-verified>Fixture value was saved and returned on readback.</lead-verified>");
   });
   f.channels.receive(message("request","更新测试条目"));

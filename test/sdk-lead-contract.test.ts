@@ -621,7 +621,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     }
     if(scenario==="deadline"){
       assert.equal(task.id,"existing");
-      const continued=f.requests.find(r=>JSON.stringify(r.system).includes("As task Lead, own the assignment") &&
+      const continued=f.requests.find(r=>JSON.stringify(r.system).includes("You own the task from the current request through a verified outcome") &&
         JSON.stringify(r.messages.at(-1)).includes("verified helper answer"));
       assert.ok(continued,"the original execution receives the actual helper evidence");
       assert.doesNotMatch(JSON.stringify(continued.messages.at(-1)),/The decision turn is over|<objective>/);
