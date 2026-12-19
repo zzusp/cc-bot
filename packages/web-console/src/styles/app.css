@@ -578,30 +578,10 @@ html, body, #root { width: 100%; min-width: 0; }
 
 /* Conversation and Router reuse one bounded reading surface. */
 .main-panel.router-workspace-panel { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
-.router-workspace { display: flex; flex: 1; min-height: 0; width: 100%; gap: 12px; padding: 12px; box-sizing: border-box; }
-.router-records { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; border: 1px solid var(--board-border); border-radius: var(--board-radius-panel); overflow: hidden; }
-.router-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 9px 12px; gap: 8px 12px; flex: none; }
-.router-records .execution-transcript .message-column:has(> .execution-history-start) { padding-top: 4px; }
-.router-conversation-select { flex: 1 1 180px; max-width: 350px; min-width: 0; }
-.router-tools { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex: 1 1 auto; min-width: 0; }
 .execution-sync-status { display: inline-flex; flex: none; align-items: center; gap: 5px; color: var(--board-muted); font-size: 11px; white-space: nowrap; }
 .execution-sync-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .execution-sync-status .board-spinner { width: 12px; height: 12px; }
-.router-tools .router-origin-link { white-space: nowrap; }
-.router-search-slot { min-width: 0; display: contents; }
-.router-search-slot:has(> .execution-search) { display: block; flex: 0 1 310px; min-width: 0; }
-.router-workspace > .activity-rail { border: 1px solid var(--board-border); }
-.conversation-session-records { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
-@media (max-width: 1250px) {
-  .router-workspace { flex-direction: column; }
-  .router-workspace > .activity-rail { display: flex; max-height: 34%; width: 100%; }
-}
-@media (max-width: 520px) {
-  .router-workspace { padding: 8px; gap: 8px; }
-  .router-toolbar { padding-inline: 8px; }
-  .router-conversation-select { max-width: none; }
-  .router-tools:has(.execution-search) { flex-basis: 100%; }
-}
+.conversation-session-records { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; overflow:hidden; }
 .conversation-session-records .execution-transcript .message-column { max-width: calc(var(--board-content-width) + 32px); padding: 16px var(--message-inline-inset) 24px; }
 .conversation-session-records .session-records-empty > .board-empty { align-items: center; justify-content: center; text-align: center; gap: 14px; padding: 24px; }
 .conversation-session-records .session-records-empty .board-empty-icon { display: grid; width: 56px; height: 56px; margin: 0; border: 1px solid var(--board-border); border-radius: 18px; color: var(--board-muted); background: var(--board-surface); box-shadow: none; }
