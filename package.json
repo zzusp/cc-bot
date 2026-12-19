@@ -8,7 +8,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "tsc && node -e \"require('node:fs').cpSync('src/review/agents','dist/review/agents',{recursive:true})\"",
+    "build": "tsc && node -e \"require('node:fs').cpSync('src/review/agents','dist/review/agents',{recursive:true});require('node:fs').copyFileSync('src/runtime-data-index.md','dist/runtime-data-index.md')\"",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
     "probe": "node src/cli.ts",
     "start": "node src/main.ts"
