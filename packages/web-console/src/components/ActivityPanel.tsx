@@ -9,7 +9,7 @@ import '../styles/activity-panel.css';
 import {ContextWindow,type ContextWindowSnapshot} from './ContextWindow';
 import {RouterInboxCard} from './RouterInboxCard';
 
-function TaskRow({task}: {task: Task}) {
+export function TaskRow({task}: {task: Task}) {
   const title = task.title || task.objective || '未命名任务';
   const updated = task.updatedAt || task.createdAt;
   return <a className="rail-task" href={`#/tasks/${encodeURIComponent(task.taskId)}`} title={title}>

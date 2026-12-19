@@ -479,7 +479,7 @@ function CompactionRecord({message, history, onUnavailable}: {message: Message; 
   </details>;
 }
 
-function TurnProcess({turn, focusId, children}: {turn: ExecutionTurn; focusId?: string; children: () => ReactNode}) {
+function TurnProcess({turn, focusId, showToolNames, children}: {turn: ExecutionTurn; focusId?: string; showToolNames?: boolean; children: () => ReactNode}) {
   const [open, setOpen] = useState(!turn.complete);
   const [opened, setOpened] = useState(!turn.complete);
   const [choice, setChoice] = useState<boolean>();
@@ -488,12 +488,18 @@ function TurnProcess({turn, focusId, children}: {turn: ExecutionTurn; focusId?: 
   const targeted = focusId !== undefined && turn.rows.some(row => row.kind === 'message'
     ? row.message.id === focusId : row.id === focusId || row.results.some(result => result.id === focusId));
   const duration = recordedDuration(turn.durationMs);
+  const toolNames = showToolNames ? [...new Set(turn.rows.flatMap(row => {
+    if (row.kind !== 'tool') return [];
+    const name = (row.call || row.results[0])?.toolName;
+    return name ? [name] : [];
+  }))] : [];
+  const toolSummary = toolNames.slice(0, 2).join(' · ') + (toolNames.length > 2 ? ' +' + (toolNames.length - 2) : '');
   return <details className="execution-turn-process" open={open} data-message-id={`process:${turn.id}`} onToggle={event => {
     if (event.target !== event.currentTarget) return;
     const value = event.currentTarget.open;
     if (value !== open) {setChoice(value); setOpen(value); if (value) setOpened(true);}
   }}>
-    <summary><span className="execution-turn-process-label">处理详情</span>{(!!turn.toolCount || duration) && <span className="execution-turn-count">{!!turn.toolCount && <>{turn.toolCount} 次工具调用{duration ? '，' : ''}</>}{duration && <span className="execution-turn-time">用时 {duration}</span>}</span>}<PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} /></summary>
+    <summary><span className="execution-turn-process-label">处理详情</span>{(!!turn.toolCount || duration) && <span className="execution-turn-count">{!!turn.toolCount && <>{turn.toolCount} 次工具调用{duration ? '，' : ''}</>}{duration && <span className="execution-turn-time">用时 {duration}</span>}</span>}{!!toolSummary && <span className="router-tool-names" title={toolNames.join(" · ")}>{toolSummary}</span>}<PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} /></summary>
     {/* Search mounts only the matching fold before the parent locates its row.
         Once opened, keep nested disclosures and body paging alive. */}
     {(opened || open || targeted) && <div className="execution-turn-items">{children()}</div>}
@@ -663,6 +669,9 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
           <div>{message.text}</div>
         </article>;
         if (compact && message.kind === 'compaction') return <CompactionRecord key={key} message={message} history={history} onUnavailable={() => onRecordUnavailable?.(message.id)} />;
+        const timestamp = compact && message.createdAt && ['source','instruction','task-result','router-reply'].includes(message.kind || '')
+          ? <time className="execution-message-time" dateTime={message.createdAt}>{dateTime(message.createdAt)}</time> : null;
+        const origin = message.originLabel && <div className="router-message-origin"><span title={message.originLabel}>{message.originLabel}</span></div>;
         return <article data-message-id={message.id} className={`message message-${message.role}${['scheduled-trigger','router-trigger','peer-handoff'].includes(message.kind || '') ? ' message-scheduled' : message.kind === 'task-result' || message.kind === 'router-reply' ? ' execution-result' : ''}${message.transient ? ' pi-live-message' : ''}${message.transient && live?.active && ((message.kind === 'thinking' && live.phase === 'thinking') || (message.kind !== 'thinking' && live.phase === 'text')) ? ' pi-model-streaming' : ''}`} key={key}>
           {compact ? <div className="execution-message-role">{recordSpeaker && message.role === 'assistant' ? <span className="router-record-speaker">{recordSpeaker}</span> : <span className="sr-only">{message.role === 'assistant' ? '助手' : message.senderName || userLabel}</span>}{message.status && ['error', 'failed', 'aborted', 'length'].includes(message.status) && <span className="execution-tool-state is-error">{states[message.status]?.[0] || message.status}</span>}</div> : <div className="message-meta"><span className={`message-avatar ${message.role === 'assistant' ? 'bot-avatar' : ''}`}>{message.role === 'assistant' ? (brand.icon === 'moon' ? 'N' : brandGlyph(brand.icon)) : (message.senderName?.slice(0, 1) || userLabel.slice(0, 1))}</span>
             <strong>{message.role === 'assistant' ? brand.name : (message.senderName || userLabel)}</strong>
@@ -673,8 +682,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
           {message.kind === 'router-trigger' && <div className="scheduled-message-origin"><span>Router 事件</span></div>}
           {message.kind === 'scheduled-trigger' && <div className="scheduled-message-origin" aria-label="定时触发"><RiTimeLine size={12} aria-hidden="true" /><span>由已安排任务发送</span></div>}
           <div className="message-body">{message.kind === 'context-summary' && <div className="message-origin-label">上下文摘要</div>}{message.kind === 'thinking' ? <ThinkingMessage message={message} history={history} compact={compact} live={live} onUnavailable={() => onRecordUnavailable?.(message.id)} /> : <MessageBody key={message.id} message={message} history={history} showSource={!compact} onUnavailable={() => onRecordUnavailable?.(message.id)} />}</div>
-          {message.originLabel && <div className="router-message-origin"><span title={message.originLabel}>{message.originLabel}</span></div>}
-          {compact && message.createdAt && ['source','instruction','task-result','router-reply'].includes(message.kind || '') && <time className="execution-message-time" dateTime={message.createdAt}>{dateTime(message.createdAt)}</time>}
+          {recordSpeaker && origin ? <div className="router-record-meta">{origin}{timestamp && <><span aria-hidden="true">·</span>{timestamp}</>}</div> : <>{origin}{timestamp}</>}
         </article>;
   };
   const hasDisplayMessages = messages.some(message => message.kind !== 'router-packet-boundary');
@@ -693,7 +701,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
         : '向上滚动载入更早记录' : '已到当前上下文的开始'}</div>}
       {!hasDisplayMessages ? (live?.active || live?.notice ? null : empty ?? <EmptyState title="暂无消息" />) : (compact ? turns.map(turn => turn.kind === 'standalone'
         ? renderItem(turn.row, turn.row.kind === 'message' ? turn.row.message.id : turn.row.id)
-        : <TurnProcess key={`process:${turn.id}`} turn={turn} focusId={focusRecord?.id}>{() => turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))}</TurnProcess>)
+        : <TurnProcess key={`process:${turn.id}`} turn={turn} focusId={focusRecord?.id} showToolNames={!!recordSpeaker}>{() => turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))}</TurnProcess>)
         : keyedItems.map(({item, key}) => renderItem(item, key)))}
       {(live?.notice || live?.active && !(live.phase === 'thinking' && messages.some(message => message.transient && message.kind === 'thinking') || live.phase === 'tool' && messages.some(message => message.role === 'tool' && message.status === 'running'))) && <LivePhase live={live} />}
       {pending && <div className="thinking" role="status"><span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>Bot 正在处理，完成后会更新回复</div>}
