@@ -46,5 +46,17 @@ test("mechanical send, no-read progress and memory-only modes do not gain a new 
   for (const options of [{relayOnly:true}, {threadSend:true}, {readOnlyProgress:true}, {reviewScope:"memory"}]) {
     assert.doesNotMatch(prompt("work", options), clue);
   }
-  assert.match(prompt("work", {readOnlyProgress:true, nativeReplyPeer:true, readAttachments:true}), clue);
+  assert.match(prompt("work", {readOnlyProgress:true, nativeReplyPeer:true, readTaskEvidence:true}), clue);
+});
+
+test("a task continuation decision can read evidence without gaining execution tools", () => {
+  for (const nativeReplyPeer of [true,false]) {
+    const options = buildSessionOptions({ ...base, role:"work", readOnlyProgress:true, readTaskEvidence:true, nativeReplyPeer, resume:"lead" });
+    for(const name of ["Read","Glob","Grep"]) assert.ok(Array.isArray(options.tools) && options.tools.includes(name));
+    for(const name of ["Bash","Write","Edit","Workflow"]) assert.ok(Array.isArray(options.tools) && !options.tools.includes(name));
+    assert.match(prompt("work", {readOnlyProgress:true,readTaskEvidence:true}), /choose work so the original Lead continues/);
+  }
+  const execution = buildSessionOptions({ ...base, role:"work", resume:"lead" });
+  assert.ok(Array.isArray(execution.tools) && execution.tools.includes("Bash"));
+  assert.match(prompt("work"), /available authenticated Git or gh/);
 });
