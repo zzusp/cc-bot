@@ -165,7 +165,7 @@ test("natural chat guidance reaches Router but not Work", { timeout: 60000 }, as
   for (const req of f.requests.slice(0, 2)) {
     const system = JSON.stringify(req.system);
     assert.ok(system.includes(guidance));
-    assert.ok(system.includes("when custom Router work principles do not specify a style"));
+    assert.ok(system.includes("Use the shared Bot setting for identity and tone"));
   }
   assert.ok(!JSON.stringify(f.requests[2].system).includes(guidance));
 });

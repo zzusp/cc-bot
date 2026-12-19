@@ -299,7 +299,7 @@ test("Router continues an open task through native foreground compaction and ser
       .filter(request => !JSON.stringify(request.system).includes("You are the independent outward reply reviewer"));
     for (const request of [summarizing[0], ...after]) {
       const instructions = JSON.stringify(request.system).replaceAll("\\\\", "\\");
-      assert.ok(instructions.includes("assign business work or task checks to the task Lead") && !instructions.includes("consult Control"));
+      assert.ok(instructions.includes("Own message routing and delivery; the task Lead owns execution") && !instructions.includes("consult Control"));
       assert.ok(instructions.includes("the latest decision and why") && instructions.includes("Only if it was not supplied, read the root index by path") &&
         !instructions.includes(knowledge.contactsIndexPath) && instructions.includes(memoryIndex));
     }
