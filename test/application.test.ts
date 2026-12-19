@@ -1534,9 +1534,9 @@ for (const liveCheckRequested of [false,true]) test("Router revises a rejected d
     if(reviewed) assert.ok(turn.currentFacts?.some(x=>x.includes("unrelated negative")));
     return result("router","",{action:"reply",text:reviewed?expected:draft});
   },undefined,undefined,undefined,async ({guidance},turn)=>{
-    assert.match(guidance??"", /Omit defensive disclaimers/);
-    assert.match(guidance??"", /adversarial critic/);
-    assert.match(guidance??"", /routine readbacks/);
+    assert.match(guidance??"", /omit defensive disclaimers/i);
+    assert.match(guidance??"", /the exact draft answers the current question for this recipient/);
+    assert.match(guidance??"", /routine readback/);
     assert.equal(turn.message,reviewed?expected:draft);
     reviewed++;
     return result("reply-review","",{accepted:reviewed===2,reason:reviewed===1?"The unrelated negative hides the answer.":"Supported."});

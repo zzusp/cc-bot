@@ -591,7 +591,8 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
     assert.doesNotMatch(JSON.stringify(reviewer.messages),/Unplanned answer/);
     assert.match(JSON.stringify(reviewer.messages),/Private outline .*requester.*Confirmed answer/);
     assert.match(JSON.stringify(reviewer.messages),/<message>Confirmed answer<\/message>/);
-    assert.match(JSON.stringify(reviewer.system),/adversarial critic/);
+    assert.match(JSON.stringify(reviewer.system),/the exact draft answers the current question for this recipient/);
+    assert.match(JSON.stringify(reviewer.system),/Do not write a replacement, execute the task, or decide task completion/);
     assert.ok(!reviewer.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.text);
   } finally {
     await app.close();
