@@ -1,7 +1,6 @@
 .router-workspace { display:flex; flex:1; width:100%; min-width:0; min-height:0; flex-direction:column; }
 .router-workspace .conversation-session-records .execution-transcript .message-column {
-  max-width:780px;
-  padding:24px clamp(14px, 3vw, 32px) 32px;
+  padding-block:24px 32px;
 }
 .router-workspace .execution-transcript .message-user { padding:15px 0 10px; }
 .router-workspace .execution-transcript .message-assistant { padding:8px 0 18px; }
@@ -14,7 +13,8 @@
 
 .router-workspace { position: relative; }
 .router-context-float {
-  min-width:0; flex:none; margin:12px 16px 0; align-self:flex-end; width:min(236px, calc(100% - 32px));
+  position:absolute; inset-block-start:18px; inset-inline-end:18px; z-index:1;
+  min-width:0; width:min(236px, calc(100% - 36px));
   border-radius:16px; box-shadow:0 6px 18px rgb(30 36 51 / 6%);
 }
 .router-context-float .context-window { border-radius:16px; }
@@ -26,8 +26,7 @@
 .router-context-float .context-window-legend { max-height:min(45vh, 290px); overflow:auto; padding-top:12px; gap:8px; }
 .router-context-float .context-window-row { grid-template-columns:8px minmax(0,1fr) 34px 39px; font-size:11px; gap:6px; }
 .router-context-float .rail-empty { padding:8px 0 3px; }
-@media (min-width:1150px) {
-  .router-context-float { position:absolute; inset-block-start:18px; inset-inline-end:18px; margin:0; z-index:1; }
+@media (min-width:900px) {
   .router-workspace {
     --record-inset-start:clamp(0px, calc(100% - 1036px), 262px);
     --record-inset-end:262px;
@@ -45,8 +44,12 @@
     left:calc(50% + (var(--record-inset-start) - var(--record-inset-end)) / 2);
   }
 }
+@media (max-width:899px) {
+  /* The collapsed card has a fixed clearance; toggling details never moves the transcript. */
+  .router-workspace .conversation-session-records { padding-block-start:68px; }
+}
 @media (max-width:520px) {
-  .router-context-float { margin:8px 12px 0; width:min(236px, calc(100% - 24px)); }
+  .router-context-float { inset-block-start:8px; inset-inline-end:12px; width:min(236px, calc(100% - 24px)); }
   .router-context-float .context-window-legend { max-height:28vh; }
 }
 

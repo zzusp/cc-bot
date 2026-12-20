@@ -456,12 +456,13 @@ html, body, #root { width: 100%; min-width: 0; }
 .task-filter-groups { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .task-exception-filters { padding-inline-start: 6px; border-inline-start: 1px solid var(--board-border); }
 .task-lifecycle-status { display: flex; align-items: flex-start; flex-direction: column; gap: 3px; }
+.tasks-page .task-table .task-check-time { width: 180px; white-space: nowrap; font-variant-numeric: tabular-nums; color:var(--board-muted); font-size:11px; }
 .tasks-page .task-table .task-duration { width: 132px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--board-muted); }
 .tasks-page .task-table .task-updated { width: 144px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tasks-page .task-table .task-action { width: 48px; padding-left: 0; }
 .tasks-page .task-name > div { min-width: 0; }
 @media (max-width: 760px) {
-  .tasks-page .task-table th:nth-child(3), .tasks-page .task-table td:nth-child(3),
+  .tasks-page .task-table .task-check-time, .tasks-page .task-table .task-duration,
   .tasks-page .task-table th:last-child, .tasks-page .task-table td:last-child { display: table-cell; }
 }
 

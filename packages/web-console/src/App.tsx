@@ -72,7 +72,7 @@ function WorkspaceAccount({name, dark, logoutBusy, openSettings, toggleTheme, lo
     <summary ref={trigger} aria-label={name + '，账户选项'} title={name}><RiUser3Line size={19} aria-hidden="true"/><span className="workspace-account-name">{name}</span><RiMoreLine size={18} aria-hidden="true"/></summary>
     <div className="workspace-account-popover" aria-label="账户选项">
       <button type="button" aria-haspopup="dialog" onClick={()=>act(openSettings)}><RiSettings3Line size={17} aria-hidden="true"/>系统设置</button>
-      <button type="button" onClick={()=>act(toggleTheme)}>{dark?<RiSunLine size={17} aria-hidden="true"/>:<RiMoonLine size={17} aria-hidden="true"/>}{dark?'切换浅色外观':'切换深色外观'}</button>
+      <button type="button" onClick={()=>act(toggleTheme)}>{dark?<RiSunLine size={17} aria-hidden="true"/>:<RiMoonLine size={17} aria-hidden="true"/>}{dark?'浅色外观':'深色外观'}</button>
       <button type="button" disabled={logoutBusy} onClick={()=>act(logout)}><RiLogoutBoxRLine size={17} aria-hidden="true"/>退出登录</button>
     </div>
   </details>;
@@ -116,6 +116,7 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
   const titleRef = useRef<HTMLHeadingElement>(null);
   const routerPage = section === 'router' && !id;
   const [executionHeaderTools, setExecutionHeaderTools] = useState<HTMLDivElement | null>(null);
+  const [taskRailTarget, setTaskRailTarget] = useState<HTMLDivElement | null>(null);
   const currentChats = historyOffset ? olderChats : recent;
   const title = section === 'tasks' ? id ? '任务详情' : '任务' : section === 'channels' ? id ? conversations.data?.items.find(item => item.id === id)?.name || '渠道会话' : '渠道' : section === 'router' && !id ? 'Router 会话' : section === 'schedules' && !id ? '定时任务' : section === 'feedback' && !id ? '报错反馈' : section === 'settings' && !id ? '设置' : section === 'evolution' && !id ? '自进化' : section === 'chat' ? chats.data?.items.find(item => item.id === id)?.title || '与 Bot 对话' : '页面不存在';
   useEffect(() => { document.title = `${title} — ${brand.name}`; }, [title,brand.name]);
@@ -142,7 +143,7 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
   const sidebar = (mobile = false) => <>
     <div className="sidebar-brand"><Logo />{mobile && <IconButton label="关闭导航" onClick={() => drawer.current?.close()}><RiCloseLine size={19} /></IconButton>}</div>
     <nav className="primary-nav" aria-label="主导航">{navItems.map(item => <a key={item.path} href={`#/${item.path}`} aria-current={section === item.path ? 'page' : undefined} onClick={() => drawer.current?.close()}><item.icon size={19} /><span>{item.label}</span>{item.path === 'tasks' && overview.data?.running?.total ? <span className="nav-count">{overview.data.running.total}</span> : null}</a>)}</nav>
-    <div className="sidebar-history"><div className="sidebar-label"><span>最近对话</span><span>{recent.data?.total ?? ''}</span></div>
+    <div className="sidebar-history"><div className="sidebar-label"><span>最近对话</span>{recent.data && <span className="nav-count">{recent.data.total}</span>}</div>
 
       {!currentChats.data && currentChats.loading ? <Loading /> : currentChats.data?.items.length ? <nav aria-label="最近对话">{currentChats.data.items.map(chat => <a href={`#/${chat.kind === 'channel' ? 'channels' : 'chat'}/${encodeURIComponent(chat.id)}`} key={chat.kind + ':' + chat.id} aria-current={(section === (chat.kind === 'channel' ? 'channels' : 'chat') && id === chat.id) ? 'page' : undefined} onClick={() => drawer.current?.close()}>{chat.kind !== 'web' ? <RiGlobalLine size={16} /> : <RiChat3Line size={16} />}<span>{chat.title || '未命名对话'}</span></a>)}</nav> : <p className="sidebar-empty">{currentChats.error && !currentChats.data ? '—' : '暂无对话'}</p>}
       {(historyOffset > 0 || currentChats.data?.nextOffset != null) && <div className="history-pagination">{historyOffset > 0 && <button onClick={() => setHistoryOffset(Math.max(0, historyOffset - 20))}>上一页</button>}{currentChats.data?.nextOffset != null && <button onClick={() => setHistoryOffset(currentChats.data!.nextOffset!)}>更早对话</button>}</div>}
@@ -159,11 +160,12 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
     <div className="main-frame" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{workspaceHeader}
       {!!logoutError && <Notice error={logoutError} />}
       <ReadErrorScope key={`${route.pathname}:${sessionIdentity.epoch}`}><div className={`workspace-body${isConversation ? ' conversation-workspace' : ''}`}>{currentChats.error && <Notice read error={currentChats.error} source="/recent-conversations" onRetry={currentChats.refresh}/>}<main id="main-content" tabIndex={-1} className={`main-panel ${isConversation ? 'chat-panel' : section === 'tasks' && id ? 'task-workspace-panel' : section === 'router' && !id ? 'router-workspace-panel' : ''}`}><ReadErrorOutlet/><div className={isConversation ? 'conversation-content' : 'page-content-slot'}><PageBoundary resetKey={route.pathname}>
-        {section === 'chat' ? <ChatPage id={id} drafts={drafts} onAccepted={refresh} /> : section === 'tasks' ? id ? <TaskDetail key={id} id={id} headerTools={executionHeaderTools} /> : <TaskList route={route} /> : section === 'router' && !id ? <RouterPage key={sessionIdentity.epoch} headerTools={executionHeaderTools} /> : section === 'schedules' && !id ? <SchedulesPage key={sessionIdentity.epoch} route={route} /> : section === 'channels' ? <ChannelsPage key={`${sessionIdentity.epoch}:${channelGroup ?? ''}`} id={id} initialChannel={channelGroup ?? undefined} onConversationRenamed={refresh} /> : section === 'feedback' && !id ? <FeedbackPage key={sessionIdentity.epoch}/> : section === 'evolution' && !id ? <EvolutionPage key={sessionIdentity.epoch} route={route} /> : <EmptyState title="页面不存在" action={<a href="#/chat">返回对话</a>} />}
+        {section === 'chat' ? <ChatPage id={id} drafts={drafts} onAccepted={refresh} /> : section === 'tasks' ? id ? <TaskDetail key={id} id={id} headerTools={executionHeaderTools} railTarget={taskRailTarget} /> : <TaskList route={route} /> : section === 'router' && !id ? <RouterPage key={sessionIdentity.epoch} headerTools={executionHeaderTools} /> : section === 'schedules' && !id ? <SchedulesPage key={sessionIdentity.epoch} route={route} /> : section === 'channels' ? <ChannelsPage key={`${sessionIdentity.epoch}:${channelGroup ?? ''}`} id={id} initialChannel={channelGroup ?? undefined} onConversationRenamed={refresh} /> : section === 'feedback' && !id ? <FeedbackPage key={sessionIdentity.epoch}/> : section === 'evolution' && !id ? <EvolutionPage key={sessionIdentity.epoch} route={route} /> : <EmptyState title="页面不存在" action={<a href="#/chat">返回对话</a>} />}
       </PageBoundary></div></main>
 
       </div></ReadErrorScope>
     </div>
+    {isTaskDetail && <div className="task-rail-slot" ref={setTaskRailTarget} inert={settingsOpen} aria-hidden={settingsOpen || undefined}/>}
     {settingsOpen&&<SettingsModal key={sessionIdentity.epoch} onClose={closeSettings}/>}
   </div></AssistantBrandContext.Provider>;
 }

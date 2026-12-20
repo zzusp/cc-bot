@@ -14,7 +14,7 @@ export type ContextWindowSnapshot = {status: string; basis?: string; windowBasis
 const compact = (n: number) => n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n);
 
 export function ContextWindow({snapshot, loading, task = false, collapsible = false}: {snapshot?: ContextWindowSnapshot; loading: boolean; task?: boolean; collapsible?: boolean}) {
-  const [open,setOpen]=useState(()=>collapsible && typeof globalThis.matchMedia === 'function' && globalThis.matchMedia('(min-width: 1150px)').matches);
+  const [open,setOpen]=useState(()=>collapsible && typeof globalThis.matchMedia === 'function' && globalThis.matchMedia('(min-width: 900px)').matches);
   const total = snapshot?.tokens, window = snapshot?.contextWindow;
   const historicalInput = task && snapshot?.basis === "last-provider-input";
   const sdk = snapshot?.basis === "last-provider-input" || snapshot?.basis === 'sdk-session-estimate';

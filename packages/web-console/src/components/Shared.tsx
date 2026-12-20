@@ -19,7 +19,7 @@ import '../styles/execution-groups.css';
 import '../styles/pi-web-tools.css';
 import {residentTaskActionLabel} from '../resident-activity-presentation';
 import {toolDetailNotice, type ToolDetailPhase} from '../tool-detail-state';
-import {wholeToolMessage} from '../resident-tool-content';
+import {parsePublicObject, wholeToolMessage} from '../resident-tool-content';
 import {hasSpecializedToolContent, specializedToolLabel, specializedToolSummary} from './SpecializedToolContent';
 
 const states: Record<string, [string, 'neutral' | 'success' | 'warning' | 'danger' | 'info']> = {
@@ -165,6 +165,18 @@ function MessageBody({ message, history, plain = false, showSource = true, discl
 
 // Adapted from agegr/pi-web MessageView.tsx at 432366bd (MIT © 2026 agegr).
 // See licenses/pi-web-MIT.txt. Only the authorized public DTO is rendered here.
+const fileToolNames = new Set(['read', 'read_window', 'read_image', 'write', 'edit', 'multiedit', 'notebookedit']);
+function toolFilePath(name: string, call?: Message): string {
+  if (!fileToolNames.has(name.toLowerCase()) || !call) return '';
+  const args = parsePublicObject(call.text);
+  const fields = name.toLowerCase() === 'notebookedit' ? ['notebook_path', 'file_path', 'path'] : ['file_path', 'path'];
+  for (const key of fields) {
+    const value = args?.[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return '';
+}
+
 function toolObject(item: ToolItem): string {
   const name = (item.call || item.results[0]).toolName || '';
   const result = item.results.at(-1);
@@ -176,7 +188,6 @@ function toolObject(item: ToolItem): string {
   try {
     const args = JSON.parse(item.call.text);
     const field = isCommandTool(name) ? args.command
-      : ['read', 'read_window', 'read_image', 'write', 'edit'].includes(name) ? args.path
       : ['grep', 'find'].includes(name) ? args.pattern || args.glob
       : name === 'web_fetch' ? args.url : undefined;
     return typeof field === 'string' ? field.replace(/\s+/g, ' ').slice(0, 180) : '';
@@ -250,7 +261,9 @@ function ToolActivity({ item, history, disclosures, onRecordUnavailable }: { ite
   }, [state, running, failed, result]);
   const unavailable = (id: string) => { setSummaryHidden(true); onRecordUnavailable?.(item.id); if (id !== item.id) onRecordUnavailable?.(id); };
   const privateInput = item.call && (item.call.redacted || item.call.detailState || !wholeToolMessage(item.call));
-  const object = summaryHidden || failed || privateInput || nativeTool && !commandRow ? '' : toolObject(item);
+  const showSummaryInput = !summaryHidden && !failed && !privateInput;
+  const filePath = showSummaryInput ? toolFilePath(name, item.call) : '';
+  const object = !showSummaryInput || nativeTool && !commandRow ? '' : toolObject(item);
   const outputs = item.results;
   const inputNotice = toolDetailNotice('input', item.call, {elsewhere: item.inputElsewhere});
   const outputNotice = !result && toolDetailNotice('output', undefined, {elsewhere: !!item.resultStatus, running});
@@ -259,8 +272,9 @@ function ToolActivity({ item, history, disclosures, onRecordUnavailable }: { ite
   const activity = commandRow ? object || '命令' : object ? name + ' ' + object : name;
   const statusIcon = running ? mdiLoading : failed ? mdiAlertCircle : undefined;
   const statusClass = `pi-tool-status${running ? ' is-running' : failed ? ' is-error' : ''}`;
-  const headerIcon = shell || commandRow ? mdiConsoleLine : ['read', 'read_window', 'read_image'].includes(name)
-    ? mdiFileDocumentOutline : ['write', 'edit'].includes(name) ? mdiPencil
+  const normalizedName = name.toLowerCase();
+  const headerIcon = shell || commandRow ? mdiConsoleLine : ['read', 'read_window', 'read_image'].includes(normalizedName)
+    ? mdiFileDocumentOutline : fileToolNames.has(normalizedName) ? mdiPencil
     : ['find', 'grep', 'web_search'].includes(name) ? mdiMagnify : mdiWrenchOutline;
   return <article ref={frame} className={`message message-tool pi-tool-frame pi-web-tool-frame is-compact${running ? ' is-running' : ''}`} data-message-id={item.id} data-record-ids={[item.id, ...item.results.map(output => output.id)].join(' ')}>
     <details className={`pi-tool-step pi-web-tool-card${shell ? ' is-shell' : ''}${failed ? ' is-error' : receipt?.tone === 'neutral' ? ' is-neutral' : receipt?.tone === 'warning' ? ' is-warning' : ''}`} open={open} onToggle={event => {
@@ -274,6 +288,7 @@ function ToolActivity({ item, history, disclosures, onRecordUnavailable }: { ite
         <span className="tool-trace-labels">
           <span className="pi-tool-state tool-trace-state">{label}</span>
           <span className="tool-trace-object">{activity}</span>
+          {filePath && <code className="tool-trace-path" title={filePath}>{filePath}</code>}
           <ToolElapsed item={item} running={running}/>
         </span>
         <PiIcon path={mdiChevronRight} className="pi-tool-chevron" size={14} />

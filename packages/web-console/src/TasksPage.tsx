@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { RiArrowRightLine } from '@remixicon/react';
 import { ApiError, type Page, type Task } from './api';
 import { dateTime, navigate, textOf, useResource } from './hooks';
-import { Button, EmptyState } from './components/BoardPrimitives';
+import { Button, EmptyState, IconButton } from './components/BoardPrimitives';
 import { Loading, Notice, Pagination, Search } from './components/Shared';
 import { ConversationFrame } from './components/ConversationFrame';
 import { ExecutionHistory } from './components/ExecutionHistory';
@@ -12,7 +13,7 @@ import { ExecutionSearchToolbar } from './components/ExecutionSearch';
 import { taskDurationText } from './task-duration';
 import { taskConclusion, taskConclusionDuration, taskConclusionEntryId } from './task-conclusion';
 import { ContextWindow, type ContextWindowSnapshot } from './components/ContextWindow';
-import { TaskFollowUpTime, TaskOverview } from './components/TaskOverview';
+import { TaskFollowUpTime, TaskInformationCard, TaskObjectiveCard } from './components/TaskOverview';
 import { TASK_SIDEBAR_REFRESH_MS } from './task-sidebar-refresh';
 import { taskPresentation, TaskLifecycleStatus, TaskLifecycleGlyph } from './components/TaskState';
 
@@ -51,18 +52,22 @@ export function TaskList({ route }: { route: URL }) {
     </div>
     {query.error && <Notice error={query.error} stale={!!query.data} onRetry={query.refresh} />}
     <div className="task-table-wrap" tabIndex={0} role="region" aria-label="任务列表，可横向滚动">{!query.data && query.loading ? <Loading /> : !query.data && query.error ? null : !items.length ? <EmptyState title={search ? '这一页没有匹配的任务' : '暂无任务'} action={search ? <Button variant="secondary" onClick={() => { setSearch(''); navigate(`/tasks?state=${state}&offset=${offset}`); }}>清除筛选</Button> : <a className="text-link" href="#/chat">与 Bot 对话 <RiArrowRightLine size={16} /></a>} /> :
-      <table className="task-table"><caption className="sr-only">任务与最近进度</caption><thead><tr><th scope="col">任务</th><th scope="col" className="task-status">状态</th><th scope="col" className="task-duration">总时长</th><th scope="col" className="task-updated" aria-sort="descending">最近更新</th><th scope="col" className="task-action"><span className="sr-only">查看</span></th></tr></thead>
+      <table className="task-table"><caption className="sr-only">任务与最近进度</caption><thead><tr><th scope="col">任务</th><th scope="col" className="task-status">状态</th><th scope="col" className="task-check-time">检查时间</th><th scope="col" className="task-duration">总时长</th><th scope="col" className="task-updated" aria-sort="descending">最近更新</th><th scope="col" className="task-action"><span className="sr-only">查看</span></th></tr></thead>
         <tbody>{items.map(task => {
           const presentation = taskPresentation(task);
           const { followUp } = presentation;
-          return <tr key={task.taskId}><td><div className="task-name"><TaskLifecycleGlyph presentation={presentation} /><div><a href={`#/tasks/${encodeURIComponent(task.taskId)}`}>{task.title || task.objective || '未命名任务'}</a>{(task.objective && task.objective !== task.title || textOf(task.result)) && <p>{task.objective && task.objective !== task.title ? task.objective : textOf(task.result)}</p>}{followUp && <div className="task-follow-up-inline" role="group" aria-label="跟进计划"><span className="task-follow-up-action">下一步：{followUp.action}</span>{followUp.waitingFor && <span>等待条件：{followUp.waitingFor}</span>}<span>跟进人：{followUp.owner}</span><span>检查时间：<TaskFollowUpTime plan={followUp} /></span></div>}{!followUp && task.recoveryCheckAt && <div className="task-follow-up-inline"><span>检查时间：<TaskFollowUpTime plan={{expectedAt: task.recoveryCheckAt}} /></span></div>}</div></div></td><td className="task-status"><TaskLifecycleStatus presentation={presentation} /></td><td className="task-duration">{taskDurationText(task.durations?.total, task.durations?.observedAt, elapsed)}</td><td className="task-updated"><time dateTime={task.updatedAt || task.createdAt}>{dateTime(task.updatedAt || task.createdAt)}</time></td><td className="task-action"><a className="row-link" aria-label={`查看任务：${task.title || '未命名任务'}`} href={`#/tasks/${encodeURIComponent(task.taskId)}`}><RiArrowRightLine size={18} /></a></td></tr>;
+          const checkPlan = followUp ?? (task.recoveryCheckAt ? {expectedAt:task.recoveryCheckAt} : undefined);
+          return <tr key={task.taskId}><td><div className="task-name"><TaskLifecycleGlyph presentation={presentation} /><div><a href={`#/tasks/${encodeURIComponent(task.taskId)}`}>{task.title || task.objective || '未命名任务'}</a>{(task.objective && task.objective !== task.title || textOf(task.result)) && <p>{task.objective && task.objective !== task.title ? task.objective : textOf(task.result)}</p>}{followUp && <div className="task-follow-up-inline" role="group" aria-label="跟进计划"><span className="task-follow-up-action">下一步：{followUp.action}</span>{followUp.waitingFor && <span>等待条件：{followUp.waitingFor}</span>}<span>跟进人：{followUp.owner}</span></div>}</div></div></td><td className="task-status"><TaskLifecycleStatus presentation={presentation} /></td><td className="task-check-time">{checkPlan ? <TaskFollowUpTime plan={checkPlan} /> : "—"}</td><td className="task-duration">{taskDurationText(task.durations?.total, task.durations?.observedAt, elapsed)}</td><td className="task-updated"><time dateTime={task.updatedAt || task.createdAt}>{dateTime(task.updatedAt || task.createdAt)}</time></td><td className="task-action"><a className="row-link" aria-label={`查看任务：${task.title || '未命名任务'}`} href={`#/tasks/${encodeURIComponent(task.taskId)}`}><RiArrowRightLine size={18} /></a></td></tr>;
         })}</tbody></table>}
     </div>
     {query.data && <Pagination offset={offset} total={query.data.total} pageSize={10} nextOffset={query.data.nextOffset} onPage={changePage} loading={query.loading} showPageNumbers />}
   </div>;
 }
 
-export function TaskDetail({ id, headerTools }: { id: string; headerTools: HTMLElement | null }) {
+export function TaskDetail({ id, headerTools, railTarget }: { id: string; headerTools: HTMLElement | null; railTarget: HTMLElement | null }) {
+  const railId = useId();
+  const [railOpen, setRailOpen] = useState(() => window.matchMedia('(min-width: 900px)').matches);
+  const railLabel = railOpen ? '收起右侧卡片' : '展开右侧卡片';
   const query = useResource<Task>(`/tasks/${encodeURIComponent(id)}`, TASK_SIDEBAR_REFRESH_MS, {pauseWhenHidden:true,quiet:true});
   const forbidden = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   const [denied, setDenied] = useState(false);
@@ -75,14 +80,27 @@ export function TaskDetail({ id, headerTools }: { id: string; headerTools: HTMLE
   const context = useResource<ContextWindowSnapshot>(task && !query.error
     ? `/tasks/${encodeURIComponent(id)}/context-window` : null, task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden:true,quiet:true,refreshKey:task?.session?.sessionId});
   return <div className="task-workspace">
-    <ExecutionHeaderTools target={headerTools} search={setSearchToolbar} sync={setCommitStatus} task/>
-    <aside className="task-info-stack" tabIndex={0} aria-label="任务信息卡片">
+    <ExecutionHeaderTools target={headerTools} search={setSearchToolbar} sync={setCommitStatus} task actions={
+      <IconButton className="task-rail-toggle" label={railLabel} aria-expanded={railOpen} aria-controls={railId} onClick={() => setRailOpen(open => !open)}>
+        <svg className="task-rail-glyph" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+          <path className="task-rail-glyph-pane" d="M9 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9Z" fill="currentColor"/>
+          <rect x="4" y="5" width="16" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.5"/>
+          <path d="M9 5v14" stroke="currentColor" strokeWidth="1.5"/>
+        </svg>
+      </IconButton>
+    }/>
+    {railTarget && createPortal(<aside id={railId} className="task-info-rail" tabIndex={0} aria-label="任务详情侧栏" data-open={railOpen} inert={!railOpen} aria-hidden={railOpen ? undefined : true}>
       {!task ? <section className="detail-section"><p className="muted">{query.loading ? '正在读取任务信息…' : '任务信息暂不可读。'}</p></section> : <>
-        <TaskOverview task={task} />
-        <ContextWindow task snapshot={context.error ? undefined : context.data ?? undefined} loading={context.loading} />
-        <div ref={setTokenTarget} />
+        <div className="task-info-cards">
+          <TaskInformationCard task={task} />
+          <TaskObjectiveCard objective={task.objective} />
+        </div>
+        <div className="task-metric-cards">
+          <ContextWindow task snapshot={context.error ? undefined : context.data ?? undefined} loading={context.loading} />
+          <div ref={setTokenTarget} />
+        </div>
       </>}
-    </aside>
+    </aside>, railTarget)}
     <ConversationFrame label="任务执行记录">
       {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!task} />}
       {!task ? query.loading ? <Loading>正在读取任务…</Loading> : query.error ? null : <EmptyState title="无法读取任务" /> :
