@@ -1246,7 +1246,14 @@ export class CCApplication {
   async #applyPatrol(notice: DueNotice, at?: string): Promise<DueNotice | undefined> {
     if (!this.#available()) return;
     const task = notice.taskId ? this.ledger.task(notice.taskId) : undefined;
-    if (!this.#options.run && task?.settlement?.state==="passed" && notice.kind==="follow-up" && task.sessions.work) {
+    const settlement = task?.settlement;
+    const idleTimedFollowUp = task && notice.kind === "follow-up" && notice.plan.kind === "time" &&
+      settlement?.state === "open" && !this.#liveWork.has(task.id) && !settlement.pending &&
+      !this.ledger.finalReceiptsForWork(settlement.roundId).some(receipt => receipt.outcome === "unknown") &&
+      this.ledger.receipt(settlement.roundId + ":assistance")?.outcome !== "unknown" &&
+      this.ledger.receipt(settlement.roundId + ":round-outcome")?.outcome !== "unknown";
+    if (!this.#options.run && task?.sessions.work && notice.kind === "follow-up" &&
+        (settlement?.state === "passed" || idleTimedFollowUp)) {
       await this.#startWork(task,task.title,undefined,undefined,notice.id,undefined,undefined,[],notice,
         undefined,[JSON.stringify(notice)]);
       return notice;
@@ -3573,6 +3580,12 @@ export class CCApplication {
       }
       if (!live) {
         if (this.#patrolTaskActive(task.id) || task.interruption) continue;
+        // A durable wait is owned by the due queue. #settleLead would return on
+        // that wait, but its reservation would hide the task from this patrol.
+        if (task.followUp) {
+          if (task.followUp.eventId === s.waitEventId) this.ledger.checkLead(task.id,s.roundId,s.inputSeq);
+          continue;
+        }
         if (!s.sessionId && task.phase==="running") {
           this.ledger.record(task.id,{kind:"interrupted",reason:"unknown-effect",detail:"No SDK init recorded before shutdown. Verify assignment receipt before resuming."});
           continue;
