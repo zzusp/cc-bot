@@ -3536,7 +3536,11 @@ export class CCApplication {
       const checked=this.ledger.checkLead(taskId,round,s.inputSeq);
       if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
       if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result") return;
-      // Delivery evidence settles delivery, not whether Lead gets to repair its stop check.
+      // A valid final decision awaiting delivery is not a rejected stop check.
+      if (!s.rejection && (s.decision?.kind==="quiet_close" || s.decision?.kind==="complete") &&
+        (this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
+          ["unknown","failed"].includes(this.ledger.receipt(round+":delivery")?.outcome ?? "") ||
+          this.ledger.finalReceiptsForWork(round).some(r=>r.outcome==="unknown"))) return;
       const claim=this.ledger.checkLead(taskId,round,s.inputSeq,"claim");
       if (claim?.state==="exhausted") {
         await this.#reportTaskBlockage(this.ledger.task(taskId)!,round);
