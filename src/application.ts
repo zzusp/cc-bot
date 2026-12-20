@@ -3535,11 +3535,8 @@ export class CCApplication {
       this.#closeQuietly(task);
       const checked=this.ledger.checkLead(taskId,round,s.inputSeq);
       if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
-      const help=this.ledger.receipt(s.pending?.receiptId ?? round+":assistance");
       if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result") return;
-      if (help?.outcome==="unknown" || this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
-          s.decision?.kind==="quiet_close" && ["unknown","failed"].includes(this.ledger.receipt(round+":delivery")?.outcome ?? "") ||
-          this.ledger.finalReceiptsForWork(round).some(r=>r.outcome==="unknown")) return;
+      // Delivery evidence settles delivery, not whether Lead gets to repair its stop check.
       const claim=this.ledger.checkLead(taskId,round,s.inputSeq,"claim");
       if (claim?.state==="exhausted") {
         await this.#reportTaskBlockage(this.ledger.task(taskId)!,round);
@@ -3548,7 +3545,8 @@ export class CCApplication {
       if (!claim?.claimed) return;
       const result=await this.#role("work",{
         task:taskId,objective:"Lead settlement",message:"Ledger notice",
-        currentFacts:[s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
+        currentFacts:["The stop check did not pass. Apply the settlement requirements and supply what is missing; do not repeat any send.",
+          s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
           ...(claim.rejection ? [claim.rejection] : []),
           "No active follow-up. Current time: "+new Date().toISOString(),
           this.#assistanceDeliveryFact(taskId)]
@@ -3573,7 +3571,7 @@ export class CCApplication {
       if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
       const live=this.#liveWork.get(task.id);
       const ref="ledger-notice:"+s.roundId+":"+s.inputSeq;
-      const pending=this.ledger.receipt(s.pending?.receiptId ?? s.roundId+":assistance");
+      const pending=s.pending && this.ledger.receipt(s.pending.receiptId);
       if (pending?.outcome==="unknown") {
         if (now-Date.parse(pending.at)>=60000) void this.#reportTaskBlockage(task,ref,"求助投递结果仍未确认");
         continue;

@@ -14,7 +14,7 @@ const close={decision:{kind:"quiet_close",reason:"核查已结束，无需再通
 const tool=(id:string,name:string,input:object)=>({type:"tool_use",id:"toolu_"+id,name,input});
 const answer=(id:string,input:object)=>tool(id,"StructuredOutput",input);
 
-for (const mode of ["timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer"]) {
+for (const mode of ["timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer","unknown-reply"]) {
   test("Lead settlement "+mode,{timeout:80000},async t=>{
     let lead="",published=0,repairs=0,received=0,leaf=false;
     let continued="",partial=0;
@@ -58,6 +58,12 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
       if(last.includes("ledger-notice:")){
         received++;
         return answer("second",timer(new Date(Date.now()+90000).toISOString()));
+      }
+      if(mode==="unknown-reply" && last.includes("No valid settlement")){
+        assert.ok(last.includes("The stop check did not pass"));
+        assert.ok(last.includes("Invalid decision or missing follow_up plan"));
+        repairs++;
+        return answer("repair-unknown-receipt",timer("2090-01-01T00:00:00Z"));
       }
       if(mode==="restart" && last.includes("No valid settlement")){
         repairs++;
@@ -129,6 +135,36 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
         assert.equal(row()?.sessions.work,initial.sessions.work);
       } else {
         await poll; await app.waitForWork();
+        if(mode==="unknown-reply"){
+          const initial=row()!;
+          assert.equal(initial.settlement?.state,"passed");
+          await app.close();
+          const due=ledger.nextDue(initial.followUp!.plan.checkAt);
+          assert.ok(due?.kind==="follow-up");
+          const round="interrupted-unknown-reply";
+          const receiptId=round+":round-outcome";
+          ledger.startDueWork(due,round);
+          ledger.record(initial.id,{kind:"link-session",role:"work",sessionId:initial.sessions.work!});
+          ledger.recordReceipt({id:receiptId,taskId:initial.id,source:initial.source!,purpose:"reply",outcome:"unknown"});
+          assert.equal(ledger.leadResult(initial.id,round,0,"invalid",{decision:{kind:"wait",reason:"missing plan"}}),false);
+          assert.equal(row()?.settlement?.attempts,0);
+          assert.ok(row()?.settlement?.rejection);
+          ledger.close();
+          ledger=new TaskLedger(db);
+          app=new CCApplication({...f,ledger,channels});
+          app.dispatchPatrol();
+          app.dispatchPatrol();
+          await app.waitForWork();
+          assert.equal(repairs,1);
+          assert.equal(row()?.sessions.work,initial.sessions.work);
+          assert.equal(row()?.followUp?.plan.checkAt,"2090-01-01T00:00:00.000Z");
+          assert.equal(row()?.settlement?.state,"passed");
+          assert.equal(row()?.phase,"running");
+          assert.equal(ledger.receipt(receiptId)?.outcome,"unknown");
+          assert.equal(ledger.tasks().length,1);
+          assert.equal(sends.length,1);
+          return;
+        }
         if(mode==="orphaned-timer"){
           const initial=row()!;
           assert.equal(initial.settlement?.state,"passed");
