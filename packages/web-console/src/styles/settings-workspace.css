@@ -168,11 +168,7 @@
 .settings-principles-help {margin:0 0 14px;color:var(--board-muted);font-size:12px;line-height:1.7;}
 .settings-modal .settings-principles-card form:not(.settings-confirm form) {grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px 4px;}
 .settings-modal .settings-principles-card form > label {grid-column:1 / -1;min-height:0;padding:0;border:0;}
-.settings-principles-card textarea {grid-column:1 / -1;box-sizing:border-box;width:100%;min-width:0;resize:none;padding:10px;border:1px solid var(--board-border);border-radius:var(--board-radius-control);background:var(--board-surface);color:var(--board-text);font:inherit;line-height:1.55;}
-.settings-principles-resize { grid-column:1 / -1; display:grid; place-items:center; min-height:28px; margin-block-start:-4px; border-radius:6px; cursor:ns-resize; touch-action:none; }
-.settings-principles-resize > span { width:28px; height:4px; border-block:1px solid currentColor; color:var(--board-muted); }
-.settings-principles-resize:hover, .settings-principles-resize:active { background:var(--board-hover); }
-.settings-principles-resize:focus-visible { outline:2px solid var(--board-focus); outline-offset:2px; }
+.settings-principles-card textarea {grid-column:1 / -1;box-sizing:border-box;width:100%;min-width:0;height:clamp(280px,50dvh,420px);min-height:180px;max-height:840px;resize:vertical;overflow:auto;padding:10px;border:1px solid var(--board-border);border-radius:var(--board-radius-control);background:var(--board-surface);color:var(--board-text);font:inherit;line-height:1.55;}
 .settings-principles-card textarea:focus-visible {outline:2px solid currentColor;outline-offset:2px;}
 .settings-principles-card textarea:disabled {opacity:.65;cursor:not-allowed;}
 .settings-principles-loading {min-height:190px;display:grid;place-items:center;}

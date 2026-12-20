@@ -4,15 +4,11 @@ import {Button} from './BoardPrimitives';
 import {Loading} from './Shared';
 
 type Snapshot={text:string;version:string};
-const editorMinHeight=180, editorMaxHeight=840, editorStep=24;
-const clampEditorHeight=(height:number)=>Math.max(editorMinHeight,Math.min(editorMaxHeight,Math.round(height)));
 export function WorkPrinciplesEditor({active,onStateChange}:{active:boolean;onStateChange:(key:string,dirty:boolean,busy:boolean,locked?:boolean)=>void}){
  const key='bot-profile',path='/settings/bot-profile';
  const [saved,setSaved]=useState<Snapshot|null>(null),[draft,setDraft]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
  const [recovery,setRecovery]=useState<'conflict'|'unknown'|null>(null),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
  const started=useRef(false),operation=useRef(false),mounted=useRef(true);
- const [editorHeight,setEditorHeight]=useState(()=>Math.max(280,Math.min(420,Math.round(window.innerHeight*.5))));
- const resizeDrag=useRef<{pointerId:number; startY:number; height:number}|null>(null);
  const editText=(text:string)=>text.replace(/\r\n?/g,'\n');
  const dirty=!!saved&&draft!==editText(saved.text);
  const locked=recovery==='unknown';
@@ -50,28 +46,7 @@ export function WorkPrinciplesEditor({active,onStateChange}:{active:boolean;onSt
   {!saved&&loading&&<div className="settings-principles-loading"><Loading/></div>}
   {saved&&<form noValidate onSubmit={event=>{event.preventDefault();void save()}}>
    <label htmlFor={`${key}-text`}>AGENTS.md 正文（Markdown）</label>
-   <textarea id={`${key}-text`} aria-describedby={`${key}-help`} style={{height:editorHeight}} value={draft} disabled={busy||loading} onChange={event=>{setDraft(event.target.value);setFeedback('');if(!recovery)setError('')}}/>
-   <div className="settings-principles-resize" role="slider" tabIndex={0}
-    aria-label="AGENTS.md 编辑区高度" aria-orientation="vertical" aria-controls={key+'-text'}
-    aria-valuemin={editorMinHeight} aria-valuemax={editorMaxHeight} aria-valuenow={editorHeight}
-    aria-valuetext={editorHeight+' 像素'} title="上下拖动调整编辑区高度，也可使用方向键"
-    onPointerDown={event=>{
-     if(!event.isPrimary||event.button!==0)return;
-     resizeDrag.current={pointerId:event.pointerId,startY:event.clientY,height:editorHeight};
-     event.currentTarget.setPointerCapture(event.pointerId);
-    }}
-    onPointerMove={event=>{
-     const drag=resizeDrag.current;
-     if(drag?.pointerId===event.pointerId)setEditorHeight(clampEditorHeight(drag.height+event.clientY-drag.startY));
-    }}
-    onLostPointerCapture={()=>{resizeDrag.current=null}}
-    onKeyDown={event=>{
-     const {key}=event;
-     if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End'].includes(key))return;
-     event.preventDefault();
-     setEditorHeight(height=>key==='Home'?editorMinHeight:key==='End'?editorMaxHeight:
-      clampEditorHeight(height+(['ArrowUp','ArrowRight'].includes(key)?editorStep:-editorStep)));
-    }}><span aria-hidden="true"/></div>
+   <textarea id={`${key}-text`} aria-describedby={`${key}-help`} value={draft} disabled={busy||loading} onChange={event=>{setDraft(event.target.value);setFeedback('');if(!recovery)setError('')}}/>
    <Button type="submit" busy={busy} disabled={!dirty||busy||loading||!!recovery}>保存</Button>
   </form>}
   {error&&<p className="field-error" role="alert">{error}</p>}

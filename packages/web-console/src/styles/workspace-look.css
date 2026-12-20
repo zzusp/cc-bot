@@ -134,9 +134,10 @@
 .workspace-shell .transcript-wrap .tool-trace-state { font-size:11px; }
 .workspace-shell .tool-trace-labels > .pi-web-tool-duration { margin-inline-start:auto; }
 .workspace-shell .transcript-wrap .tool-trace-path { color:var(--board-muted); font-size:11px; background:none; padding:0; }
-.workspace-shell .transcript-wrap :is(.tool-trace-object, .tool-trace-path) {
+.workspace-shell .transcript-wrap :is(.tool-trace-object, .tool-trace-path, .tool-trace-detail) {
   min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--board-muted); font-size:11px;
 }
+.workspace-shell .tool-trace-labels:has(.tool-trace-path, .tool-trace-detail) .tool-trace-object { flex:none; }
 .workspace-shell .transcript-wrap .tool-trace-summary .pi-tool-chevron { opacity:.65; }
 .workspace-shell .transcript-wrap .pi-web-tool-card[open] > summary { background:var(--workspace-chrome); }
 .workspace-shell .transcript-wrap .tool-trace-group-icon { flex:none; }
