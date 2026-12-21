@@ -55,6 +55,8 @@ CC Bot 基于 Claude Agent SDK。先配置可用的模型服务，再按需为 R
 
 </div>
 
+第一次给团队用？[写好 Bot 设定](/guide/usage#bot-settings)、[先认识联系人](/guide/usage#contacts)，再[配渠道](/guide/channels#channel-setup)和[设兜底](/guide/channels#assistance-fallback)。
+
 ## 开始前，你可能想知道
 
 <div class="home-faq">
