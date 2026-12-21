@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage, MessageCorrection } from "./types.ts";
 
+export type RouterReplyRecovery = { draft: string; finding: string; taskId?: string };
+
 type Row = { sequence: number; body: string; received_at: number; stored_at: number; handed_off_at: number | null; acknowledged?: number };
 export const echoReceiptWindowMs = 15_000;
 
@@ -140,6 +142,8 @@ export class ChannelStore {
         PRIMARY KEY (channel, conversation_id)
       );
     `);
+    if (!(this.#db.prepare("PRAGMA table_info(channel_inbox)").all() as {name:string}[]).some(column => column.name === "reply_recovery"))
+      this.#db.exec("ALTER TABLE channel_inbox ADD COLUMN reply_recovery TEXT");
     // Older versions only retired queued copies when a late receipt arrived.
     this.#db.exec(`UPDATE channel_inbox AS i SET acknowledged=1, body=json_set(body,'$.own',json('true'))
       WHERE i.kind IN ('message','recall') AND (i.acknowledged<>1 OR json_extract(i.body,'$.own') IS NULL)
@@ -458,7 +462,7 @@ export class ChannelStore {
 
   acknowledge(sequences: readonly number[], keepCorrection = false): void {
     this.#transaction(() => {
-      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1 WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0`);
+      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1, reply_recovery = NULL WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0`);
       const remove = this.#db.prepare("DELETE FROM channel_control_lookup WHERE sequence = ?");
       const removeCorrection = this.#db.prepare("DELETE FROM channel_correction WHERE sequence = ?");
       for (const sequence of sequences) {
@@ -494,11 +498,22 @@ export class ChannelStore {
     this.#db.prepare("DELETE FROM channel_correction WHERE sequence = ?").run(sequence);
   }
 
-  recordFailure(sequences: readonly number[], disposition: NonNullable<InboxEntry["disposition"]>): void {
+  recordFailure(sequences: readonly number[], disposition: NonNullable<InboxEntry["disposition"]>, replyRecovery?: RouterReplyRecovery): void {
     this.#transaction(() => {
-      const mark = this.#db.prepare("UPDATE channel_inbox SET acknowledged = ? WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0");
-      for (const sequence of sequences) mark.run(disposition === "refused" ? refused : failed, sequence);
+      const mark = this.#db.prepare("UPDATE channel_inbox SET acknowledged = ?, reply_recovery = ? WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0");
+      for (const sequence of sequences)
+        mark.run(disposition === "refused" ? refused : failed, replyRecovery ? JSON.stringify(replyRecovery) : null, sequence);
     });
+  }
+
+  queueRejectedRouterReplies(): void {
+    this.#db.prepare("UPDATE channel_inbox AS inbox SET acknowledged = 0 WHERE acknowledged = ? AND reply_recovery IS NOT NULL AND NOT (" +
+      superseded("inbox") + ")").run(failed);
+  }
+
+  rejectedRouterReply(sequence: number): RouterReplyRecovery | undefined {
+    const row = this.#db.prepare("SELECT reply_recovery FROM channel_inbox WHERE sequence = ?").get(sequence) as {reply_recovery:string|null} | undefined;
+    return row?.reply_recovery ? JSON.parse(row.reply_recovery) as RouterReplyRecovery : undefined;
   }
 
   deferControl(sequence: number, intent: ControlLookup): void {
