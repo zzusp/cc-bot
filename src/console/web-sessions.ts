@@ -267,7 +267,7 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
       const finding = /<fact>Independent finding: ([\s\S]*?)<\/fact>/.exec(content)?.[1];
       const reason = finding && visibleToolBody(safeText(entity(finding)), secrets);
       return [{id:row.uuid, role:"assistant", kind:event, createdAt, ...nativeTurn,
-        text:reason || "初稿未通过审核，已要求 Router 修改回复。"}];
+        text:reason || "草稿未通过审核，原 Router 已收到反馈。"}];
     }
     // The publication turn is a host-prepared argument envelope, not another
     // inbound message. Its actual SendMessage call/result stay in tool history.

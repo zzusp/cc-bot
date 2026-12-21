@@ -193,6 +193,8 @@ for (const readable of [true, false]) test("Router direct reply review and revis
   t.after(async()=>{ await app.close(); store.close(); ledger.close(); await rm(dir,{recursive:true,force:true}); });
   channels.receive({channel:"fixture",conversationId:"room",messageId:"request",senderId:"user",revision:"1",
     kind:"message",occurredAt:Date.now(),text:"[图片消息] 图中是什么？",attachments:[{id:"file",kind:"image",name:"misleading.png"}]});
+  await app.poll();
+  app.dispatchPatrol();
   assert.equal(await app.poll(),1);
   assert.equal(reviews,2);
   assert.equal(downloads,1);

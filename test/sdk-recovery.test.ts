@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import test, { describe } from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
@@ -96,4 +97,64 @@ test("an unreceived native relay cancels its SDK sender before reopening the ori
     await receiver.close();
   }
 });
+});
+
+test("resident SDK Router continues the original request after an evidence-based rejection", {timeout:45000}, async t => {
+  const original = "Arrange the fixture appointment.";
+  const request = "Close the local task and cancel the fixture appointment.";
+  const draft = "The appointment was cancelled.";
+  const final = "The task is closed; cancellation of the appointment is not confirmed.";
+  const finding = "The task closure does not establish provider cancellation.";
+  let returned = false, verifiedReviewInput = false;
+  const f = await fixture(t, (body, step) => {
+    const current = JSON.stringify(body.messages.at(-1));
+    const history = JSON.stringify(body.messages);
+    if (current.includes("Structured output provided successfully")) return {type:"text",text:"Recorded."};
+    const turn = [...body.messages].reverse().map(item=>JSON.stringify(item))
+      .find(item=>item.includes("<turn>")) ?? current;
+    const output = (id:string,input:object) => ({type:"tool_use",id:id+"_"+step,name:"StructuredOutput",input});
+    if (turn.includes("<event>reply-review</event>")) {
+      assert.ok(turn.includes(request) && turn.includes(original) && turn.includes("fixture-progress-receipt"), JSON.stringify({draft:turn.includes(draft), request:turn.includes(request), original:turn.includes(original), receipt:turn.includes("fixture-progress-receipt")}));
+      assert.ok(turn.includes("Current linked task and recorded receipts") && turn.includes("closed"));
+      verifiedReviewInput = true;
+      return turn.includes(draft) ? output("toolu_fixture_reject",{accepted:false,reason:finding})
+        : output("toolu_fixture_approve",{accepted:true,reason:"Accurately distinguishes the recorded outcomes."});
+    }
+    if (turn.includes("<event>reply-revision</event>")) {
+      assert.ok(turn.includes(request) && turn.includes(finding) && turn.includes("closed"));
+      assert.ok(history.includes("toolu_fixture_close"),"the original Router context is still present");
+      returned = true;
+      return output("toolu_fixture_continue",{action:"reply",outline:{conclusion:final},text:final});
+    }
+    assert.ok(turn.includes(request), current.slice(0,360));
+    return output("toolu_fixture_close",{action:"close",taskId:"fixture-booking",outline:{conclusion:draft},text:draft});
+  },{customReplyReview:true});
+  const {CCApplication}=await import("../src/application.ts");
+  const {ChannelStore,ChannelGateway}=await import("../src/channels/index.ts");
+  const {TaskLedger}=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const sent:{text:string;quote?:string}[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent) {
+    sent.push({text:intent.text,quote:intent.replyTo});
+    return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"fixture-final"};
+  }}]});
+  const app=new CCApplication({...f,channels,ledger});
+  try {
+    const source={channel:"fixture",conversationId:"room",messageId:"original"};
+    channels.receive({...source,senderId:"operator",occurredAt:Date.now(),kind:"message",revision:"1",text:original});
+    channels.acknowledge(channels.nextBatch(1).map(row=>row.sequence));
+    ledger.createTask({id:"fixture-booking",title:"Fixture appointment",source});
+    ledger.record("fixture-booking",{kind:"start"});
+    ledger.recordReceipt({id:"fixture-progress-receipt",taskId:"fixture-booking",source,purpose:"reply",outcome:"sent",messageId:"fixture-progress"});
+    channels.receive({...source,messageId:"request",senderId:"operator",occurredAt:Date.now(),kind:"message",revision:"1",text:request});
+    await app.poll();
+    assert.equal(ledger.task("fixture-booking")?.phase,"closed");
+    assert.deepEqual(sent,[]);
+    app.dispatchPatrol();
+    await app.poll();
+    assert.equal(returned,true);
+    assert.equal(verifiedReviewInput,true);
+    assert.deepEqual(sent,[{text:final,quote:"request"}]);
+  } finally {await app.close();store.close();ledger.close();}
 });

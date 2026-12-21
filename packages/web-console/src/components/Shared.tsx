@@ -594,7 +594,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
         const message = item.message;
         if (message.kind === 'router-packet-boundary') return null;
         if (message.kind === 'reply-revision') return <article key={key} data-message-id={message.id} className="reply-revision">
-          <strong>审核退回 · Router 改稿</strong>
+          <strong>审核退回 · Router 继续处理</strong>
           <div>{message.text}</div>
         </article>;
         if (compact && message.kind === 'compaction') return <CompactionRecord key={key} message={message} history={history} onUnavailable={() => onRecordUnavailable?.(message.id)} />;
