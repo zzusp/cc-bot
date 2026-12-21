@@ -9,13 +9,14 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-report","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
   const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved";
   const paired=scenario.startsWith("help-report") || scenario==="report-help";
-  const help=paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
+  const explicitDisposition=scenario==="help-explicit-disposition";
+  const help=explicitDisposition||paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const deniedReport=scenario==="blocked-denied-route", crossReport=scenario==="blocked-cross-route" || deniedReport;
   const blockedReport=scenario==="blocked" || crossReport, reportRoute=crossReport?"selected-room":"room";
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||blockedReport||scenario==="edited", recovery=scenario==="recovery";
@@ -34,7 +35,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const update=scenario==="help-report-same"?candidate:"Verification is waiting on the signed timestamp. I will check again once it arrives.";
   const reviewedMessages:string[]=[];
   let helpFlow:{deliver:{to:string;firstLine:string}}|undefined;
-  const helpSends:string[]=[], blockageReports:string[]=[];
+  const helpSends:string[]=[], ordinaryHelpSends:string[]=[], blockageReports:string[]=[];
   const routerSentHelp=Promise.withResolvers<void>();
   t.after(()=>routerSentHelp.resolve());
   const finalReply=scenario==="quiet-close-lead-draft"?"The Lead selected this final status.":editedBlocker?"The signed fixture does not confirm the current status.":candidate;
@@ -280,7 +281,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(help && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
         assert.ok(helpFlow?.deliver);
-        return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"assist"}),summary:"Hand off the reviewed question"}};
+        return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:explicitDisposition?"helper-room":"assist",...(explicitDisposition&&{disposition:assistance})}),summary:"Hand off the reviewed question"}};
       }
       if (blockedReport && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
@@ -304,7 +305,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         writeFileSync(path,"green");
       }
       requested=true;
-      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:reportRoute,evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
+      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:explicitDisposition?"helper-room":reportRoute,evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:"))return {type:"tool_use",id:"toolu_owned_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     const prepared=preparedRouterSend(request,"toolu_owned_assign");
@@ -364,6 +365,11 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   }}] : []),...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
     return name==="Alice" ? {channel:"helper",conversationId:"verified-private",recipientId:"alice"} : undefined;
   }}),async send(i:Parameters<NonNullable<import("../src/channels/types.ts").ChannelAdapter["send"]>>[0]){
+    if(explicitDisposition && i.id.includes(":round-outcome")) {
+      ordinaryHelpSends.push(i.text);
+      routerSentHelp.resolve();
+      return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent" as const,messageId:"misclassified-help"};
+    }
     if (i.id.startsWith("task-blockage:")) {
       assert.ok(providerFailed);
       assert.equal(i.conversationId,"helper-room");
@@ -500,6 +506,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         assert.deepEqual(blockageReports,[],"no system failure alert for an unresolved person");
         return;
       }
+      assert.deepEqual(ordinaryHelpSends,[],"Lead explicitly marked this message as help, not an ordinary report");
       assert.deepEqual(helpSends,[candidate],"Router sends the unchanged question once, without another review");
       assert.equal(sent.filter(text=>text===candidate).length,scenario==="help-report-same"?1:0,"only a separately approved update may repeat the question to the requester");
       const receipt=ledger.receipt(task.work!.eventId+":assistance");
@@ -525,6 +532,13 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.equal(receipt?.outcome,pending?"unknown":"sent");
       assert.equal(task.followUp?.plan.kind,pending?undefined:"person");
       if (!pending) assert.equal(task.followUp?.plan.receiptId,receipt?.id);
+      if (explicitDisposition) {
+        assert.equal(receipt?.purpose,"assistance");
+        assert.equal(receipt?.messageId,"help-confirmed");
+        assert.equal(ledger.receipt(task.work!.eventId+":round-outcome"),undefined);
+        assert.equal(await app.patrol(new Date().toISOString()),undefined,"the confirmed request is waiting until its check time");
+        assert.deepEqual(helpSends,[candidate]);
+      }
       if(groupFallback){
         assert.equal(receipt?.recipientId,undefined);
         assert.equal(receipt?.assistance?.conversationWide,true);

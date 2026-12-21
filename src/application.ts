@@ -382,7 +382,7 @@ const dispatchGuide = [
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
-const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and keep it unchanged in the Router handoff. For a standalone result record it as <reply-route>conversationId</reply-route>. Text and files go to that same address. The channel reports failure or uncertainty without switching destinations.";
+const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the Router handoff. The route tells Router where it goes; disposition.action tells Router whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. The channel reports failure or uncertainty without switching destinations.";
 function approvedArtifact(declared?: WorkArtifact, reviewed?: WorkArtifact) {
   return declared && reviewed?.name===declared.name && reviewed.kind===declared.kind ? declared : undefined;
 }
@@ -3961,11 +3961,11 @@ export class CCApplication {
           (current.operationGoal && (continuation || discussesAuthorization(message)) ? operationReportGuide + " " : "") +
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. The taskContext field contains the current request and evidence. " : "") +
           (peerReview ? " Your Thread Review is available at " + peerReview.receiver + ". Use native SendMessage with " + peerReview.request +
-            " on the first line, then JSON with outline first, then candidate, destination conversationId in route, and evidence. The Review verdict comes directly to you in this turn. Decide independently whether to seek help and whether to update anyone affected. You can send both in either order in this turn. Send each distinct draft for review and hand it to Router separately using the same addresses. Include the assist disposition only with the question. A progress report has its own audience and does not close the task or replace an assistance wait. Return the settlement separately. " + planGuide() + " Only evidence or decisions from authorized sources should change the task." : "") +
+            " on the first line, then JSON with outline first, then candidate, destination conversationId in route, and evidence. The Review verdict comes directly to you in this turn. Decide whether this message is a reply or a request for help. If it asks someone to supply information, grant access or do something the task needs, include disposition {action:\"assist\",assistance:{...}} in that draft. Send a progress reply and a request for assistance as two distinct drafts if both are useful. A progress reply does not replace an assistance wait. Return the settlement separately. " + planGuide() + " Only evidence or decisions from authorized sources should change the task." : "") +
           (localOnly ? " The originating channel keeps local copies only. Send the full reviewed current task status, progress or result to Router for this conversation using the supplied native handoff. A local copy is not platform delivery. Use the configured Bot setting and installed skills for external actions and verify those at their source. When external final delivery is confirmed, close without a second platform send (quiet_close)." : "") +
           (receiveOnly ? " The originating channel only receives. The configured Bot setting defines how to work and respond in the external platform. Review the draft before sending; verify delivery on the platform and report a non-sensitive reference or precise status. After confirmed final delivery use quiet_close, which does not send another message. When waiting on a confirmed external dependency, record the next check time. Do not claim completion if delivery is unconfirmed." : "") +
           (nativeIntent ? (localOnly ? " For local channel reporting, use native SendMessage to " : " To hand off the independently reviewed outward message to Router, use native SendMessage to ") +
-            nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line and JSON with the full approved text and intended route (assist for an approved question to its helper or fallback conversation). Do not forward credentials or private tool output." : ""),
+            nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line and JSON containing the full approved text, route, and disposition.action. Use disposition {action:\"reply\"} for an ordinary reply; for a request for help carry disposition {action:\"assist\"} from the approved assistance draft. Use the chosen conversationId for route when known, or route \"assist\" when the assistance disposition selects the helper or fallback. The existing assistance receipt is how you know the request was sent. Do not forward credentials or private tool output." : ""),
           get workSource() { return responseRequest?.source ?? (inputs[0] && sourceOf(inputs[0])); }, onSupplement: noteProgressRequest, onResult: persistWork, dispatchIntent: nativeIntent,
           ...(peerReview && {inTurnReview:peerReview,sessionName:peerReview.lead}),
           ...(nativeIncoming && {publisher:nativeIncoming.signal,passivePeer:{
@@ -5104,7 +5104,7 @@ export class CCApplication {
           if (nativeIntent && requested?.to === nativeIntent.receiver && requested.message?.startsWith(nativeIntent.reference+"\n")) {
             let approval: NativeReport | NativeAssistanceHandoff | undefined;
             if (!await nativeIntent.available) return {decision:"block",reason:"The Router intake is unavailable; finish and return the task result."};
-            let reply:{taskId?:string;text:string;route:string};
+            let reply:{taskId?:string;text:string;route:string;disposition?:Pick<Decision,"action">};
             try { reply=JSON.parse(requested.message.slice(nativeIntent.reference.length+1)); }
             catch { return {decision:"block",reason:"Use a JSON reply with text and destination."}; }
             if (!reply || typeof reply.text!=="string" || !reply.text.trim() || typeof reply.route!=="string" ||
@@ -5114,7 +5114,7 @@ export class CCApplication {
             const {text,route}=reply;
             let payload:object={taskId:nativeIntent.taskId,text,route};
             if (team && !team.replyOnly) {
-              if (route==="assist") {
+              if (reply.disposition?.action==="assist" || route==="assist") {
                 if (!approved?.assistance || team.handedOffAssistance)
                   return {decision:"block",reason:"No outstanding authorized assistance destination for this handoff."};
                 approval={disposition:approved.assistance,text,candidate:approved.candidate,evidence:approved.evidence,
