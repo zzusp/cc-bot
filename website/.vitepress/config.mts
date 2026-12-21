@@ -1,0 +1,33 @@
+import {defineConfig} from 'vitepress';
+
+const repository = 'https://github.com/zzusp/cc-bot';
+export default defineConfig({
+  lang: 'zh-CN',
+  title: 'CC Bot',
+  description: '基于 Claude Agent SDK、可自己部署的任务助手。把任务交出去，也能随时回来接着跟进。',
+  base: '/cc-bot/',
+  head: [['link', {rel: 'icon', href: '/cc-bot/cc-bot.svg', type: 'image/svg+xml'}]],
+  lastUpdated: true,
+  themeConfig: {
+    logo: '/cc-bot.svg',
+    nav: [{text: '快速开始', link: '/guide/getting-started'}, {text: '使用文档', link: '/guide/usage'}, {text: '参考资料', link: '/reference/'}],
+    sidebar: [
+      {text: '开始使用', items: [{text: '快速开始', link: '/guide/getting-started'}, {text: '安装与部署', link: '/guide/deployment'}, {text: '模型与配置', link: '/guide/models'}]},
+      {text: '日常使用', items: [{text: '任务与会话', link: '/guide/usage'}, {text: '渠道接入', link: '/guide/channels'}, {text: '定时、记忆与 Skills', link: '/guide/automation'}]},
+      {text: '管理与排障', items: [{text: '数据和权限', link: '/guide/security'}, {text: '参考资料', link: '/reference/'}]},
+    ],
+    search: {provider: 'local', options: {translations: {
+      button: {buttonText: '搜索文档', buttonAriaLabel: '搜索文档'},
+      modal: {noResultsText: '没有匹配的文档', resetButtonTitle: '清除搜索', footer: {selectText: '打开', navigateText: '切换', closeText: '关闭'}}
+    }}},
+    outline: {level: [2, 3], label: '本页内容'},
+    docFooter: {prev: '上一篇', next: '下一篇'},
+    sidebarMenuLabel: '文档目录',
+    returnToTopLabel: '返回顶部',
+    darkModeSwitchLabel: '深浅外观',
+    lastUpdated: {text: '最后更新'},
+    socialLinks: [{icon: 'github', link: repository}],
+    editLink: {pattern: repository + '/edit/main/website/:path', text: '在 GitHub 上编辑此页'},
+    footer: {message: '这是公开介绍和使用手册。任务和凭据只在你部署的控制台中操作。', copyright: 'CC Bot · MIT License'},
+  },
+});

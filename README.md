@@ -1,5 +1,7 @@
 # CC Bot
 
+[官网与使用文档](https://zzusp.github.io/cc-bot/) · [快速开始](https://zzusp.github.io/cc-bot/guide/getting-started.html)
+
 CC Bot is a new application that uses the official Claude Agent SDK as its only agent runtime. Router decides what to do. Control gathers facts for it. Work carries out the assignment. Temporary Review can return a result to the same Work session or pass it back to Router. The channel adapters deliver messages and the ledger records what actually happened.
 
 建任务时默认在 5 分钟后检查，有预计完成时间时改用该时间。Router 根据对话决定是否简短回应接手。回应时必须带上预计完成时间，暂时估不准就说明何时反馈进展。静默接手也会记录检查时间，只有确认送达的时间承诺才触发到期反馈。无需新增部署配置。
