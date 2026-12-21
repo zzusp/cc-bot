@@ -595,9 +595,9 @@ export class CCApplication {
   #routerOpening?: Promise<void>;
   readonly #routerPeers = new Map<string, () => void>();
 
-  #routerName(): string {
-    return "cc-" + id([this.#options.dataDir, "router", "main"]).slice(0, 12);
-  }
+  // 重启时旧 SDK 进程可能仍在注销；收信地址按实例隔离，历史仍由 router-session 恢复。
+  readonly #routerAddress = "cc-" + randomUUID().replaceAll("-", "").slice(0, 12);
+  #routerName(): string { return this.#routerAddress; }
 
   startRouter(): Promise<void> {
     if (this.#options.run || this.#closed || this.#options.abortController?.signal.aborted) return Promise.resolve();
