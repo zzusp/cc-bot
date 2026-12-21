@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { RiArrowRightLine } from '@remixicon/react';
+import { RiArrowRightLine, RiFileTextLine } from '@remixicon/react';
 import { ApiError, type Page, type Task } from './api';
 import { dateTime, navigate, textOf, useResource } from './hooks';
 import { Button, EmptyState, IconButton } from './components/BoardPrimitives';
-import { Loading, Notice, Pagination, Search } from './components/Shared';
+import { Loading, Markdown, Notice, Pagination, Search } from './components/Shared';
 import { ConversationFrame } from './components/ConversationFrame';
 import { ExecutionHistory } from './components/ExecutionHistory';
 import { SlidingFilterNav } from './components/SlidingFilterNav';
@@ -13,7 +13,7 @@ import { ExecutionSearchToolbar } from './components/ExecutionSearch';
 import { taskDurationText } from './task-duration';
 import { taskConclusion, taskConclusionDuration, taskConclusionEntryId } from './task-conclusion';
 import { ContextWindow, type ContextWindowSnapshot } from './components/ContextWindow';
-import { TaskFollowUpTime, TaskInformationCard, TaskObjectiveCard } from './components/TaskOverview';
+import { TaskFollowUpTime, TaskInformationCard } from './components/TaskOverview';
 import { TASK_SIDEBAR_REFRESH_MS } from './task-sidebar-refresh';
 import { taskPresentation, TaskLifecycleStatus, TaskLifecycleGlyph } from './components/TaskState';
 
@@ -66,6 +66,8 @@ export function TaskList({ route }: { route: URL }) {
 
 export function TaskDetail({ id, headerTools, railTarget }: { id: string; headerTools: HTMLElement | null; railTarget: HTMLElement | null }) {
   const railId = useId();
+  const recordId = useId();
+  const [showTaskRecord, setShowTaskRecord] = useState(false);
   const [railOpen, setRailOpen] = useState(() => window.matchMedia('(min-width: 900px)').matches);
   const railLabel = railOpen ? '收起右侧卡片' : '展开右侧卡片';
   const query = useResource<Task>(`/tasks/${encodeURIComponent(id)}`, TASK_SIDEBAR_REFRESH_MS, {pauseWhenHidden:true,quiet:true});
@@ -79,8 +81,15 @@ export function TaskDetail({ id, headerTools, railTarget }: { id: string; header
   const task = forbidden || denied ? undefined : query.data;
   const context = useResource<ContextWindowSnapshot>(task && !query.error
     ? `/tasks/${encodeURIComponent(id)}/context-window` : null, task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden:true,quiet:true,refreshKey:task?.session?.sessionId});
+  const record = useResource<{status: 'ready'; text: string} | {status: 'missing' | 'unavailable' | 'too-large'}>(
+    showTaskRecord && task && !query.error ? "/tasks/" + encodeURIComponent(id) + "/record" : null,
+    task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden: true, quiet: true});
   return <div className="task-workspace">
-    <ExecutionHeaderTools target={headerTools} search={setSearchToolbar} sync={setCommitStatus} task actions={
+    <ExecutionHeaderTools target={headerTools} search={setSearchToolbar} sync={setCommitStatus} task actions={<>
+      <IconButton className="task-record-toggle" label={showTaskRecord ? '返回会话' : '查看 TASK.md'} aria-pressed={showTaskRecord} aria-controls={showTaskRecord ? recordId : undefined}
+        disabled={!task || !!query.error} onClick={() => setShowTaskRecord(open => !open)}>
+        <RiFileTextLine size={17} aria-hidden="true" />
+      </IconButton>
       <IconButton className="task-rail-toggle" label={railLabel} aria-expanded={railOpen} aria-controls={railId} onClick={() => setRailOpen(open => !open)}>
         <svg className="task-rail-glyph" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
           <path className="task-rail-glyph-pane" d="M9 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9Z" fill="currentColor"/>
@@ -88,12 +97,11 @@ export function TaskDetail({ id, headerTools, railTarget }: { id: string; header
           <path d="M9 5v14" stroke="currentColor" strokeWidth="1.5"/>
         </svg>
       </IconButton>
-    }/>
+    </>}/>
     {railTarget && createPortal(<aside id={railId} className="task-info-rail" tabIndex={0} aria-label="任务详情侧栏" data-open={railOpen} inert={!railOpen} aria-hidden={railOpen ? undefined : true}>
       {!task ? <section className="detail-section"><p className="muted">{query.loading ? '正在读取任务信息…' : '任务信息暂不可读。'}</p></section> : <>
         <div className="task-info-cards">
           <TaskInformationCard task={task} />
-          <TaskObjectiveCard objective={task.objective} />
         </div>
         <div className="task-metric-cards">
           <ContextWindow task snapshot={context.error ? undefined : context.data ?? undefined} loading={context.loading} />
@@ -101,11 +109,23 @@ export function TaskDetail({ id, headerTools, railTarget }: { id: string; header
         </div>
       </>}
     </aside>, railTarget)}
-    <ConversationFrame label="任务执行记录">
+    <ConversationFrame label={showTaskRecord ? "任务记录" : "任务执行记录"}>
       {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!task} />}
       {!task ? query.loading ? <Loading>正在读取任务…</Loading> : query.error ? null : <EmptyState title="无法读取任务" /> :
-        <div className="task-dialogue"><ExecutionSearchToolbar.Provider value={searchToolbar}><ExecutionHistory key={id} endpoint={`/tasks/${encodeURIComponent(id)}/session`} status={task.session?.status} taskTitle={task.title} taskState={task.state} controlsTarget={null} commitStatusTarget={commitStatus} tokenTarget={tokenTarget} taskError={query.error} taskRetry={query.refresh} conclusion={!query.error ? taskConclusion(task) : null} conclusionEntryId={taskConclusionEntryId(task)} conclusionDuration={taskConclusionDuration(task)} /></ExecutionSearchToolbar.Provider>
-        </div>}
+        <><div className="task-dialogue" hidden={showTaskRecord}><ExecutionSearchToolbar.Provider value={showTaskRecord ? null : searchToolbar}><ExecutionHistory key={id} endpoint={`/tasks/${encodeURIComponent(id)}/session`} status={task.session?.status} taskTitle={task.title} taskState={task.state} controlsTarget={null} commitStatusTarget={commitStatus} tokenTarget={tokenTarget} taskError={query.error} taskRetry={query.refresh} conclusion={!query.error ? taskConclusion(task) : null} conclusionEntryId={taskConclusionEntryId(task)} conclusionDuration={taskConclusionDuration(task)} /></ExecutionSearchToolbar.Provider>
+        </div>
+        {showTaskRecord && <section id={recordId} className="task-record-view" aria-label="TASK.md" tabIndex={0}>
+          <div className="task-record-content">
+            <h2 className="task-record-name">TASK.md</h2>
+            {query.error ? <p className="muted">暂时无法读取任务记录。</p> :
+              record.error ? <Notice error={record.error} onRetry={record.refresh} message="任务记录读取失败" /> :
+              !record.data ? <Loading>正在读取 TASK.md…</Loading> :
+              record.data.status === 'ready' ? record.data.text.trim() ? <Markdown text={record.data.text} /> : <p className="muted">TASK.md 暂无内容。</p> :
+              <p className="muted">{record.data.status === 'missing' ? '这项任务还没有 TASK.md。' :
+                record.data.status === 'too-large' ? 'TASK.md 内容过长，暂不预览。' : '暂时无法读取 TASK.md。'}</p>}
+          </div>
+        </section>}
+        </>}
     </ConversationFrame>
   </div>;
 }

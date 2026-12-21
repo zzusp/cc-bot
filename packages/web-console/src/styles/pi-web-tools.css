@@ -6,9 +6,15 @@
   --execution-tool-icon-size: 14px;
 }
 .execution-transcript .pi-live-phase.is-active {
-  margin-inline: 0;
+  min-height: var(--execution-compact-row-height, 26px);
+  margin: 4px 0 0;
   gap: var(--execution-tool-icon-gap);
-  padding-inline: var(--execution-tool-inset);
+  padding: 0;
+}
+.execution-transcript .pi-live-phase.phase-waiting .pi-live-elapsed {
+  border-inline-start: 1px solid var(--board-border);
+  padding-inline-start: 6px;
+  font-size: 11px;
 }
 .pi-web-tool-frame,
 .execution-transcript .pi-web-tool-frame { min-width: 0; width: 100%; margin: 2px 0; padding: 0; border: 0; }

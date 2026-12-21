@@ -18,7 +18,8 @@ import type { Task } from "../ledger/types.ts";
 import type { ConsoleEvent } from "./index.ts";
 import type { ConsoleHistory } from "./history.ts";
 import { routerOriginLabel, type RouterOrigin } from "./router-origin.ts";
-import { nativeSessionPage, nativeSessionLastInput } from "./web-sessions.ts";
+import { nativeSessionPage, nativeSessionLastInput, visibleToolBody } from "./web-sessions.ts";
+import { readTaskRecord } from "../task-workspace.ts";
 import { attachmentKey } from "../channels/material.ts";
 import type { openModelSettings } from "./model-settings.ts";
 import { createWebSettings } from "./web-settings.ts";
@@ -284,7 +285,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       rows.sort(latestFirst);
       return ok(page(rows.map(task => project(task)), offset, limit));
     }
-    const taskRow = /^\/tasks\/([^/]+)(?:\/(session|context-window|learning|dialogue|executions))?$/.exec(path);
+    const taskRow = /^\/tasks\/([^/]+)(?:\/(session|context-window|learning|dialogue|executions|record))?$/.exec(path);
     if (get && taskRow) {
       const task = taskAt(taskRow[1]!);
       switch (taskRow[2]) {
@@ -292,6 +293,10 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
         case "context-window": return ok(await contexts("work", task));
         case "learning": return ok({ status: "unavailable", reason: "CC_SDK_LEARNING_PROVENANCE_UNAVAILABLE", reviews: null, changes: null });
         case "session": return ok(await session(task));
+        case "record": {
+          const record = await readTaskRecord(workspace, task.id);
+          return ok(record.status === "ready" ? { ...record, text: visibleToolBody(record.text, knownSecrets()) } : record);
+        }
         case "executions": return ok(page(ledger.events(task.id).filter(event => event.kind === "work-complete" || event.kind === "review").map(event => ({ id: event.id, kind: event.kind, at: event.at, sessionId: event.sessionId })), offset, limit));
       }
     }

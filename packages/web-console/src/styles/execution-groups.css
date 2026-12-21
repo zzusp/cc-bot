@@ -175,7 +175,7 @@
 .pi-live-spinner { flex: 0 0 auto; animation: pi-tool-spin 1.8s linear infinite; }
 @supports (background-clip: text) and (color: color-mix(in srgb, black, white)) {
  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .pi-live-phase.is-active > .pi-live-phase-content > .pi-live-phase-label {
+  .pi-live-phase.is-active:not(.phase-waiting) > .pi-live-phase-content > .pi-live-phase-label {
    background: linear-gradient(100deg, var(--board-muted) 37%, color-mix(in srgb, var(--board-text) 70%, var(--board-muted)) 50%, var(--board-muted) 63%) 130% 0 / 220% 100%;
    background-clip: text;
    color: transparent;

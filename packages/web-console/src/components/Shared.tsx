@@ -350,9 +350,9 @@ function LivePhase({live}: {live?: ExecutionLive}) {
   }
   if (!live.active || !live.phase) return null;
   const labels = {preparing: '准备执行', waiting: '等待模型响应', processing: '模型处理中', thinking: '思考中', text: '生成中', tool: '工具执行中', compaction: '正在压缩上下文', retry: '正在重试'};
-  return <div className={`pi-live-phase is-active phase-${live.phase}`} role="status">
+  return <div className={`pi-live-phase is-active phase-${live.phase}`}>
     <PiIcon path={mdiLoading} className="pi-live-spinner" size={14} />
-    <span className="pi-live-phase-content"><span className="pi-live-phase-label">{labels[live.phase]}</span>{' '}<LiveElapsed startedAt={live.phaseStartedAt} /></span>
+    <span className="pi-live-phase-content"><span className="pi-live-phase-label" role="status">{labels[live.phase]}</span><LiveElapsed startedAt={live.phaseStartedAt} /></span>
   </div>;
 }
 
