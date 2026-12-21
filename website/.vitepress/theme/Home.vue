@@ -100,8 +100,10 @@ const faq = [
     </section>
 
     <section class="nb-section nb-compare" aria-labelledby="compare-title">
-      <h2 id="compare-title">给团队用前，先配四件事</h2>
-      <p>管理员先把规则、联系人和渠道接好，同事依然照常沟通。</p>
+      <h2 id="compare-title">像带新同事一样，给 Bot 做个入职培训</h2>
+      <p>装好后，先花几分钟介绍公司做什么、团队在忙哪些项目、平时怎么协作、遇到问题找谁。它就不用每接一件事，都从头问一遍。</p>
+      <p><a class="nb-text-link" :href="guide('usage') + '#bot-onboarding'">看入职培训示例 <HomeIcon name="arrow" /></a></p>
+      <p>再按需要配好规则、联系人和渠道，同事照常沟通。</p>
       <table aria-labelledby="compare-title">
         <thead><tr><th scope="col">配置</th><th scope="col">适合做什么</th><th scope="col">怎么用</th></tr></thead>
         <tbody>
