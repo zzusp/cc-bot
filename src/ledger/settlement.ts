@@ -14,7 +14,9 @@ export const settlementSchema = object({
 
 export const settlementGuide = "Return one StructuredOutput for the current input: decision {kind, reason}. When waiting, include update {action: 'follow_up', plan} in that same result, even while dependencies are running. " +
   "For internal work or a scheduled check use wait with plan {kind: 'time', trigger, condition, assignee, nextStep, checkAt}. For human help use blocked with plan {kind: 'person', receiptId, assignee, nextStep, checkAt} after independent review and Router delivery. " +
-  "Check the receipt, assignee and future timestamp before returning. On correction address the stated gap only. complete requires confirmed reviewed delivery. quiet_close closes without sending. Omit update for both.";
+  "Check the receipt, assignee and future timestamp before returning. On correction address the stated gap only. " +
+  "Use complete only when the independently reviewed final delivery for the current round is confirmed and recorded as such. A sent ordinary reply or an earlier round's receipt is not confirmation of this round's final delivery. " +
+  "If the task is already answered, the latest input only shares information without a new request, and no further work or reply is needed, use quiet_close. Do not send again just to close. Omit update for both.";
 
 type Decision = NonNullable<LeadSettlement["decision"]>;
 function fields(value:unknown, keys:string[]):value is Record<string,unknown> {

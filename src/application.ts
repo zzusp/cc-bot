@@ -3552,7 +3552,9 @@ export class CCApplication {
         task:taskId,objective:"Lead settlement",message:"Ledger notice",
         currentFacts:["The stop check did not pass. Apply the settlement requirements and supply what is missing; do not repeat any send.",
           s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
-          ...(claim.rejection ? [claim.rejection] : []),
+          ...(claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
+            "The ledger has no confirmed, independently approved final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
+          ] : []),
           "No active follow-up. Current time: "+new Date().toISOString(),
           this.#assistanceDeliveryFact(taskId)]
       },{taskId,traceId:claim.claimed,ledgerReminder:true,resume:s.sessionId,readOnlyProgress:true,

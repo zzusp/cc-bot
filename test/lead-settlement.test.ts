@@ -14,7 +14,7 @@ const close={decision:{kind:"quiet_close",reason:"核查已结束，无需再通
 const tool=(id:string,name:string,input:object)=>({type:"tool_use",id:"toolu_"+id,name,input});
 const answer=(id:string,input:object)=>tool(id,"StructuredOutput",input);
 
-for (const mode of ["timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer","unknown-reply"]) {
+for (const mode of ["timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer","unknown-reply","ordinary-reply"]) {
   test("Lead settlement "+mode,{timeout:80000},async t=>{
     let lead="",published=0,repairs=0,received=0,leaf=false;
     let continued="",partial=0;
@@ -58,6 +58,20 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
       if(last.includes("ledger-notice:")){
         received++;
         return answer("second",timer(new Date(Date.now()+90000).toISOString()));
+      }
+      if (mode==="ordinary-reply") {
+        if (last.includes("Ledger notice")) {
+          assert.match(last,/no confirmed, independently approved final delivery for this round/i);
+          assert.match(last,/ordinary reply receipt.*does not satisfy this check/i);
+          repairs++;
+          return answer("ordinary-reply-closed",close);
+        }
+        assert.match(sys,/final delivery for the current round/);
+        assert.match(sys,/latest input only shares information without a new request/);
+        const task=row()!, round=task.settlement?.roundId;
+        assert.ok(round && task.source);
+        ledger.recordReceipt({id:round+":delivery",taskId:task.id,source:task.source,purpose:"reply",outcome:"sent",messageId:"ordinary-reply"});
+        return answer("ordinary-reply-complete",{decision:{kind:"complete",reason:"已有普通回复送达回执"}});
       }
       if(mode==="unknown-reply" && last.includes("No valid settlement")){
         assert.ok(last.includes("The stop check did not pass"));
@@ -267,6 +281,12 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
       const task=row()!;
       assert.equal(task.settlement?.state,mode==="exhaust"?"exhausted":"passed",JSON.stringify({mode,repairs,s:task.settlement,interruption:task.interruption,history:f.requests.slice(-3).map(r=>JSON.stringify(r.messages.at(-1)).slice(-200))}));
       if(mode==="repair"||mode==="exhaust")assert.equal(repairs,mode==="repair"?1:2);
+      if(mode==="ordinary-reply"){
+        assert.equal(repairs,1);
+        assert.equal(task.settlement?.attempts,1);
+        assert.equal(task.settlement?.decision?.kind,"quiet_close");
+        assert.equal(task.delivery,undefined);
+      }
       if(mode!=="exhaust")assert.equal(task.phase,"closed");
       assert.equal(task.followUp,undefined);
       assert.equal(ledger.nextDue("2099-01-01T00:00:00Z")?.kind,mode==="exhaust"?"interruption":undefined);
