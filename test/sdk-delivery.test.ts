@@ -197,7 +197,7 @@ test("Router gets the index, but not profile bodies, in the first model request 
     service = await start();
     await send("resumed-request");
     const requests = f.requests.filter(request => JSON.stringify(request.system).includes("You are Router"));
-    assert.equal(requests.length, 2);
+    assert.equal(requests.filter(request=>JSON.stringify(request.messages.at(-1)).includes("<message>Who coordinates reviews?</message>")).length, 2);
     for (const request of requests) {
       const system = JSON.stringify(request.system);
       assert.match(system, /alias-for-contact-index-fixture/);
@@ -275,8 +275,10 @@ test("Router continues an open task through native foreground compaction and ser
     };
     await send(retired + " " + "previous closed work ".repeat(2000));
     await send("Record the current handoff: " + handoff);
+    // 压缩可能提前发生在送审轮；下一次投递后该事件可能已翻出首屏。
+    const before = service.app.snapshot().events ?? [];
     await send("What is the next action?");
-    const events = (service.app.snapshot().events ?? []).filter(event => event.kind === "session.compact");
+    const events = [...new Map([...before,...(service.app.snapshot().events ?? [])].filter(event => event.kind === "session.compact").map(event=>[event.id,event])).values()];
     assert.equal(events.length, 1);
     assert.equal(events[0]?.compact?.trigger, "auto");
     assert.equal(events[0]?.role, "router");
@@ -504,9 +506,10 @@ test("native resident Router grounds who-is-this in a contact added after the se
     assert.deepEqual({text:delivered[1]!.text,replyTo:delivered[1]!.replyTo},{text:expected,replyTo:"ask-contact"});
     assert.equal((await readFile(join(f.dataDir,"router-session"),"utf8")).trim(),first);
     const review = f.requests.filter(request => JSON.stringify(request.system).includes("You are the independent outward reply reviewer"));
-    const router = f.requests.filter(request => !review.includes(request));
-    assert.equal(router.length,2,"the two Router turns are sufficient; no lookup or outreach turn");
-    assert.equal(review.length,2,"each direct draft receives one independent review");
+    const current = (request:any)=>JSON.stringify(request.messages.at(-1));
+    const router = f.requests.filter(request => !review.includes(request) && !/reply-review-publication|toolu_router_publish_|toolu_router_review_ack|router-reply-verdict:/.test(current(request)));
+    assert.equal(router.length,2,"only the two business decisions; no lookup or outreach turn");
+    assert.equal(review.filter(request=>current(request).includes("router-reply-draft:")).length,2,"each direct draft receives one independent review");
   } finally { await service.close(); }
 });
 
@@ -589,8 +592,8 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
     const reviewer=f.requests.find(req=>JSON.stringify(req.system).includes("You are the independent outward reply reviewer"));
     assert.ok(reviewer);
     assert.doesNotMatch(JSON.stringify(reviewer.messages),/Unplanned answer/);
+    assert.match(JSON.stringify(reviewer.messages),/router-reply-draft:.*Confirmed answer/);
     assert.match(JSON.stringify(reviewer.messages),/Private outline .*requester.*Confirmed answer/);
-    assert.match(JSON.stringify(reviewer.messages),/<message>Confirmed answer<\/message>/);
     assert.match(JSON.stringify(reviewer.system),/the exact draft answers the current question for this recipient/);
     assert.match(JSON.stringify(reviewer.system),/Do not write a replacement, execute the task, or decide task completion/);
     assert.ok(!reviewer.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.text);

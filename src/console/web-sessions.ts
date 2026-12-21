@@ -271,7 +271,7 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
     }
     // The publication turn is a host-prepared argument envelope, not another
     // inbound message. Its actual SendMessage call/result stay in tool history.
-    if (role === "router" && (event === "assignment-publication" || objective.startsWith(routerPublicationPrefix)))
+    if (role === "router" && (event === "assignment-publication" || event === "reply-review-publication" || objective.startsWith(routerPublicationPrefix)))
       return [{id:row.uuid,role:"user",kind:"router-packet-boundary",text:"",createdAt,...nativeTurn}];
     if (role === "router" && (event === "control-result" || event === "reviewed-result" || /^(Communicate the recorded Control operation result|Use the completed Control lookup|The attached work passed temporary review|Deliver the already decided supplement)/.test(objective))) return [];
     const text = payload ? safeText(entity(payload)) : /^<turn>/.test(content) ? "" : safeText(content);

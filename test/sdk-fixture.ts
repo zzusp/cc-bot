@@ -32,7 +32,14 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
       const incoming = JSON.stringify(body.system);
       const transportOnly = /You are (?:Lead|Review)\x27s internal publisher/.test(incoming);
       const directThread = current.includes("Native Thread handoff to ") || current.includes('toolu_direct_thread');
-      const output = directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft) : transportOnly && !options?.skipThreadPublisher ? fixtureThreadPeer(current) : isReplyReview && !options?.customReplyReview && !incoming.includes('reply-verdict:') ? fixtureReplyReview(body) : response(body, n);
+      const routerReviewDraft = routerReviewPacket(body);
+      const routerReviewPublisher = fixtureRouterReviewPublisher(body);
+      const output = routerReviewPublisher ?? (routerReviewDraft && !options?.customReplyReview
+        ? fixtureRouterReviewVerdict(routerReviewDraft)
+        : directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft)
+        : transportOnly && !options?.skipThreadPublisher ? fixtureThreadPeer(current)
+        : isReplyReview && !options?.customReplyReview && !incoming.includes('reply-verdict:') ? fixtureReplyReview(body)
+        : response(body, n));
       const { inputTokens, hold, wait, ...content } = output;
       if (wait) await wait;
       const textBlock = content.type === "text";
@@ -88,6 +95,38 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
   return { workspace, dataDir, env, requests, model: "claude-sonnet-4-6" };
 }
 
+type RouterReviewPacket = {draft:string; context:{event?:string;currentFacts?:string[];history?:string[];evidence?:string[]};verdict:{to:string;reference:string}};
+export function routerReviewPacket(body: {messages:any[]}): RouterReviewPacket | undefined {
+  const contents=body.messages.at(-1)?.content;
+  const text=typeof contents==="string"?contents:contents?.find((block:any)=>block.type==="text"&&block.text?.includes("<cross-session-message"))?.text;
+  const payload=typeof text==="string"? /^router-reply-draft:[^\n]+\r?\n(\{[^\n]*\})/m.exec(text)?.[1] : undefined;
+  return payload ? JSON.parse(payload) as RouterReviewPacket : undefined;
+}
+
+function fixtureRouterReviewVerdict(packet: RouterReviewPacket) {
+  return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",
+    input:{to:packet.verdict.to,message:packet.verdict.reference+"\n"+JSON.stringify({accepted:true,reason:"The exact Router draft is supported."}),summary:"Return the independent Router verdict"}};
+}
+
+function fixtureRouterReviewPublisher(body: {messages:any[];system:unknown}) {
+  const messages=body.messages.map(item=>JSON.stringify(item));
+  const current=messages.at(-1)??"";
+  if (current.includes('toolu_router_review_verdict') && current.includes('tool_result'))
+    return {type:"text",text:"Verdict sent."};
+  if (JSON.stringify(body.system).includes("independent outward reply reviewer")) return;
+  if (current.includes("<cross-session-message") && current.includes("review-question:")) return;
+  if (current.includes('"tool_use_id":"toolu_router_review_ack"') && !current.includes("<event>")) return {type:"text",text:"Recorded."};
+  if (current.includes("<event>reply-review-publication</event>")) {
+    const route=/<route>(.*?)<\/route>/.exec(current)?.[1];
+    assert.ok(route);
+    const {to,firstLine}=JSON.parse(JSON.parse('"'+route+'"'));
+    const ref=String(firstLine).split(":")[1];
+    return {type:"tool_use",id:"toolu_router_publish_"+ref.replaceAll("-",""),name:"SendMessage",
+      input:{to,message:firstLine,summary:"Send the original Router draft for review"}};
+  }
+  if (current.includes("toolu_router_publish_") || current.includes("<cross-session-message") && current.includes("router-reply-verdict:"))
+    return {type:"tool_use",id:"toolu_router_review_ack",name:"StructuredOutput",input:{action:"ignore"}};
+}
 function fixtureReplyReview(body: any): Record<string, any> {
   const names = (body.tools ?? []).map((tool: {name:string}) => tool.name);
   assert.ok(!names.some((name: string) => ["Bash","Write","Edit"].includes(name)), "Unexpected reply-review tools: " + names.join(", "));

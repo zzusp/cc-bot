@@ -49,6 +49,13 @@ test("native outward review returns directly to the original Lead turn: " + kind
       assert.equal(JSON.parse(envelope!).outline.conclusion,draft);
       const inquiry=envelope && JSON.parse(envelope).inquiryReview;
       const lead=inquiry?.lead ?? sys.match(/SendMessage to (cc-(?:progress-lead|inquiry)-[0-9a-f]+)/)?.[1];
+      assert.ok(inquiry, "the passive native reviewer must receive request context in SendMessage");
+      if (kind==="task-message") {
+        assert.equal(inquiry.question,question);
+        assert.ok(inquiry.citations.some((item:string)=>item.includes("progress")));
+        assert.ok(inquiry.facts.some((item:string)=>item.includes("fixture-original-channel-receipt")));
+      }
+      if (verification) assert.ok(inquiry.toolReceipts.some((receipt:{id:string;outcome:string})=>receipt.id===checkId&&receipt.outcome==="tool-returned"));
       if(inquiry && !reviewerReferences.includes(ref!)){
         reviewerReferences.push(ref!); reviewerHistoryLens.push(request.messages.filter(item=>JSON.stringify(item).includes("<cross-session-message")&&JSON.stringify(item).includes("reply-draft:")).length);
         assert.equal(inquiry.question,question);
@@ -170,6 +177,8 @@ test("native outward review returns directly to the original Lead turn: " + kind
   try {
     const source={channel:dingTalk?.id??"fixture",conversationId:"room",messageId:"original-request"};
     ledger.createTask({id:"native-progress-original",title:"Fixture sign-in",source:offRoom?{...source,conversationId:"unrelated-room"}:source});
+    if(kind==="task-message") ledger.recordReceipt({id:"fixture-original-channel-receipt",taskId:"native-progress-original",
+      source,purpose:"reply",outcome:"sent",messageId:"previous-outbound"});
     if(verification)ledger.record("native-progress-original",{kind:"close",reason:"Original attempt ended."});
     if(shortList) {
       for(let i=0;i<9;i++) ledger.createTask({id:"other-local-"+i,title:"Did the fixture sign in? "+i,

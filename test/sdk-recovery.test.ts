@@ -3,7 +3,7 @@ import { join } from "node:path";
 import test, { describe } from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
-import { fixture } from "./sdk-fixture.ts";
+import { fixture, routerReviewPacket } from "./sdk-fixture.ts";
 
 describe("Native SDK recovery", { concurrency: 2 }, () => {
 test("a cancelled native Work process resumes its existing session and committed context", { timeout: 60000 }, async (t) => {
@@ -103,9 +103,12 @@ test("resident SDK Router continues the original request after an evidence-based
   const original = "Arrange the fixture appointment.";
   const request = "Close the local task and cancel the fixture appointment.";
   const draft = "The appointment was cancelled.";
+  const amended = "The appointment is closed.";
   const final = "The task is closed; cancellation of the appointment is not confirmed.";
   const finding = "The task closure does not establish provider cancellation.";
-  let returned = false, verifiedReviewInput = false;
+  const secondFinding = "The local task is closed, not the appointment.";
+  const findings = new Set<string>();
+  let verifiedReviewInput = false;
   const f = await fixture(t, (body, step) => {
     const current = JSON.stringify(body.messages.at(-1));
     const history = JSON.stringify(body.messages);
@@ -113,18 +116,26 @@ test("resident SDK Router continues the original request after an evidence-based
     const turn = [...body.messages].reverse().map(item=>JSON.stringify(item))
       .find(item=>item.includes("<turn>")) ?? current;
     const output = (id:string,input:object) => ({type:"tool_use",id:id+"_"+step,name:"StructuredOutput",input});
-    if (turn.includes("<event>reply-review</event>")) {
-      assert.ok(turn.includes(request) && turn.includes(original) && turn.includes("fixture-progress-receipt"), JSON.stringify({draft:turn.includes(draft), request:turn.includes(request), original:turn.includes(original), receipt:turn.includes("fixture-progress-receipt")}));
-      assert.ok(turn.includes("Current linked task and recorded receipts") && turn.includes("closed"));
+    const review = routerReviewPacket(body);
+    if (review) {
+      const evidence = JSON.stringify(review.context);
+      assert.ok(evidence.includes(request) && evidence.includes(original) && evidence.includes("fixture-progress-receipt"));
+      assert.ok(evidence.includes("Current linked task and recorded receipts") && evidence.includes("closed"));
+      assert.ok(!body.tools.some((tool:{name:string})=>tool.name==="StructuredOutput"));
       verifiedReviewInput = true;
-      return turn.includes(draft) ? output("toolu_fixture_reject",{accepted:false,reason:finding})
-        : output("toolu_fixture_approve",{accepted:true,reason:"Accurately distinguishes the recorded outcomes."});
+      const verdict = review.draft===draft ? {accepted:false,reason:finding}
+        : review.draft===amended ? {accepted:false,reason:secondFinding}
+        : {accepted:true,reason:"Accurately distinguishes the recorded outcomes."};
+      return {type:"tool_use",id:"toolu_router_review_verdict_"+step,name:"SendMessage",input:{
+        to:review.verdict.to,message:review.verdict.reference+"\n"+JSON.stringify(verdict),summary:"Return the review verdict"}};
     }
     if (turn.includes("<event>reply-revision</event>")) {
-      assert.ok(turn.includes(request) && turn.includes(finding) && turn.includes("closed"));
+      const observed = turn.includes(secondFinding) ? secondFinding : finding;
+      assert.ok(turn.includes(request) && turn.includes(observed) && turn.includes("closed"));
       assert.ok(history.includes("toolu_fixture_close"),"the original Router context is still present");
-      returned = true;
-      return output("toolu_fixture_continue",{action:"reply",outline:{conclusion:final},text:final});
+      findings.add(observed);
+      const text = observed===finding ? amended : final;
+      return output("toolu_fixture_continue",{action:"reply",outline:{conclusion:text},text});
     }
     assert.ok(turn.includes(request), current.slice(0,360));
     return output("toolu_fixture_close",{action:"close",taskId:"fixture-booking",outline:{conclusion:draft},text:draft});
@@ -153,7 +164,10 @@ test("resident SDK Router continues the original request after an evidence-based
     assert.deepEqual(sent,[]);
     app.dispatchPatrol();
     await app.poll();
-    assert.equal(returned,true);
+    assert.deepEqual(sent,[]);
+    app.dispatchPatrol();
+    await app.poll();
+    assert.deepEqual([...findings],[finding,secondFinding]);
     assert.equal(verifiedReviewInput,true);
     assert.deepEqual(sent,[{text:final,quote:"request"}]);
   } finally {await app.close();store.close();ledger.close();}

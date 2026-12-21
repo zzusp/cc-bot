@@ -30,18 +30,20 @@ for (const ask of [false, true]) test("independent reviewer reads the record and
         assert.match(last,/Fixture dispatch record says Blue Channel/);
         sawRead=true;
         if (ask) {
-          const lookup=/SendMessage to (cc-[a-z0-9-]+)\. First line review-question:([a-f0-9-]+)/.exec(sys);
-          assert.ok(lookup);
-          [,router,question]=lookup as [string,string,string];
           return {type:"tool_use",id:"toolu_review_question",name:"SendMessage",input:{to:router,
             message:"review-question:"+question+"\nWhich queue handles the new tickets?",summary:"Ask about the missing queue"}};
         }
       } else {
-        assert.match(last,/<event>reply-review<\/event>/);
+        assert.match(last,/router-reply-draft:/);
+        assert.ok(last.includes(draft) && last.includes(inbox));
+        const lookup=/SendMessage to (cc-[a-z0-9-]+)\. First line review-question:([a-f0-9-]+)/.exec(sys);
+        assert.ok(lookup);
+        [,router,question]=lookup as [string,string,string];
         assert.ok(!last.includes(evidence));
         return {type:"tool_use",id:"toolu_review_record",name:"Read",input:{file_path:path}};
       }
-      return {type:"tool_use",id:"toolu_review_accept",name:"StructuredOutput",input:{accepted:true,reason:"Verified from the matching record and any needed clarification"}};
+      return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",input:{to:router,
+        message:"router-reply-verdict:"+question+"\n"+JSON.stringify({accepted:true,reason:"Verified from the matching record and any needed clarification"}),summary:"Return verdict"}};
     }
     if (last.includes("<cross-session-message") && last.includes("review-question:"+question) && question) {
       assert.match(last,/Which queue handles the new tickets/);

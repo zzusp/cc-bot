@@ -1551,7 +1551,7 @@ for (const liveCheckRequested of [false,true]) test("Router revises a rejected d
   assert.deepEqual(f.sent.map(i=>i.text),[expected]);
 });
 
-for (const scenario of ["approved", "rejected", "sent", "unknown", "recalled"] as const) test("patrol resumes a rejected Router direct reply: " + scenario, async t => {
+for (const scenario of ["approved", "rejected-twice", "sent", "unknown", "recalled"] as const) test("patrol resumes a rejected Router direct reply: " + scenario, async t => {
   const original = message("delivery-original", "Check this release.");
   const ask = message("delivery-question", "Does the handed-off build show the right percentiles?", original.messageId);
   const source = {channel:original.channel,conversationId:original.conversationId,messageId:original.messageId};
@@ -1560,21 +1560,22 @@ for (const scenario of ["approved", "rejected", "sent", "unknown", "recalled"] a
   const second = "The team's build uses mislabeled values.";
   const final = "The checked commit uses p5 and p95; the labels differ. The team's build has not been matched.";
   const finding = "The repository commit is confirmed, not the team's build.";
+  const secondFinding = "The checked revision is not the version handed to the delivery team.";
   let routed = 0, revised = 0, reviews = 0;
   const f = await fixture(t, async ({role}, turn) => {
     assert.equal(role, "router", "do not hand the question to Lead");
     assert.equal(turn.message, ask.text);
     if (turn.event === "reply-revision") {
       revised++;
-      assert.ok(turn.currentFacts?.includes("Independent finding: " + finding));
-      assert.ok(turn.currentFacts?.includes("Rejected draft (not sent): " + first));
-      return result("router", "", {action:"reply",text:final});
+      assert.ok(turn.currentFacts?.includes("Independent finding: " + (revised===1 ? finding : secondFinding)));
+      assert.ok(turn.currentFacts?.includes("Rejected draft (not sent): " + (revised===1 ? first : second)));
+      return result("router", "", {action:"reply",text:revised===1 && scenario==="rejected-twice" ? second : final});
     }
     routed++;
     return result("router", "", {action:"reply",taskId,text:first});
   },undefined,undefined,undefined,async (_options,turn) => {
-    assert.equal(turn.message, [first,final][reviews++]);
-    return result("review","",{accepted:reviews === 2 && scenario === "approved",reason:finding});
+    assert.equal(turn.message, (scenario==="rejected-twice" ? [first,second,final] : [first,final])[reviews++]);
+    return result("review","",{accepted:reviews === (scenario==="rejected-twice" ? 3 : 2),reason:reviews===2 ? secondFinding : finding});
   });
   f.ledger.createTask({id:taskId,title:"Check this release",source});
   f.ledger.record(taskId,{kind:"start"});
@@ -1600,17 +1601,24 @@ for (const scenario of ["approved", "rejected", "sent", "unknown", "recalled"] a
   f.app.dispatchPatrol();
   if (scenario !== "recalled") {
     await f.app.poll();
+    if (scenario==="rejected-twice") {
+      assert.deepEqual(f.sent,[]);
+      assert.deepEqual(f.channels.store.rejectedRouterReply(lookup()!.sequence), {draft:second,finding:secondFinding,taskId});
+    }
+    f.app.dispatchPatrol();
+    await f.app.poll();
+  }
+  if (scenario !== "recalled") {
     f.app.dispatchPatrol();
     await f.app.poll();
   }
   assert.equal(routed,1);
-  const handled = scenario === "approved" || scenario === "rejected";
-  assert.equal(revised,handled ? 1 : 0);
-  assert.equal(reviews,handled ? 2 : 1);
-  assert.deepEqual(f.sent.map(i=>[i.replyTo,i.text]), scenario === "approved" ? [[ask.messageId,final]] : []);
+  const handled = scenario === "approved" || scenario === "rejected-twice";
+  assert.equal(revised, scenario==="rejected-twice" ? 2 : handled ? 1 : 0);
+  assert.equal(reviews,revised+1);
+  assert.deepEqual(f.sent.map(i=>[i.replyTo,i.text]), handled ? [[ask.messageId,final]] : []);
   assert.deepEqual(f.ledger.task(taskId),before,"do not reopen or change the delivered task");
   assert.equal(f.ledger.tasks().length,1);
-  if (scenario === "rejected") assert.equal(lookup()?.disposition,"failed");
   if (scenario === "recalled") assert.equal(f.channels.store.rejectedRouterReply(lookup()?.sequence ?? -1),undefined);
 });
 

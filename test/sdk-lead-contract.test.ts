@@ -62,8 +62,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(sys.includes("independent outward reply reviewer")){
         if(latest.includes("toolu_due_close_verdict"))return {type:"text",text:"Verdict sent."};
         assert.ok(latest.includes(report));
-        const to=sys.match(/SendMessage to (cc-progress-lead-[0-9a-f]+)/)?.[1];
-        const ref=sys.match(/with (reply-verdict:[0-9a-f-]+)/)?.[1];
+        const packet=request.messages.at(-1).content.find((block:{text?:string})=>block.text?.includes("<cross-session-message"));
+        const {lead:to,verdict:ref}=JSON.parse(/^reply-draft:[^\n]+\n(\{[^\n]*\})/m.exec(packet.text)![1]!).inquiryReview;
         assert.ok(to&&ref);
         reviewed=true;
         return {type:"tool_use",id:"toolu_due_close_verdict",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({accepted:true,reason:"Faithful to the recorded deadline."}),summary:"Approve exact reply"}};
