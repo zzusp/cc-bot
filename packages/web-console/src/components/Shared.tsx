@@ -431,10 +431,8 @@ function structuredTranscriptText(row: TranscriptItem, showReply: boolean): Stru
     if (showReply && value.action === 'reply' && typeof value.text === 'string' && value.text.trim())
       return {text: value.text, kind: 'reply'};
     if (objectValue(value.decision) && value.decision.kind === 'wait') {
-      const plan = objectValue(value.update) && value.update.action === 'follow_up' && objectValue(value.update.plan) ? value.update.plan : undefined;
-      const text = [...new Set([value.decision.reason, plan?.nextStep].filter((part): part is string =>
-        typeof part === 'string' && !!part.trim()))].join('\n\n');
-      if (text) return {text, kind: 'wait'};
+      const text = value.decision.reason;
+      if (typeof text === 'string' && text.trim()) return {text, kind: 'wait'};
     }
   };
   const direct = content(input);
