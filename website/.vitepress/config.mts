@@ -1,6 +1,21 @@
 import {defineConfig} from 'vitepress';
 
 const repository = 'https://github.com/zzusp/cc-bot';
+/** MiniSearch's normal query tokenizer treats a Chinese phrase as one term.
+ * Index short Han phrases alongside the normal words so queries like “检查时间” match. */
+function tokenize(text: string): string[] {
+  const words = text.split(/[\p{Z}\p{P}\s]+/u).filter(Boolean);
+  for (const match of text.matchAll(/\p{Script=Han}+/gu)) {
+    const chars = [...match[0]];
+    for (let start = 0; start < chars.length; start++) {
+      for (let length = 2; length <= 6 && start + length <= chars.length; length++) {
+        words.push(chars.slice(start, start + length).join(''));
+      }
+    }
+  }
+  return words;
+}
+
 export default defineConfig({
   lang: 'zh-CN',
   title: 'CC Bot',
@@ -16,7 +31,7 @@ export default defineConfig({
       {text: '日常使用', items: [{text: '任务与会话', link: '/guide/usage'}, {text: '渠道接入', link: '/guide/channels'}, {text: '定时、记忆与 Skills', link: '/guide/automation'}]},
       {text: '管理与排障', items: [{text: '数据和权限', link: '/guide/security'}, {text: '参考资料', link: '/reference/'}]},
     ],
-    search: {provider: 'local', options: {translations: {
+    search: {provider: 'local', options: {miniSearch: {options: {tokenize}}, translations: {
       button: {buttonText: '搜索文档', buttonAriaLabel: '搜索文档'},
       modal: {noResultsText: '没有匹配的文档', resetButtonTitle: '清除搜索', footer: {selectText: '打开', navigateText: '切换', closeText: '关闭'}}
     }}},
