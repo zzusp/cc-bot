@@ -1,8 +1,38 @@
 # CC Bot
 
-[官网与使用文档](https://zzusp.github.io/cc-bot/) · [快速开始](https://zzusp.github.io/cc-bot/guide/getting-started.html)
+**照常办公，多一位数字同事。**
 
-CC Bot is a new application that uses the official Claude Agent SDK as its only agent runtime. Router decides what to do. Control gathers facts for it. Work carries out the assignment. Temporary Review can return a result to the same Work session or pass it back to Router. The channel adapters deliver messages and the ledger records what actually happened.
+CC Bot 是基于 Claude Agent SDK 的开源、自托管数字同事。接入公司的钉钉或飞书后，同事照常在群里交代、私聊补材料，不用换软件，也不用学新的操作流程。遇到阻塞时，它主动向负责人询问，后续沿原任务继续。Web 控制台可用于部署与配置、查看任务记录，也可以直接在 Web 交代工作。
+
+[官网](https://zzusp.github.io/cc-bot/) · [快速开始](https://zzusp.github.io/cc-bot/guide/getting-started.html) · [使用手册](https://zzusp.github.io/cc-bot/guide/usage.html)
+
+## 能做什么
+
+- **从一条消息开始。** Router 接到消息，能直接答就答；需要执行，就交给 Lead。
+- **在同一个任务接着做。** 消息、工具调用和任务记录可以回看。需要等材料时留下检查时间；有新信息后继续原任务。
+- **不必守着等材料。** 需要外部协助时，Lead 先找实际负责人，经 Router 通过已授权会话求助；无人可找时按配置使用兜底。原任务按回复或检查时间继续。
+- **知道结果有没有发出去。** 对外消息由 Router 投递，区分已确认发送和回执未知。需要反复做的检查可以另设定时任务。
+
+## 第一次部署
+
+准备 Git、Node.js 24、npm 和可用的模型凭据。先按[快速开始](https://zzusp.github.io/cc-bot/guide/getting-started.html)构建 Web、探测模型并启动本机实例，试一件不需要外发的小任务，再接业务渠道。
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 写长期适用的工作原则 | [Bot 设定](https://zzusp.github.io/cc-bot/guide/usage.html#bot-settings) |
+| 让 Bot 知道谁负责什么 | [先认识联系人](https://zzusp.github.io/cc-bot/guide/usage.html#contacts) |
+| 接通钉钉或飞书 | [渠道配置](https://zzusp.github.io/cc-bot/guide/channels.html#channel-setup) |
+| 指定 Bot 遇到问题时去哪里求助 | [兜底渠道](https://zzusp.github.io/cc-bot/guide/channels.html#assistance-fallback) |
+| 配自己的模型和路由 | [模型与配置](https://zzusp.github.io/cc-bot/guide/models.html) |
+
+官网只提供介绍和文档。任务与文件在你运行的实例中；使用在线模型时，请求会发往你配置的模型服务。[查看数据和权限](https://zzusp.github.io/cc-bot/guide/security.html)。
+
+## 实现与本地开发
+
+Router 负责接收、路由和对外投递，Lead 负责执行和续办，独立 Review 按需复核。Router 的查证会话沿用 Router 模型，Lead 的查证助手沿用 Lead 模型。[查看模型与配置](https://zzusp.github.io/cc-bot/guide/models.html)
+
+<details>
+<summary>任务流、原生交接与 SDK 兼容说明</summary>
 
 建任务时默认在 5 分钟后检查，有预计完成时间时改用该时间。Router 根据对话决定是否简短回应接手。回应时必须带上预计完成时间，暂时估不准就说明何时反馈进展。静默接手也会记录检查时间，只有确认送达的时间承诺才触发到期反馈。无需新增部署配置。
 
@@ -15,6 +45,8 @@ Lead 直接处理简单任务。多步骤任务先在本轮内部想清目标、
 一次性并行工作可用 Agent 或 Workflow。需要持续协作时，Lead 根据分工自定团队规模，也可以独自完成。ListAgents 只查看会话。Lead 用 SendMessage 向本轮专属前缀下的新成员首次派活时，系统按名启动独立 SDK 会话。同名追问沿用原会话，需要更多人时再按新名字派活。成员共享任务工作区，各自保留对话上下文，随本轮结束关闭。无需新增部署配置。
 
 当前锁定的 SDK 0.3.341 可能在会话改名之前返回初始化结果。接收方发布地址前，宿主会读取本实例的 `claude/sessions/<pid>.json`，核对进程、名字和通信地址。升级 SDK 时需复验该注册记录和跨会话收发。
+
+</details>
 
 ## 回复起草和审核
 
@@ -37,7 +69,7 @@ npm test
 npm start
 ```
 
-The default console listens at `http://127.0.0.1:8040`. It's read-only. For remote access, set `CC_BOT_CONSOLE_HOST` and `CC_BOT_CONSOLE_TOKEN`, and put it behind HTTPS.
+The console defaults to `http://127.0.0.1:8040`. For the authenticated Web console, follow the build and login steps in the quick-start guide. For remote access, set `CC_BOT_CONSOLE_HOST` and `CC_BOT_CONSOLE_TOKEN`, and put it behind HTTPS.
 
 Set provider credentials using the official SDK environment for your provider, outside the checkout. `CC_BOT_MODEL` selects the model. To test a connection without starting the service, use:
 

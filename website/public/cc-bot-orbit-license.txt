@@ -1,5 +1,5 @@
-Night Bot homepage moon motif (MIT)
-Source: https://github.com/zzusp/night-bot/blob/fbf7702e1a946a38a3301a6a89db79cf261411bb/website/.vitepress/theme/Home.vue
+CC Bot website theme adapted from Night Bot (MIT)
+https://github.com/zzusp/night-bot/tree/fbf7702e1a946a38a3301a6a89db79cf261411bb/website
 
 MIT License
 

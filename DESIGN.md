@@ -10,6 +10,4 @@ Keep the shared left navigation and a single reading canvas. In light mode the r
 
 ## Public website
 
-The public landing page and handbook are a separate VitePress site, not a public operator console. Use a warm paper-like surface, deep green navigation accents, and an ordered “交代 → 推进 → 回报” strip to explain actual task behavior. Preserve the local search, reading hierarchy, dark mode, and mobile document navigation supplied by the docs theme. Do not include live task data, operator login surfaces, or credentials in the website.
-
-On the public home only, show the moon-and-orbit illustration next to the lead copy (below the primary action on narrow screens). The orbit is a product illustration, not live telemetry. Use one concrete task example and link setup, model configuration, and data handling to the canonical handbook.
+Use the original Night Bot website composition, home layout, orbital moon illustration and white/blue palette from the pinned reference. Adapt only branding, product examples and documentation links to CC Bot. Keep the Night Bot and BoardUI notices. The console is a separate product surface and unchanged.

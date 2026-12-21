@@ -1,0 +1,128 @@
+/* BoardUI visual adaptation. MIT, copyright 2026 Mertcan Dundar Esmergul.
+ * Source: BoardUI/boardui@ec5c5eb3e29c2441be63b9422cd54f411ef23466.
+ * Geometry: agent-chat, agent-composer, dashboard-sidebar; palette: theme.css.
+ * Token ownership: this stylesheet; see repository-root DESIGN.md.
+ */
+:root {
+  color-scheme: light;
+  --board-canvas: #ffffff;
+  --board-surface: #ffffff;
+  --board-panel: #f7f7f7;
+  --board-hover: #ebebeb;
+  --board-text: #0a0a0a;
+  --board-muted: #686868;
+  --board-subtle: #6f6f6f;
+  --board-border: #ebebeb;
+  --board-border-strong: #d4d4d4;
+  --board-primary: #2563eb;
+  --board-primary-top: #2d6eea;
+  --board-primary-hover: #1d4ed8;
+  --board-primary-soft: #eff6ff;
+  --board-on-primary: #ffffff;
+  --board-success: #166534;
+  --board-success-soft: #dcfce7;
+  --board-warning: #92400e;
+  --board-warning-soft: #fef3c7;
+  --board-danger: #b91c1c;
+  --board-danger-soft: #fee2e2;
+  --board-info: #1d4ed8;
+  --board-info-soft: #dbeafe;
+  --board-task-idle: #526074;
+  --board-task-idle-soft: #eef1f5;
+  --board-task-delivered: #5739ac;
+  --board-task-delivered-soft: #eee8fc;
+  --board-task-closed: #854f35;
+  --board-task-closed-soft: #f6e9e0;
+  --board-message-user-bg: #ccdfff;
+  --board-message-assistant-bg: #ffffff;
+  --board-message-muted: #535c6c;
+  --board-focus: #2563eb;
+  --board-scrollbar: #c4c4c4;
+  --board-scrollbar-hover: #969696;
+  --board-scrollbar-active: #737373;
+  --board-scrollbar-track: transparent;
+  --board-font: Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --board-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  --board-frame: 12px;
+  --board-gap: 16px;
+  --board-sidebar-width: 260px;
+  --board-sidebar-collapsed: 60px;
+  --board-content-width: 768px;
+  --board-radius-panel: 24px;
+  --board-radius-card: 16px;
+  --board-radius-control: 10px;
+  --board-radius-pill: 999px;
+  --board-control-height: 36px;
+  --board-transition: 150ms ease;
+  --board-z-menu: 200;
+  --board-z-popover: 300;
+  --board-shadow-card: 0 1px 1px 0 rgb(0 0 0 / 5%);
+  --board-shadow-sidebar: 0 1px 0 0 rgb(0 0 0 / 1.96%), 0 1px 12px 0 rgb(0 0 0 / 5.88%), 0 0 1px 0 rgb(0 0 0 / 32.16%);
+  --board-shadow-selected: 0 0 0 1px var(--board-primary-top), inset 0 1px 0 0 rgb(255 255 255 / 25.1%);
+  --board-logo-background: #171717;
+  --board-logo-border: #404040;
+  --board-primary-gradient: linear-gradient(180deg, var(--board-primary-top), var(--board-primary));
+  font-family: var(--board-font);
+  color: var(--board-text);
+  background: var(--board-canvas);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  scrollbar-color: var(--board-scrollbar) var(--board-scrollbar-track);
+  scrollbar-width: thin;
+}
+
+:root[data-theme='dark'], :root.dark {
+  color-scheme: dark;
+  --board-canvas: #121212;
+  --board-surface: #262626;
+  --board-panel: #171717;
+  --board-hover: #303030;
+  --board-text: #fafafa;
+  --board-muted: #b5b5b5;
+  --board-subtle: #a3a3a3;
+  --board-border: #303030;
+  --board-border-strong: #525252;
+  --board-primary-soft: #172554;
+  --board-success: #86efac;
+  --board-success-soft: #143621;
+  --board-warning: #fcd34d;
+  --board-warning-soft: #3f2b12;
+  --board-danger: #fca5a5;
+  --board-danger-soft: #451a1a;
+  --board-info: #93c5fd;
+  --board-info-soft: #172554;
+  --board-task-idle: #b6c1d0;
+  --board-task-idle-soft: #2b3038;
+  --board-task-delivered: #c8b5ff;
+  --board-task-delivered-soft: #33274f;
+  --board-task-closed: #e7ad8e;
+  --board-task-closed-soft: #432d24;
+  --board-message-user-bg: #263b5c;
+  --board-message-assistant-bg: #262626;
+  --board-message-muted: #b5b5b5;
+  --board-focus: #93c5fd;
+  --board-scrollbar: #525252;
+  --board-scrollbar-hover: #737373;
+  --board-scrollbar-active: #a3a3a3;
+  --board-shadow-sidebar: 0 0 0 1px rgb(255 255 255 / 7%);
+}
+
+* { box-sizing: border-box; scrollbar-color: var(--board-scrollbar) var(--board-scrollbar-track); scrollbar-width: thin; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: var(--board-scrollbar-track); }
+*::-webkit-scrollbar-thumb { background: var(--board-scrollbar); border-radius: var(--board-radius-pill); }
+*::-webkit-scrollbar-thumb:hover { background: var(--board-scrollbar-hover); }
+*::-webkit-scrollbar-thumb:active { background: var(--board-scrollbar-active); }
+body { margin: 0; font-size: 14px; line-height: 1.5; }
+button, input, textarea, select { font: inherit; }
+button, a, summary { -webkit-tap-highlight-color: transparent; }
+button:not(:disabled), a, summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+button, input, textarea, select { color: inherit; }
+button { touch-action: manipulation; }
+a { color: var(--board-info); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a:hover { color: var(--board-info); }
+.resize-none { resize: none; }
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--board-focus); outline-offset: 3px; }
+::selection { background: var(--board-info-soft); color: var(--board-text); }
