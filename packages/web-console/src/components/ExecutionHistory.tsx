@@ -102,7 +102,7 @@ export function ExecutionHistory({ endpoint, router = false, sessionKind, commit
       : routerCommitWaiting ? <Loading description="新记录写入后会自动显示。">正在同步路由记录</Loading>
       : sessionEmpty ? <EmptyState title={emptyTitle} />
       : query.data?.status === 'pending' ? <EmptyState title={query.data.reason === 'SESSION_NOT_STARTED' ? router ? emptyTitle : '执行尚未开始' : '执行记录正在提交'} />
-      : <HistoryMessageList key={`messages:${endpoint}:${query.epoch}:${readerEpoch}`} messages={messages} live={live} userLabel="用户" presentation="execution"
+      : <HistoryMessageList key={`messages:${endpoint}:${query.epoch}:${readerEpoch}`} messages={messages} live={live} userLabel="用户" presentation="execution" showRouterDrafts={router}
         focusRecord={!blocked && !query.error && focusRecord?.scope === searchScope && !excludedSearch.has(focusRecord.id) ? focusRecord : undefined}
         onRecordUnavailable={onRecordUnavailable}
         older={older} history={history} footerVersion={footerVersion} footer={footer} empty={conclusion ? emptyWithConclusion : historyEmpty} />}

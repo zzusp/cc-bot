@@ -177,7 +177,7 @@ function toolFilePath(name: string, call?: Message): string {
   return '';
 }
 
-const inlineToolNames = new Set(['skill', 'grep', 'sendmessage', 'structuredoutput']);
+const inlineToolNames = new Set(['skill', 'grep', 'glob', 'sendmessage', 'structuredoutput']);
 const inlineText = (value: unknown, limit = 140) => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
   return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
@@ -190,7 +190,7 @@ function toolInlineContent(name: string, call?: Message): string {
   const join = (...parts: string[]) => parts.filter(Boolean).join(' · ');
   if (name === 'skill') return inlineText(args.skill);
   if (name === 'grep') return join(inlineText(args.pattern), inlineText(args.path ?? args.glob));
-  if (name === 'sendmessage') return join(inlineText(args.to), inlineText(args.summary) || inlineText(args.message));
+  if (name === 'glob') return join(inlineText(args.pattern), inlineText(args.path));(inlineText(args.to), inlineText(args.summary) || inlineText(args.message));
   const decision = objectValue(args.decision) ? args.decision : undefined;
   return join(inlineText(args.action) || inlineText(decision?.kind), inlineText(args.text) || inlineText(decision?.reason));
 }
@@ -294,7 +294,7 @@ function ToolActivity({ item, history, disclosures, onRecordUnavailable }: { ite
   const statusClass = `pi-tool-status${running ? ' is-running' : failed ? ' is-error' : ''}`;
   const headerIcon = shell || commandRow ? mdiConsoleLine : ['read', 'read_window', 'read_image'].includes(normalizedName)
     ? mdiFileDocumentOutline : fileToolNames.has(normalizedName) ? mdiPencil
-    : ['find', 'grep', 'web_search'].includes(normalizedName) ? mdiMagnify : mdiWrenchOutline;
+    : ['find', 'grep', 'glob', 'web_search'].includes(normalizedName) ? mdiMagnify : mdiWrenchOutline;
   return <article ref={frame} className={`message message-tool pi-tool-frame pi-web-tool-frame is-compact${running ? ' is-running' : ''}`} data-message-id={item.id} data-record-ids={[item.id, ...item.results.map(output => output.id)].join(' ')}>
     <details className={`pi-tool-step pi-web-tool-card${shell ? ' is-shell' : ''}${failed ? ' is-error' : receipt?.tone === 'neutral' ? ' is-neutral' : receipt?.tone === 'warning' ? ' is-warning' : ''}`} open={open} onToggle={event => {
       if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLDetailsElement) || event.currentTarget.open === open) return;
@@ -417,7 +417,33 @@ function TurnProcess({turn, focusId, children, preferOpen = false}: {turn: Execu
   </details>;
 }
 
-export function MessageList({ messages, pending, empty, footer, footerVersion, userLabel = '你', history, presentation = 'chat', older, live, focusRecord, onRecordUnavailable }: { onRecordUnavailable?: (id: string) => void; focusRecord?: {id: string; version: number}; live?: ExecutionLive; presentation?: 'chat' | 'execution'; messages: Message[]; pending?: boolean; empty?: ReactNode; footer?: ReactNode; footerVersion?: string | null; userLabel?: string; history?: HistoryReader; older?: OlderHistory }) {
+function routerReplyDrafts(row: TranscriptItem): {key: string; text: string; position?: number}[] {
+  if (row.kind !== 'tool') return [];
+  const call = row.call, result = row.results.at(-1);
+  if (!wholeToolMessage(call) || call.toolName !== 'StructuredOutput' || !call.nativeTool
+    || call.detailState || call.redacted || result?.isError !== false || result.transient || toolState(row) !== 'completed') return [];
+  const input = parsePublicObject(call.text);
+  if (!input) return [];
+  const reply = (value: unknown) => objectValue(value) && value.action === 'reply'
+    && typeof value.text === 'string' && value.text.trim() ? value.text : undefined;
+  const direct = reply(input);
+  if (direct) return [{key: call.id, text: direct}];
+  if (!Array.isArray(input.decisions) || (input.action !== 'batch' && !(input.action === 'reply'
+    && input.decisions.length === 1 && input.decisions[0]?.position === 1))) return [];
+  return input.decisions.flatMap((entry: unknown, index: number) => {
+    const text = objectValue(entry) && reply(entry.decision);
+    return text && objectValue(entry) && typeof entry.position === 'number'
+      ? [{key: call.id + ':' + index, text, position: entry.position}] : [];
+  });
+}
+
+function RouterReplyDraft({text, position}: {text: string; position?: number}) {
+  return <article className="message message-assistant router-reply-draft" aria-label={'回复草稿' + (position !== undefined ? ' · 第 ' + position + ' 条' : '')}>
+    <div className="message-body"><Markdown text={text} /></div>
+  </article>;
+}
+
+export function MessageList({ messages, pending, empty, footer, footerVersion, userLabel = '你', history, presentation = 'chat', showRouterDrafts, older, live, focusRecord, onRecordUnavailable }: { onRecordUnavailable?: (id: string) => void; focusRecord?: {id: string; version: number}; live?: ExecutionLive; presentation?: 'chat' | 'execution'; showRouterDrafts?: boolean; messages: Message[]; pending?: boolean; empty?: ReactNode; footer?: ReactNode; footerVersion?: string | null; userLabel?: string; history?: HistoryReader; older?: OlderHistory }) {
   const disclosures = useRef(new Map<string, boolean>()).current;
   const brand = useAssistantBrand();
   const compact = presentation === 'execution';
@@ -562,7 +588,9 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
           <div>{message.text}</div>
         </article>;
         if (compact && message.kind === 'compaction') return <CompactionRecord key={key} message={message} history={history} onUnavailable={() => onRecordUnavailable?.(message.id)} />;
-        const timestamp = compact && message.createdAt && ['source','instruction','task-result','router-reply'].includes(message.kind || '')
+        const isPlainMessage = (message.role === 'user' || message.role === 'assistant') && (!message.kind || message.kind === 'message');
+        const timestamp = compact && message.createdAt && !message.transient
+          && (isPlainMessage || ['source','instruction','task-result','router-reply'].includes(message.kind || ''))
           ? <time className="execution-message-time" dateTime={message.createdAt}>{dateTime(message.createdAt)}</time> : null;
         const origin = message.originLabel && <div className="router-message-origin"><span title={message.originLabel}>{message.originLabel}</span></div>;
         return <article data-message-id={message.id} className={`message message-${message.role}${['scheduled-trigger','router-trigger','peer-handoff'].includes(message.kind || '') ? ' message-scheduled' : message.kind === 'task-result' || message.kind === 'router-reply' ? ' execution-result' : ''}${message.transient ? ' pi-live-message' : ''}${message.transient && live?.active && ((message.kind === 'thinking' && live.phase === 'thinking') || (message.kind !== 'thinking' && live.phase === 'text')) ? ' pi-model-streaming' : ''}`} key={key}>
@@ -594,10 +622,17 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
         : '向上滚动载入更早记录' : '已到当前上下文的开始'}</div>}
       {!hasDisplayMessages ? (live?.active || live?.notice ? null : empty ?? <EmptyState title="暂无消息" />) : turns.map(turn => turn.kind === 'standalone'
         ? renderItem(turn.row, turn.row.kind === 'message' ? turn.row.message.id : turn.row.id)
-        : <TurnProcess key={`process:${turn.id}`} turn={turn} focusId={focusRecord?.id}
+        // Plain assistant text is a transcript entry, not a tool disclosure.
+        : compact && turn.rows.every(row => row.kind === 'message' && row.message.role === 'assistant'
+          && (!row.message.kind || row.message.kind === 'message'))
+          ? turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))
+        : <Fragment key={`process:${turn.id}`}>
+          <TurnProcess turn={turn} focusId={focusRecord?.id}
           preferOpen={!compact && turn.rows.some(row => row.kind === 'tool' && (defaultToolOpen(row, disclosures) || ['error','failed'].includes(toolState(row))))}>
           {() => turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))}
-        </TurnProcess>)}
+        </TurnProcess>
+          {showRouterDrafts && turn.rows.flatMap(routerReplyDrafts).map(({key, ...draft}) => <RouterReplyDraft key={key} {...draft} />)}
+        </Fragment>)}
       {(live?.notice || live?.active && !(live.phase === 'thinking' && messages.some(message => message.transient && message.kind === 'thinking') || live.phase === 'tool' && messages.some(message => message.role === 'tool' && message.status === 'running'))) && <LivePhase live={live} />}
       {pending && <div className="thinking" role="status"><span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>Bot 正在处理，完成后会更新回复</div>}
       {footer}
