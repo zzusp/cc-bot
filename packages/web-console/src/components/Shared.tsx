@@ -417,7 +417,7 @@ function TurnProcess({turn, focusId, children, preferOpen = false}: {turn: Execu
   </details>;
 }
 
-type StructuredTranscriptText = {key: string; text: string; kind: 'reply' | 'wait'; position?: number};
+type StructuredTranscriptText = {key: string; text: string; kind: 'reply' | 'wait' | 'blocked'; position?: number};
 
 function structuredTranscriptText(row: TranscriptItem, showReply: boolean): StructuredTranscriptText[] {
   if (row.kind !== 'tool') return [];
@@ -430,9 +430,9 @@ function structuredTranscriptText(row: TranscriptItem, showReply: boolean): Stru
     if (!objectValue(value)) return undefined;
     if (showReply && value.action === 'reply' && typeof value.text === 'string' && value.text.trim())
       return {text: value.text, kind: 'reply'};
-    if (objectValue(value.decision) && value.decision.kind === 'wait') {
+    if (objectValue(value.decision) && (value.decision.kind === 'wait' || value.decision.kind === 'blocked')) {
       const text = value.decision.reason;
-      if (typeof text === 'string' && text.trim()) return {text, kind: 'wait'};
+      if (typeof text === 'string' && text.trim()) return {text, kind: value.decision.kind};
     }
   };
   const direct = content(input);
@@ -447,8 +447,8 @@ function structuredTranscriptText(row: TranscriptItem, showReply: boolean): Stru
 }
 
 function StructuredTranscriptMessage({text, kind, position}: Omit<StructuredTranscriptText, 'key'>) {
-  return <article className={'message message-assistant ' + (kind === 'reply' ? 'router-reply-draft' : 'structured-wait-message')}
-    aria-label={(kind === 'reply' ? '回复草稿' : '等待决定') + (position !== undefined ? ' · 第 ' + position + ' 条' : '')}>
+  return <article className={'message message-assistant ' + (kind === 'reply' ? 'router-reply-draft' : 'structured-' + kind + '-message')}
+    aria-label={(kind === 'reply' ? '回复草稿' : kind === 'wait' ? '等待决定' : '阻塞原因') + (position !== undefined ? ' · 第 ' + position + ' 条' : '')}>
     <div className="message-body"><Markdown text={text} /></div>
   </article>;
 }
