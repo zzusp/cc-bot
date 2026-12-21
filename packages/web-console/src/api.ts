@@ -254,7 +254,7 @@ export function operationErrorText(error: unknown) {
     ? '无法确认操作结果，请先核对当前状态；不会自动重试。' : text;
 }
 
-export type ModelRole = 'router'|'control'|'review'|'task';
+export type ModelRole = 'router'|'review'|'task';
 export interface RoleModelSelection {provider:string;model:string;reasoningEffort?:string}
 export interface RoleModelState {
  role:ModelRole;editable?:boolean;saved:RoleModelSelection;savedExplicit:boolean;running:RoleModelSelection;nextStart:RoleModelSelection|null;environmentError?:boolean;

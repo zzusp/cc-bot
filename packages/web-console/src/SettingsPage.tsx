@@ -25,7 +25,7 @@ const sections = [
  {id:'deployment',label:'部署信息',icon:RiServerLine},
 ] as const;
 type Section = typeof sections[number]['id'];
-const roleOrder = {router:0, task:1, review:2, control:3};
+const roleOrder = {router:0, task:1, review:2};
 
 const preventCompositionSubmit=(event:KeyboardEvent<HTMLFormElement>)=>{if(event.key==='Enter'&&(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229))event.preventDefault()};
 

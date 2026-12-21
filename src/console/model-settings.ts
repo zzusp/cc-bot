@@ -5,14 +5,15 @@ import { join } from "node:path";
 import type { Role, SessionOptions } from "../runtime.ts";
 import { revisionOf, webError } from "./web.ts";
 
-const roles = { router: "router", control: "control", review: "review", task: "work" } as const;
+const roles = { router: "router", review: "review", task: "work" } as const;
 type RoleName = keyof typeof roles;
 const supported = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = typeof supported[number];
 type Selection = { provider: string; model: string; reasoningEffort?: Effort };
 type Model = { id: string; name: string | null; input: ("text" | "image")[] | null; contextWindow?: number | null; efforts: false | Record<string,string | null> | null };
 type Provider = { id: string; api?: "openai-completions"; useDefaultApi?: boolean; endpoint: string; secret?: string | null; models: Model[] };
-type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName, Selection>> };
+// Keep any older Control selection on disk for rollback, but do not use it for routing or active references.
+type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName | "control", Selection>> };
 
 const invalid = () => webError(400, "SETTINGS_INPUT_INVALID");
 const effortSet = new Set<string>(supported);
@@ -60,7 +61,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     if (!route.models.some(m => m.id === bridgeModel)) route.models.push(entry(modelName(bridgeModel)));
     if (!existing) saved.providers.push(route);
   } else if (existing?.api) {
-    if (Object.values(saved.roles).some(role => role.provider === bridgeId))
+    if ((Object.keys(roles) as RoleName[]).some(role => saved.roles[role]?.provider === bridgeId))
       throw new Error("A saved role still requires the OpenAI bridge");
     saved.providers = saved.providers.filter(p => p !== existing);
   }
@@ -232,5 +233,5 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     return {ok:true,state:secretState(getProvider(saved,id)!)};
   }
   const knownSecrets = () => [...new Set([saved,running].flatMap(c=>c.providers.flatMap(p=>auth(p)?.value??[])))];
-  return { project,catalog,saveCatalog,saveProvider,saveRole,saveSecret,knownSecrets,forRole: (r: Role) => runtime(running,r==="work"?"task":r) };
+  return { project,catalog,saveCatalog,saveProvider,saveRole,saveSecret,knownSecrets,forRole: (r: Role) => runtime(running,r==="work"?"task":r==="control"?"router":r) };
 }

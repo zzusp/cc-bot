@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtemp,rm,readFile} from "node:fs/promises";
+import {mkdtemp,rm,readFile,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
@@ -7,7 +7,7 @@ import {openModelSettings} from "../src/console/model-settings.ts";
 import {createWebSettings} from "../src/console/web-settings.ts";
 import {createWebAPI} from "../src/console/web-api.ts";
 
-test("model settings persist route credentials and four role assignments; activation is on restart", async t=>{
+test("model settings persist route credentials and role assignments; activation is on restart", async t=>{
   const dataDir=await mkdtemp(join(tmpdir(),"cc-model-settings-"));
   t.after(()=>rm(dataDir,{recursive:true,force:true}));
   const oldKey="fixture-primary-original-key", nextKey="fixture-secondary-current-key";
@@ -18,20 +18,21 @@ test("model settings persist route credentials and four role assignments; activa
   const ver=()=>web.project().modelVersion;
   const startup=web.project();
   assert.equal(startup.model.contextWindow,472000);
-  assert.deepEqual(startup.roleModels.roles.map(r=>r.role),["router","control","review","task"]);
+  assert.deepEqual(startup.roleModels.roles.map(r=>r.role),["router","review","task"]);
   assert.equal(store.forRole("router").env?.ANTHROPIC_AUTH_TOKEN,oldKey);
   await api("/settings/provider",{provider:"fixture-2",api:"anthropic-messages",action:"create",model:"fast",baseURL:"https://secondary.example.test/api",expectedVersion:ver()});
   await api("/settings/model-catalog",{provider:"fixture-2",action:"edit",id:"fast",model:"fast",name:"Fast",reasoningEfforts:{low:null},expectedVersion:ver()});
   await api("/settings/secrets/model",{provider:"fixture-2",action:"replace",value:nextKey,confirm:true,expectedVersion:ver()});
   const previous=ver();
-  await api("/settings/role-model",{role:"control",provider:"fixture-2",model:"fast",reasoningEffort:"low",expectedVersion:ver()});
+  await api("/settings/role-model",{role:"router",provider:"fixture-2",model:"fast",reasoningEffort:"low",expectedVersion:ver()});
   await assert.rejects(api("/settings/role-model",{role:"review",provider:"fixture-2",model:"fast",expectedVersion:previous}),/SETTINGS_VERSION_CONFLICT/);
   await api("/settings/role-model",{role:"review",provider:"fixture-2",model:"fast",expectedVersion:ver()});
   assert.equal(store.forRole("control").model,"original");
-  assert.equal(web.project().roleModels.roles.find(x=>x.role==="control")?.restartRequired,true);
+  assert.equal(web.project().roleModels.roles.find(x=>x.role==="router")?.restartRequired,true);
   assert.doesNotMatch(JSON.stringify(await api("/settings/model-catalog")),/fixture-(?:primary|secondary)/);
   const restarted=openModelSettings(dataDir,env);
-  assert.equal(restarted.forRole("router").model,"original");
+  assert.equal(restarted.forRole("router").model,"fast");
+  assert.deepEqual(restarted.forRole("control"),restarted.forRole("router"));
   assert.equal(restarted.forRole("work").model,"original");
   assert.equal(restarted.forRole("control").effort,"low");
   assert.equal(restarted.forRole("control").env?.ANTHROPIC_API_KEY,nextKey);
@@ -41,6 +42,28 @@ test("model settings persist route credentials and four role assignments; activa
   assert.doesNotMatch(await readFile(join(dataDir,"credentials.model-settings.json"),"utf8"),new RegExp(oldKey));
   await restarted.saveProvider({provider:"fixture-2",baseURL:"https://different.example.test",expectedVersion:restarted.project().modelVersion});
   assert.equal(openModelSettings(dataDir,env).forRole("control").env?.ANTHROPIC_API_KEY,undefined);
+});
+
+test("an old Control selection does not override Router or keep a retired bridge active", async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cc-retired-control-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,"credentials.model-settings.json");
+  const data={
+    version:"legacy",
+    providers:[
+      {id:"claude",endpoint:"",models:[{id:"router-model",name:null,input:null,efforts:{low:null}}]},
+      {id:"openai-chat",api:"openai-completions",endpoint:"https://unused.example.test",models:[]}
+    ],
+    roles:{router:{provider:"claude",model:"router-model",reasoningEffort:"low"},control:{provider:"openai-chat",model:"old-model"}}
+  };
+  await writeFile(file,JSON.stringify(data));
+  const settings=openModelSettings(dir,{});
+  assert.deepEqual(settings.forRole("control"),settings.forRole("router"));
+  assert.equal(settings.forRole("control").model,"router-model");
+  assert.deepEqual(settings.project().roleModels.roles.map(r=>r.role),["router","review","task"]);
+  assert.deepEqual(settings.catalog().providers.map(p=>p.provider),["claude"]);
+  await assert.rejects(settings.saveRole({role:"control",provider:"claude",model:"router-model",expectedVersion:settings.catalog().version}),/SETTINGS_INPUT_INVALID/);
+  assert.equal(await readFile(file,"utf8"),JSON.stringify(data));
 });
 
 test("adds a text and image model with custom effort from both catalog forms", async t => {
@@ -69,7 +92,7 @@ test("context window is saved per model and becomes the selected role's effectiv
   const store=openModelSettings(dataDir,env);
   const edit=(fields:Record<string,unknown>)=>store.saveCatalog({provider:"claude",expectedVersion:store.catalog().version,...fields});
   await edit({action:"add",model:"other-model",contextWindow:100000});
-  await store.saveRole({role:"control",provider:"claude",model:"other-model",expectedVersion:store.catalog().version});
+  await store.saveRole({role:"task",provider:"claude",model:"other-model",expectedVersion:store.catalog().version});
   await edit({action:"edit",id:"default-router",model:"default-router",contextWindow:272000});
   assert.equal(store.catalog().providers[0]?.models.find(m=>m.id==="default-router")?.configuredContextWindow,272000);
   assert.equal(store.project().model.contextWindow,472000);
@@ -79,7 +102,7 @@ test("context window is saved per model and becomes the selected role's effectiv
   const reopened=openModelSettings(dataDir,env);
   assert.equal(reopened.project().model.contextWindow,272000);
   assert.equal(reopened.forRole("router").env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW,"272000");
-  assert.equal(reopened.forRole("control").env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW,"100000");
+  assert.equal(reopened.forRole("control").env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW,"272000");
   assert.equal(reopened.project().restartRequired,false);
   await reopened.saveCatalog({action:"edit",provider:"claude",id:"default-router",model:"default-router",contextWindow:null,expectedVersion:reopened.catalog().version});
   assert.equal(openModelSettings(dataDir,env).project().model.contextWindow,472000);
@@ -151,7 +174,7 @@ test("removing the bridge requires releasing explicit role references, not delet
   const store=openModelSettings(dir,bridged);
   await store.saveRole({role:"router",provider:"openai-chat",model:"chat",expectedVersion:store.catalog().version});
   assert.throws(()=>openModelSettings(dir,original),/OpenAI/);
-  for (const role of ["router","control","review","task"]) {
+  for (const role of ["router","review","task"]) {
     await store.saveRole({role,provider:"claude",model:"original",expectedVersion:store.catalog().version});
   }
   const restarted=openModelSettings(dir,bridged);

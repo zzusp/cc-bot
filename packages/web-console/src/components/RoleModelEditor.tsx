@@ -4,8 +4,8 @@ import {api, ApiError, errorText, type RoleModelCatalog, type RoleModelSelection
 import {Badge, Button} from './BoardPrimitives';
 import {Confirm} from './ConfirmDialog';
 
-const labels = {router:'Router',control:'Control',review:'Reviewer',task:'Lead'};
-const responsibilities = {router:'收消息、判断要直接回还是交办，负责对外发送。',task:'负责把任务推进到完成，决定下一步并协调团队。',review:'审核任务结果和对外回复（含 Router 直回），也用于后台记忆提炼。',control:'协助 Lead 做任务内的核查和协调。'};
+const labels = {router:'Router',review:'Reviewer',task:'Lead'};
+const responsibilities = {router:'收消息、判断要直接回还是交办，负责对外发送。Router 发起的查证会话沿用这里的模型。',task:'负责把任务推进到完成，决定下一步并协调团队。',review:'审核任务结果和对外回复（含 Router 直回），也用于后台记忆提炼。'};
 const effortLabels:Record<string,string> = {'model-default':'模型默认',off:'关闭',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'};
 const sourceLabels:Record<string,string> = {process:'进程环境', 'project-env':'安装环境文件', 'user-env':'用户环境文件',environment:'启动环境'};
 const describe = (selection:RoleModelSelection) => `${selection.provider} / ${selection.model||'SDK 默认'} · ${effortLabels[selection.reasoningEffort??'model-default']??selection.reasoningEffort}`;
