@@ -2,7 +2,7 @@ import {BoardSelect} from './components/BoardSelect';
 import {DeploymentInfo} from './components/DeploymentInfo';
 import {ReadErrorVisibility} from './components/ReadErrors';
 import {useCallback, useEffect, useRef, useState, type KeyboardEvent} from 'react';
-import {api, operationErrorText, type OperatorSettings} from './api';
+import {api, ApiError, operationErrorText, type OperatorSettings} from './api';
 import {useResource} from './hooks';
 import {Button,IconButton} from './components/BoardPrimitives';
 import {Loading, Notice} from './components/Shared';
@@ -30,12 +30,12 @@ const roleOrder = {router:0, task:1, review:2, control:3};
 const preventCompositionSubmit=(event:KeyboardEvent<HTMLFormElement>)=>{if(event.key==='Enter'&&(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229))event.preventDefault()};
 
 function Configuration({data,refresh,onReload,reloading,onStateChange}: {onStateChange:(key:string,dirty:boolean,busy:boolean)=>void;data:OperatorSettings;refresh:()=>void;onReload:()=>void;reloading:boolean}) {
- const [name,setName]=useState(data.appearance.name),[icon,setIcon]=useState(data.appearance.icon),[busy,setBusy]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
+ const [name,setName]=useState(data.appearance.name),[icon,setIcon]=useState(data.appearance.icon),[busy,setBusy]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState(''),[conflict,setConflict]=useState(false);
  useEffect(()=>{setName(data.appearance.name);setIcon(data.appearance.icon)},[data.version]);
  useEffect(()=>onStateChange('appearance',name!==data.appearance.name||icon!==data.appearance.icon,busy),[name,icon,data.appearance.name,data.appearance.icon,busy,onStateChange]);
- const save=async()=>{if(busy)return;setBusy(true);setError('');setFeedback('');try{await api('/settings/appearance',{method:'PUT',body:{expectedVersion:data.version,name,icon}});setFeedback('外观已保存。');refresh();window.dispatchEvent(new Event('night-settings-updated'))}catch(error){setError(operationErrorText(error))}finally{setBusy(false)}};
+ const save=async()=>{if(busy)return;setBusy(true);setError('');setFeedback('');setConflict(false);try{await api('/settings/appearance',{method:'PUT',body:{expectedVersion:data.version,name,icon}});setFeedback('外观已保存。');refresh();window.dispatchEvent(new Event('night-settings-updated'))}catch(error){setError(operationErrorText(error));setConflict(error instanceof ApiError&&error.code==='SETTINGS_VERSION_CONFLICT')}finally{setBusy(false)}};
  return <>
-  <section className="settings-card"><div className="settings-card-heading"><h2>助手外观</h2><Button variant="secondary" onClick={onReload} disabled={reloading} busy={reloading}>重新读取设置</Button></div><form noValidate onKeyDown={preventCompositionSubmit} onSubmit={event=>{event.preventDefault();if(!name.trim()){setError('请输入助手名称。');document.getElementById('assistant-name')?.focus();return}void save()}}><label htmlFor="assistant-name">显示名称</label><input id="assistant-name" maxLength={64} value={name} disabled={busy} onChange={event=>setName(event.target.value)}/><label htmlFor="assistant-icon">助手图标</label><BoardSelect id="assistant-icon" value={icon} disabled={busy} onChange={event=>setIcon(event.target.value as typeof icon)}><option value="moon">月亮</option><option value="star">星光</option><option value="robot">机器人</option><option value="leaf">叶片</option></BoardSelect><Button type="submit" variant="primary" disabled={busy} busy={busy}>保存外观</Button><p role="alert" hidden={!error}>{error}</p><p role="status" hidden={!feedback}>{feedback}</p></form></section>
+  <section className="settings-card"><div className="settings-card-heading"><h2>助手外观</h2></div><form noValidate onKeyDown={preventCompositionSubmit} onSubmit={event=>{event.preventDefault();if(!name.trim()){setError('请输入助手名称。');document.getElementById('assistant-name')?.focus();return}void save()}}><label htmlFor="assistant-name">显示名称</label><input id="assistant-name" maxLength={64} value={name} disabled={busy} onChange={event=>setName(event.target.value)}/><label htmlFor="assistant-icon">助手图标</label><BoardSelect id="assistant-icon" value={icon} disabled={busy} onChange={event=>setIcon(event.target.value as typeof icon)}><option value="moon">月亮</option><option value="star">星光</option><option value="robot">机器人</option><option value="leaf">叶片</option></BoardSelect><Button type="submit" variant="primary" disabled={busy} busy={busy}>保存外观</Button><p role="alert" hidden={!error}>{error}</p>{conflict&&<Button variant="secondary" onClick={onReload} disabled={reloading} busy={reloading}>载入最新外观设置</Button>}<p role="status" hidden={!feedback}>{feedback}</p></form></section>
  </>;
 }
 
@@ -83,7 +83,6 @@ export default function SettingsPage({onClose,registerClose}:{onClose?:()=>void;
     </div></aside>
     <div className="settings-panels" ref={panels}>
      <div role="tabpanel" id="settings-panel-models" aria-labelledby="settings-tab-models" hidden={section!=='models'} tabIndex={0}><ReadErrorVisibility active={section==='models'}>
-      {query.data.model.contextWindow != null && <p className="muted">SDK 配置窗口（不是供应商上限）：{query.data.model.contextWindow.toLocaleString('zh-CN')} tokens</p>}
       <ModelCatalogEditor key={`catalog-${refreshKey}`} settingsVersion={query.data.modelVersion??query.data.version} defaultProvider={query.data.model.provider} onSaved={query.refresh} onStateChange={onRoleState}/>
      </ReadErrorVisibility></div>
      <div role="tabpanel" id="settings-panel-roles" aria-labelledby="settings-tab-roles" hidden={section!=='roles'} tabIndex={0}><ReadErrorVisibility active={section==='roles'}>

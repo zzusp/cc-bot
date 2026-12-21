@@ -116,7 +116,6 @@ export function TaskDetail({ id, headerTools, railTarget }: { id: string; header
         </div>
         {showTaskRecord && <section id={recordId} className="task-record-view" aria-label="TASK.md" tabIndex={0}>
           <div className="task-record-content">
-            <h2 className="task-record-name">TASK.md</h2>
             {query.error ? <p className="muted">暂时无法读取任务记录。</p> :
               record.error ? <Notice error={record.error} onRetry={record.refresh} message="任务记录读取失败" /> :
               !record.data ? <Loading>正在读取 TASK.md…</Loading> :

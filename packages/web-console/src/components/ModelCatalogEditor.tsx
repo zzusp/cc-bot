@@ -1,8 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, ApiError, errorText, type ModelCatalog, type ModelCatalogEntry, type ModelCatalogSaved, type ModelReasoningCapabilities, type ModelInput} from '../api';
 import {useResource} from '../hooks';
-import {Badge, Button, IconButton, Spinner} from './BoardPrimitives';
-import {RiRefreshLine} from '@remixicon/react';
+import {Badge, Button} from './BoardPrimitives';
 import {BoardSelect} from './BoardSelect';
 import {Confirm} from './ConfirmDialog';
 import {Loading, Notice} from './Shared';
@@ -86,9 +85,8 @@ export function ModelCatalogEditor({settingsVersion,defaultProvider,onSaved,onSt
   setSaveConfirmation({contextWindow,action:draft.originalId?'edit':'add',provider:providerId,...draft.originalId?{id:draft.originalId}:{},model:draft.model,name:draft.name.trim(),input:draft.input==='model-default'?null:draft.input.split(',') as ModelInput[],reasoningEfforts:draft.reasoningEfforts,expectedVersion:draft.version});
  };
  return <section className="settings-card model-catalog" aria-labelledby="provider-settings-title">
-  <div className="settings-card-heading"><h2 id="provider-settings-title">模型与 API</h2><IconButton label="重新读取配置" disabled={busy||connectionBusy||query.loading} aria-busy={query.loading||undefined} onClick={()=>{if(draft||locked||connectionDirty||connectionLocked||creating)setResetConfirmation(true);else reset()}}>{query.loading?<Spinner/>:<RiRefreshLine size={16}/>}</IconButton></div>
+  <div className="settings-card-heading"><h2 id="provider-settings-title">模型与 API</h2></div>
   {query.error&&<Notice read error={query.error} onRetry={busy?undefined:query.refresh}/>}
-  {managed&&<p>这里显示当前运行的 Claude Agent SDK 配置。模型、连接和凭据由启动环境管理，不能从网页更改。</p>}
   {query.loading&&!query.data?<Loading/>:!unavailable&&query.data?<>
    {!creating&&query.data.providers.length?<>
     <div className="provider-selector"><div className="provider-selector-label"><label htmlFor="catalog-provider">模型路由</label>{providerId===defaultProvider&&<Badge>默认路由</Badge>}</div><div className="provider-selector-controls"><BoardSelect id="catalog-provider" value={providerId} disabled={disabled||!!draft} onChange={event=>{setConnectionKey(value=>value+1);setConnectionStates({});setProviderId(event.target.value);setFilter('');setPage(0);setError('');setFeedback('')}}>{query.data.providers.map(row=><option key={row.provider} value={row.provider}>{row.name===row.provider?row.provider:`${row.name} (${row.provider})`}</option>)}</BoardSelect><Button disabled={disabled||!!draft} onClick={()=>{setCreating(true);setConnectionKey(value=>value+1);setConnectionStates({})}}>添加路由</Button></div></div>
@@ -117,6 +115,7 @@ export function ModelCatalogEditor({settingsVersion,defaultProvider,onSaved,onSt
   </>:null}
   {stale&&!locked&&<p role="alert">设置已变化，草稿未被覆盖。请重新读取模型列表后再编辑。</p>}
   {error&&<p className="field-error" role="alert">{error}</p>}{feedback&&<p role="status">{feedback}</p>}
+  {(stale||locked||connectionLocked||!!pendingVersion&&!query.loading)&&<Button variant="secondary" disabled={busy||connectionBusy||query.loading} onClick={()=>{if(draft||locked||connectionDirty||connectionLocked||creating)setResetConfirmation(true);else reset()}}>核对已保存配置</Button>}
   {resetConfirmation&&<Confirm title="重新读取配置" actionLabel="替换草稿" onClose={()=>setResetConfirmation(false)} onConfirm={reset}><p>未保存的修改将被替换为已保存配置。</p></Confirm>}
   {remove&&<Confirm title="删除模型" actionLabel="确认删除" onClose={()=>setRemove(null)} onConfirm={()=>void save({action:'remove',provider:remove.provider,id:remove.entry.id,expectedVersion:remove.version,confirm:true})}><p>从 {remove.provider} 删除模型 {remove.entry.name}（{remove.entry.id}）。不会删除 API 凭据或历史任务；正常重启后不再可选。</p></Confirm>}
   {saveConfirmation&&<Confirm title="保存模型" onClose={()=>setSaveConfirmation(null)} onConfirm={()=>void save(saveConfirmation)}><p>在 {providerId} 中{saveConfirmation.action==='add'?'添加':'保存'}模型 {saveConfirmation.model}。共用此路由现有 API 地址与凭据，不会调用模型验证。输入能力：{saveConfirmation.input?inputText(saveConfirmation.input):'跟随默认'}。正常重启后生效，不中断当前执行。</p></Confirm>}

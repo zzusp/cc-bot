@@ -339,7 +339,7 @@ const assignmentContinuityGuide = "Before proposing or issuing an assignment, ch
 function leadTaskRecordGuide(path: string) {
   return "Lead round opening: read the single private task continuity file at " + JSON.stringify(path) +
     " if it exists. Reconcile it with the newest requester requirements and verify the actual current state before action; this note is a clue, not proof. " +
-    "Maintain the same task TASK.md before stopping each execution round, including a wait or blocker. Record the goal and completion criterion, participants and responsibilities, meaningful changes, and current stage or next step with concise evidence pointers. " +
+    "Maintain the same task TASK.md before stopping each execution round, including a wait or blocker. Record the goal and completion criterion, participants and responsibilities, meaningful changes, and current stage or next step with concise evidence pointers. Use short Markdown paragraphs and lists where helpful so the record is easy to scan. " +
     "Update facts in place only when they change; do not add a per-round log or store credentials. Keep it out of business commits and outward replies. " +
     "Put new task files relative to this task workspace: evidence/ for necessary evidence, artifacts/ for deliverables and tmp/ for reproducible scratch files. Create directories only when needed and use descriptive names. Do not put loose files in the instance data root, shared workspace root or another task. Keep repository changes in the authorized checkout or task worktree. Keep existing file references intact.";
 }

@@ -149,6 +149,6 @@
 
 .task-workspace .task-dialogue[hidden] { display:none; }
 .task-record-view { flex:1; min-height:0; min-width:0; overflow:auto; }
-.task-record-content { max-width:800px; margin:0 auto; padding:20px clamp(16px,4vw,36px) 28px; overflow-wrap:anywhere; }
-.task-record-name { margin:0 0 16px; color:var(--board-muted); font-size:12px; font-weight:600; }
+.task-record-content { max-width:800px; margin:0 auto; padding:16px clamp(16px,4vw,36px) 28px; overflow-wrap:anywhere; }
+.task-record-content .markdown > :first-child { margin-block-start:0; }
 .task-record-content .markdown pre { overflow:auto; }
