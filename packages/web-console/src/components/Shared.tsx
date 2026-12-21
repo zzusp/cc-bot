@@ -417,28 +417,40 @@ function TurnProcess({turn, focusId, children, preferOpen = false}: {turn: Execu
   </details>;
 }
 
-function routerReplyDrafts(row: TranscriptItem): {key: string; text: string; position?: number}[] {
+type StructuredTranscriptText = {key: string; text: string; kind: 'reply' | 'wait'; position?: number};
+
+function structuredTranscriptText(row: TranscriptItem, showReply: boolean): StructuredTranscriptText[] {
   if (row.kind !== 'tool') return [];
   const call = row.call, result = row.results.at(-1);
   if (!wholeToolMessage(call) || call.toolName !== 'StructuredOutput' || !call.nativeTool
     || call.detailState || call.redacted || result?.isError !== false || result.transient || toolState(row) !== 'completed') return [];
   const input = parsePublicObject(call.text);
   if (!input) return [];
-  const reply = (value: unknown) => objectValue(value) && value.action === 'reply'
-    && typeof value.text === 'string' && value.text.trim() ? value.text : undefined;
-  const direct = reply(input);
-  if (direct) return [{key: call.id, text: direct}];
-  if (!Array.isArray(input.decisions) || (input.action !== 'batch' && !(input.action === 'reply'
+  const content = (value: unknown): Pick<StructuredTranscriptText, 'text' | 'kind'> | undefined => {
+    if (!objectValue(value)) return undefined;
+    if (showReply && value.action === 'reply' && typeof value.text === 'string' && value.text.trim())
+      return {text: value.text, kind: 'reply'};
+    if (objectValue(value.decision) && value.decision.kind === 'wait') {
+      const plan = objectValue(value.update) && value.update.action === 'follow_up' && objectValue(value.update.plan) ? value.update.plan : undefined;
+      const text = [...new Set([value.decision.reason, plan?.nextStep].filter((part): part is string =>
+        typeof part === 'string' && !!part.trim()))].join('\n\n');
+      if (text) return {text, kind: 'wait'};
+    }
+  };
+  const direct = content(input);
+  if (direct) return [{key: call.id, ...direct}];
+  if (!showReply || !Array.isArray(input.decisions) || (input.action !== 'batch' && !(input.action === 'reply'
     && input.decisions.length === 1 && input.decisions[0]?.position === 1))) return [];
   return input.decisions.flatMap((entry: unknown, index: number) => {
-    const text = objectValue(entry) && reply(entry.decision);
-    return text && objectValue(entry) && typeof entry.position === 'number'
-      ? [{key: call.id + ':' + index, text, position: entry.position}] : [];
+    if (!objectValue(entry) || typeof entry.position !== 'number') return [];
+    const message = content(entry.decision);
+    return message ? [{key: call.id + ':' + index, position: entry.position, ...message}] : [];
   });
 }
 
-function RouterReplyDraft({text, position}: {text: string; position?: number}) {
-  return <article className="message message-assistant router-reply-draft" aria-label={'回复草稿' + (position !== undefined ? ' · 第 ' + position + ' 条' : '')}>
+function StructuredTranscriptMessage({text, kind, position}: Omit<StructuredTranscriptText, 'key'>) {
+  return <article className={'message message-assistant ' + (kind === 'reply' ? 'router-reply-draft' : 'structured-wait-message')}
+    aria-label={(kind === 'reply' ? '回复草稿' : '等待决定') + (position !== undefined ? ' · 第 ' + position + ' 条' : '')}>
     <div className="message-body"><Markdown text={text} /></div>
   </article>;
 }
@@ -622,16 +634,12 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
         : '向上滚动载入更早记录' : '已到当前上下文的开始'}</div>}
       {!hasDisplayMessages ? (live?.active || live?.notice ? null : empty ?? <EmptyState title="暂无消息" />) : turns.map(turn => turn.kind === 'standalone'
         ? renderItem(turn.row, turn.row.kind === 'message' ? turn.row.message.id : turn.row.id)
-        // Plain assistant text is a transcript entry, not a tool disclosure.
-        : compact && turn.rows.every(row => row.kind === 'message' && row.message.role === 'assistant'
-          && (!row.message.kind || row.message.kind === 'message'))
-          ? turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))
         : <Fragment key={`process:${turn.id}`}>
           <TurnProcess turn={turn} focusId={focusRecord?.id}
           preferOpen={!compact && turn.rows.some(row => row.kind === 'tool' && (defaultToolOpen(row, disclosures) || ['error','failed'].includes(toolState(row))))}>
           {() => turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))}
         </TurnProcess>
-          {showRouterDrafts && turn.rows.flatMap(routerReplyDrafts).map(({key, ...draft}) => <RouterReplyDraft key={key} {...draft} />)}
+          {compact && turn.rows.flatMap(row => structuredTranscriptText(row, !!showRouterDrafts)).map(({key, ...message}) => <StructuredTranscriptMessage key={key} {...message} />)}
         </Fragment>)}
       {(live?.notice || live?.active && !(live.phase === 'thinking' && messages.some(message => message.transient && message.kind === 'thinking') || live.phase === 'tool' && messages.some(message => message.role === 'tool' && message.status === 'running'))) && <LivePhase live={live} />}
       {pending && <div className="thinking" role="status"><span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>Bot 正在处理，完成后会更新回复</div>}

@@ -278,3 +278,26 @@ test("a factual ledger wake does not display a Work execution instruction", asyn
   assert.doesNotMatch(page?.items[0]?.text??"",/本轮执行指令|Continue the original task/);
   assert.equal(page?.items[1]?.text,"Original user request");
 });
+
+test("execution history keeps narration outside tool groups in record order", async () => {
+  const { executionTurns } = await import("../packages/web-console/src/execution-turns.ts");
+  type Message = import("../packages/web-console/src/api.ts").Message;
+  const tool = (id: string): Message[] => [
+    {id, role:"tool", kind:"tool-call", toolName:"Read", callId:id, text:"{}"},
+    {id:id+"-result", role:"tool", kind:"tool-result", toolName:"Read", callId:id, text:"OK", isError:false}
+  ];
+  const records: Message[] = [
+    {id:"request",role:"user",text:"Check"},
+    ...tool("first"),
+    {id:"narration",role:"assistant",text:"Still checking."},
+    ...tool("second"),
+    {id:"last",role:"assistant",kind:"message",text:"No response requested."}
+  ];
+  const visible = executionTurns(records).flatMap(row =>
+    row.kind === "turn" ? [{id:"tools",count:row.toolCount,closed:row.complete}] :
+      row.row.kind === "message" ? [{id:row.row.message.id}] : []);
+  assert.deepEqual(visible,[
+    {id:"request"},{id:"tools",count:1,closed:true},{id:"narration"},
+    {id:"tools",count:1,closed:true},{id:"last"}
+  ]);
+});

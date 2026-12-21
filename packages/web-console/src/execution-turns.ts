@@ -9,7 +9,9 @@ export type ExecutionTurnRow = ExecutionTurn | { kind: 'standalone'; row: Transc
 
 const standalone = (message: Message) => ['task-result', 'router-reply', 'compaction', 'context-summary', 'run-boundary', 'router-packet-boundary', 'peer-handoff', 'reply-revision'].includes(message.kind || '');
 const interruption = (message: Message) => message.role === 'assistant' && ['error', 'failed', 'aborted', 'length'].includes(message.status || '');
-const ordinaryAnswer = (message: Message) => message.role === 'assistant' && !message.transient && (message.kind === 'message' || !message.kind) && message.status === 'stop';
+const assistantText = (message: Message) => message.role === 'assistant' && (message.kind === 'message' || !message.kind);
+const ordinaryAnswer = (message: Message) => assistantText(message) && !message.transient && message.status === 'stop';
+const settledToolStates = new Set(['completed', 'complete', 'done', 'succeeded', 'error', 'failed', 'cancelled', 'canceled', 'aborted', 'not-executed']);
 
 export function executionTurns(messages: Message[], earlierNotLoaded = false, toolsOnly = false): ExecutionTurnRow[] {
   const items = transcriptItems(messages);
@@ -35,11 +37,10 @@ export function executionTurns(messages: Message[], earlierNotLoaded = false, to
   // A conversation keeps normal messages in the timeline. Only tool runs fold;
   // their raw rows still share the execution reader's disclosure.
   if (toolsOnly) {
-    const settled = new Set(['completed', 'complete', 'done', 'succeeded', 'error', 'failed', 'cancelled', 'canceled', 'aborted', 'not-executed']);
     const rowSession = (row: TranscriptItem) => sessionOf(row.kind === 'tool' ? row.call || row.results[0] : row.message);
     const flushTools = (end?: Message) => {
       if (!rows.length) return;
-      const complete = rows.every(row => row.kind === 'tool' && settled.has(toolState(row)));
+      const complete = rows.every(row => row.kind === 'tool' && settledToolStates.has(toolState(row)));
       // Only use a measured turn boundary when the tool run and both messages
       // belong to the same session. Outputs without a visible input stay visible.
       if (!rows.some(row => row.kind === 'tool' && row.call)) {
@@ -86,6 +87,15 @@ export function executionTurns(messages: Message[], earlierNotLoaded = false, to
         // a partial suffix as a complete turn.
         anchor = message; anchored = message.role === 'user'
           || ['task-result', 'router-reply', 'reply-revision'].includes(message.kind || '');
+        continue;
+      }
+      if (assistantText(message)) {
+        // A visible model message is a timeline entry, even between tools.
+        // Close a settled tool group without treating narration as a final answer.
+        flush(rows.every(row => row.kind !== 'tool' || settledToolStates.has(toolState(row))));
+        output.push({kind:'standalone', row});
+        anchor = undefined;
+        anchored = false;
         continue;
       }
     }
