@@ -6,6 +6,8 @@ import type { ChannelAdapter } from "./channels/index.ts";
 import type { DingTalkSubscriptionConfig } from "./channels/dingtalk-subscriptions.ts";
 import { TaskLedger } from "./ledger/index.ts";
 import { openModelSettings } from "./console/model-settings.ts";
+import { ChatGPTAuth } from "./models/chatgpt-auth.ts";
+import { startChatGPTBridge } from "./models/chatgpt-responses.ts";
 import { contactFactsForTurn, openKnowledge } from "./knowledge/index.ts";
 import { reviewMemory } from "./knowledge/review.ts";
 import { SkillUsageStore } from "./knowledge/skill-usage.ts";
@@ -44,7 +46,9 @@ export async function startService(options: ServiceOptions) {
   try { skillUsage = new SkillUsageStore(join(dataDir, "skill-usage.sqlite")); }
   catch { console.error("Skill usage tracking unavailable"); }
   const knowledge = await openKnowledge(dataDir, memoryUsage, skillUsage).catch(error => { skillUsage?.close(); memoryUsage?.close(); throw error; });
-  const modelSettings = openModelSettings(dataDir, options.env, options.model);
+  const chatgptAuth = new ChatGPTAuth(dataDir);
+  const chatgptBridge = await startChatGPTBridge(chatgptAuth);
+  const modelSettings = openModelSettings(dataDir, options.env, options.model, {auth:chatgptAuth,...chatgptBridge});
   const inbox = new ChannelStore(join(dataDir, "channels.sqlite"));
   const hasLegacyAssets = options.console && await access(new URL("index.html", consoleAssets)).then(() => true, () => false);
   const adapters = hasLegacyAssets && !options.adapters.some(adapter => adapter.id === "web")
@@ -232,6 +236,8 @@ export async function startService(options: ServiceOptions) {
       await app.waitForWork();
       await app.close();
       await web?.close();
+      chatgptAuth.close();
+      await chatgptBridge.close();
       eventHistory?.close();
       skillUsage?.close();
       memoryUsage?.close();

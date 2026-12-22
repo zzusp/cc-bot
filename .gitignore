@@ -4,3 +4,6 @@ data/
 .env
 .env.*
 *.log
+
+credentials.chatgpt.json
+chatgpt-host.json

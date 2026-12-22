@@ -172,3 +172,9 @@
 .settings-principles-card textarea:focus-visible {outline:2px solid currentColor;outline-offset:2px;}
 .settings-principles-card textarea:disabled {opacity:.65;cursor:not-allowed;}
 .settings-principles-loading {min-height:190px;display:grid;place-items:center;}
+
+.chatgpt-account-settings { margin: 20px 0; padding: 14px; background: var(--board-panel); border-radius: var(--board-radius-control); display: grid; gap: 10px; }
+.chatgpt-account-settings h3,.chatgpt-account-settings p { margin: 0; }
+.chatgpt-account-settings .inline-actions { flex-wrap: wrap; }
+.chatgpt-account-settings .model-catalog-list { margin: 0; }
+.chatgpt-account-settings .model-catalog-list strong { overflow-wrap:anywhere; }

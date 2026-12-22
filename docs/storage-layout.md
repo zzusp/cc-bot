@@ -13,6 +13,7 @@
 | 数据根 `tasks.sqlite`、`channels.sqlite`、`console.sqlite`、`memory-usage.sqlite` 及各自的 `-wal` / `-shm` | 任务、收发、控制台记录、记忆统计 | 保留现行路径；不要手工删旁文件，在线备份用 SQLite 的一致性机制 |
 | 数据根 `console-materials/`、`work-log/` | 由控制台管理的附件与工作日志 | 先查引用或按该模块的保留规则处理，不混入任务临时清理 |
 | 数据根现有的控制台、渠道配置文件 | 由对应模块维护，不作为通用文件位置 | 新功能不给数据根随手加散文件；私有凭据用运行环境的授权配置，不进任务目录或 Git |
+| 数据根 `credentials.chatgpt.json`、`chatgpt-host.json` | ChatGPT 账号授权记录和实例标识 | 前者是服务端私有凭据，不进任务目录或 Git；按 [授权部署指引](chatgpt-subscription.md) 迁移，host ID 不跨实例复制 |
 | 工作根 `tasks/<任务目录>/` | 一件任务一个稳定目录，续办沿用 | 按任务状态、交付引用和保留要求归档，不按文件年龄直接删 |
 
 ## 单个任务

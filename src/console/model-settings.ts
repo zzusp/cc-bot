@@ -4,6 +4,8 @@ import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Role, SessionOptions } from "../runtime.ts";
 import { revisionOf, webError } from "./web.ts";
+import type { ChatGPTAuth } from "../models/chatgpt-auth.ts";
+export type ChatGPTSettings = { auth: ChatGPTAuth; baseURL: string; token: string };
 
 const roles = { router: "router", review: "review", task: "work" } as const;
 type RoleName = keyof typeof roles;
@@ -11,7 +13,7 @@ const supported = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = typeof supported[number];
 type Selection = { provider: string; model: string; reasoningEffort?: Effort };
 type Model = { id: string; name: string | null; input: ("text" | "image")[] | null; contextWindow?: number | null; efforts: false | Record<string,string | null> | null };
-type Provider = { id: string; api?: "openai-completions"; useDefaultApi?: boolean; endpoint: string; secret?: string | null; models: Model[] };
+type Provider = { id: string; api?: "openai-completions" | "openai-responses"; useDefaultApi?: boolean; endpoint: string; secret?: string | null; models: Model[] };
 // Keep any older Control selection on disk for rollback, but do not use it for routing or active references.
 type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName | "control", Selection>> };
 
@@ -32,7 +34,7 @@ function endpoint(value: unknown, editing: boolean): string {
 }
 const origin = (value: string) => new URL(value || "https://api.anthropic.com").origin;
 
-export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = process.env, model?: string) {
+export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = process.env, model?: string, chatgpt?: ChatGPTSettings) {
   const file = join(dataDir, "credentials.model-settings.json");
   const defaultModel = model || env.CC_BOT_MODEL || env.ANTHROPIC_MODEL || "";
   let defaultEndpoint = "";
@@ -65,15 +67,32 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       throw new Error("A saved role still requires the OpenAI bridge");
     saved.providers = saved.providers.filter(p => p !== existing);
   }
+  const profileId = (p: Provider) => p.api === "openai-responses" ? p.id.slice("chatgpt-".length) : undefined;
+  function syncChatGPT(config: Config) {
+    if (!chatgpt) return;
+    for (const account of chatgpt.auth.profiles()) {
+      const id = "chatgpt-" + account.id;
+      let p = config.providers.find(p=>p.id===id);
+      if (!p) { p={id,api:"openai-responses",endpoint:"https://api.openai.com/v1",models:[]};config.providers.push(p); }
+      // Preserve operator model metadata while using the account-specific catalog.
+      const selectedIds = Object.values(config.roles).filter(s=>s?.provider===id).map(s=>s!.model);
+      const prior=p.models;
+      p.models=account.models.map(m=>prior.find(x=>x.id===m.id)??{...entry(m.id),name:m.name});
+      // Keep previously selected models visible until the operator chooses a different one.
+      p.models.push(...prior.filter(m=>selectedIds.includes(m.id)&&!p!.models.some(x=>x.id===m.id)));
+    }
+  }
+  syncChatGPT(saved);
   // The file revision covers console edits. Include deployment inputs that can change
   // the effective catalog or routing without rewriting that file. Never hash credentials.
   const version = () => revisionOf(JSON.stringify([
-    saved.version, defaultEndpoint, defaultModel, bridgeModel, bridgeModel ? bridgeURL : undefined
+    saved.version, defaultEndpoint, defaultModel, bridgeModel, bridgeModel ? bridgeURL : undefined, chatgpt?.auth.profiles()
   ]));
   const running = structuredClone(saved);
   let queue = Promise.resolve();
   const auth = (p: Provider): {name: "ANTHROPIC_API_KEY" | "ANTHROPIC_AUTH_TOKEN"; value: string; source: string} | undefined => {
-    if (p.api) return {name:"ANTHROPIC_AUTH_TOKEN",value:bridgeToken!,source:"environment"};
+    if (p.api==="openai-responses") return chatgpt && {name:"ANTHROPIC_AUTH_TOKEN",value:chatgpt.token,source:"chatgpt-oauth"};
+    if (p.api==="openai-completions") return {name:"ANTHROPIC_AUTH_TOKEN",value:bridgeToken!,source:"environment"};
     if (p.secret === null) return;
     if (p.secret) return {name: p.id === "claude" && env.ANTHROPIC_AUTH_TOKEN ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY", value:p.secret, source:"console"};
     if (p.id !== "claude" || origin(p.endpoint) !== origin(defaultEndpoint)) return;
@@ -94,7 +113,13 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     // Preserve the existing route's deployment headers only on its original origin.
     if (p.id==="claude" && origin(p.endpoint)===origin(defaultEndpoint) && env.ANTHROPIC_CUSTOM_HEADERS)
       e.ANTHROPIC_CUSTOM_HEADERS=env.ANTHROPIC_CUSTOM_HEADERS;
-    if (p.api) e.ANTHROPIC_BASE_URL=bridgeURL;
+    if (p.api==="openai-responses") {
+      if (!chatgpt) throw new Error("ChatGPT subscription bridge is not running");
+      e.ANTHROPIC_BASE_URL=chatgpt.baseURL+"/profiles/"+profileId(p)+(s.reasoningEffort?"/effort/"+s.reasoningEffort:"");
+      // This Responses route does not provide hosted tool search; all local SDK tool schemas load normally.
+      e.ENABLE_TOOL_SEARCH="false";
+      for (const key of ["ANTHROPIC_DEFAULT_HAIKU_MODEL","ANTHROPIC_DEFAULT_SONNET_MODEL","ANTHROPIC_DEFAULT_OPUS_MODEL","ANTHROPIC_SMALL_FAST_MODEL"]) e[key]=s.model;
+    } else if (p.api) e.ANTHROPIC_BASE_URL=bridgeURL;
     else if (p.endpoint) e.ANTHROPIC_BASE_URL=p.endpoint;
     const a=auth(p);
     if (a) e[a.name]=a.value;
@@ -102,20 +127,21 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   };
   const affects = (r: RoleName) => !comparable(runtime(saved,r),runtime(running,r));
   const restart = () => (Object.keys(roles) as RoleName[]).some(affects);
-  const secretState = (p: Provider) => ({configured:!!auth(p),writable:!p.api,source:auth(p)?.source ?? "not-configured"});
+  const secretState = (p: Provider) => ({configured:p.api==="openai-responses"?!!chatgpt?.auth.profiles().find(a=>a.id===profileId(p))?.connected:!!auth(p),writable:!p.api,source:auth(p)?.source ?? "not-configured"});
   const references = (config: Config, provider: string, id: string) => [
     ...(provider==="claude"&&id===defaultModel || provider===bridgeId&&id===bridgeModel ? ["default"] : []),
     ...(Object.keys(roles) as RoleName[]).filter(role=>selection(config,role).provider===provider&&selection(config,role).model===id).map(role=>"role:"+role)
   ];
-  const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.api?"OpenAI Chat Completions":p.id==="claude"?"Claude Agent SDK":p.id,
+  const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.api==="openai-responses"?"ChatGPT 订阅 · "+(chatgpt?.auth.profiles().find(a=>a.id===profileId(p))?.email||p.id):p.api?"OpenAI Chat Completions":p.id==="claude"?"Claude Agent SDK":p.id,
     api:p.api??"anthropic-messages",useDefaultApi:p.useDefaultApi===true,baseURL:p.endpoint,baseURLConfigured:!!p.endpoint,secret:secretState(p),
     models:p.models.map(m=>({id:m.id,name:m.name??m.id,configuredName:m.name,configuredInput:m.input,input:m.input??[],
       configuredContextWindow:m.contextWindow??null,configuredReasoningEfforts:m.efforts,reasoningEfforts:m.efforts?Object.keys(m.efforts).filter(x=>effortSet.has(x)):[],
       references:references(config,p.id,m.id)}))}));
   const role = (r: RoleName) => ({role:r,editable:true,saved:selection(saved,r),savedExplicit:!!saved.roles[r],
     running:selection(running,r),nextStart:selection(saved,r),environmentOverrides:[],restartRequired:affects(r)});
-  const catalog = () => ({version:version(),editable:true,providers:entries(saved)});
+  const catalog = () => { syncChatGPT(saved);return {version:version(),editable:true,providers:entries(saved)}; };
   function project() {
+    syncChatGPT(saved);
     const route=selection(running,"router"), provider=getProvider(running,route.provider)!;
     const limit=Number(runtime(running,"router").env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
     return { modelVersion:version(), model:{...route,api:provider.api??"anthropic-messages",baseURL:provider.endpoint,
@@ -127,6 +153,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   async function change(input: Record<string,unknown>, update: (draft: Config) => void) {
     const next = queue.then(async () => {
       if (input.expectedVersion!==version()) webError(409,"SETTINGS_VERSION_CONFLICT");
+      syncChatGPT(saved);
       const draft=structuredClone(saved);
       update(draft);
       if (comparable(draft,saved)) return false;
@@ -177,6 +204,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       const p=getProvider(c,b.provider);
       if(!p) return invalid();
       const prior=p.models.find(m=>m.id===b.id);
+      if(p.api==="openai-responses"&&(b.action!=="edit"||b.model!==b.id))return invalid();
       if(b.action==="remove"){
         if(!prior || b.confirm!==true || references(c,p.id,prior.id).length) return invalid();
         p.models=p.models.filter(m=>m!==prior); return;
@@ -232,6 +260,6 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     });
     return {ok:true,state:secretState(getProvider(saved,id)!)};
   }
-  const knownSecrets = () => [...new Set([saved,running].flatMap(c=>c.providers.flatMap(p=>auth(p)?.value??[])))];
-  return { project,catalog,saveCatalog,saveProvider,saveRole,saveSecret,knownSecrets,forRole: (r: Role) => runtime(running,r==="work"?"task":r==="control"?"router":r) };
+  const knownSecrets = () => [...new Set([...([saved,running].flatMap(c=>c.providers.flatMap(p=>auth(p)?.value??[]))),...(chatgpt?.auth.knownSecrets()??[])])];
+  return { project,catalog,saveCatalog,saveProvider,saveRole,saveSecret,knownSecrets,chatgpt:chatgpt?.auth,forRole: (r: Role) => runtime(running,r==="work"?"task":r==="control"?"router":r) };
 }

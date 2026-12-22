@@ -144,7 +144,7 @@ export function buildSessionOptions({
     settingSources: [],
     settings: { autoMemoryEnabled:false,idleCompaction: false, switchModelsOnFlag: false, permissions: { deny: [
       ...secretReadRules,
-      ...["Read", "Edit", "Write", "Grep"].map(tool => tool + "(" + join(dataDir, "credentials.model-settings.json").replaceAll("\\", "/") + ")")
+      ...["credentials.model-settings.json","credentials.chatgpt.json"].flatMap(file=>["Read","Edit","Write","Grep"].map(tool=>tool+"("+join(dataDir,file).replaceAll("\\","/")+")"))
     ] } },
     ...(resources && { plugins: resources.plugins, skills: resources.skills }),
     ...(!relayOnly && resources && { additionalDirectories: resources.additionalDirectories }),

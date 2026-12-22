@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type WebAPI, webError } from "./web.ts";
 import { openModelSettings } from "./model-settings.ts";
+import { ChatGPTAuthError } from "../models/chatgpt-auth.ts";
 import type { WorkLog } from "./work-log.ts";
 
 export function createWebSettings({ dataDir, workspace, skillsDir, env, model, workLog, modelSettings }:
@@ -28,6 +29,20 @@ export function createWebSettings({ dataDir, workspace, skillsDir, env, model, w
   };
   const api: WebAPI = async ({ path, method, body }) => {
     const read = method === "GET" || method === "HEAD";
+    if (path === "/settings/chatgpt" && settings.chatgpt) {
+      if (read) return {value:settings.chatgpt.status()};
+      if (method==="PUT") {
+        const b=await body();
+        try {
+          if(b.action==="login") return {value:await settings.chatgpt.begin(typeof b.profile==="string"?b.profile:undefined)};
+          if(b.action==="models" && typeof b.profile==="string") {await settings.chatgpt.discover(b.profile);return {value:settings.chatgpt.status()};}
+          if(b.action==="logout" && typeof b.profile==="string") return {value:await settings.chatgpt.signOut(b.profile)};
+          return webError(400,"SETTINGS_INPUT_INVALID");
+        } catch(e) {
+          return webError(e instanceof ChatGPTAuthError?e.status:503,e instanceof ChatGPTAuthError?e.code:"CHATGPT_OPERATION_FAILED");
+        }
+      }
+    }
     if (path === "/settings/model-catalog") {
       if (read) return {value:settings.catalog()};
       if (method === "PUT") return {value:await settings.saveCatalog(await body())};

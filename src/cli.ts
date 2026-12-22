@@ -2,6 +2,8 @@ import type { SDKAssistantMessageError, SDKResultMessage } from "@anthropic-ai/c
 import { resolve } from "node:path";
 import { openModelSettings } from "./console/model-settings.ts";
 import { startSession } from "./runtime.ts";
+import { ChatGPTAuth } from "./models/chatgpt-auth.ts";
+import { startChatGPTBridge } from "./models/chatgpt-responses.ts";
 
 function explainGatewayFailure(errorType: string | undefined) {
   const base = process.env.ANTHROPIC_BASE_URL;
@@ -29,14 +31,17 @@ if (!prompt || args.includes("--help")) {
   let providerError: SDKAssistantMessageError | undefined;
   let result: SDKResultMessage | undefined;
   let sessionFailed = false;
+  let closeBridge: (()=>Promise<void>)|undefined;
   try {
     const dataDir = resolve(process.env.CC_BOT_DATA_DIR ?? "data");
+    const auth=new ChatGPTAuth(dataDir),bridge=await startChatGPTBridge(auth);
+    closeBridge=bridge.close;
     const session = startSession({
       role: "work",
       workspace: process.cwd(),
       dataDir,
       input: prompt,
-      ...openModelSettings(dataDir).forRole("work"),
+      ...openModelSettings(dataDir,process.env,undefined,{auth,...bridge}).forRole("work"),
       maxTurns: 4,
       abortController
     });
@@ -47,6 +52,7 @@ if (!prompt || args.includes("--help")) {
   } catch {
     sessionFailed = true;
   } finally {
+    await closeBridge?.();
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
   }
