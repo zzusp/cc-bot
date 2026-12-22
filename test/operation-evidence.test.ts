@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TaskLedger } from "../src/ledger/index.ts";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { OperationEvidence, operationCheckpoint, meetsOperationGoal } from "../src/operation-evidence.ts";
+import { OperationEvidence, operationCheckpoint } from "../src/operation-evidence.ts";
 
 test("evidence uses current native results, distinguishes tool error from missing result, and retains no arguments", () => {
   const evidence=new OperationEvidence();
@@ -24,19 +24,19 @@ test("an operation can hand off an issued challenge without claiming the request
     {id:"failed",tool:"Bash",outcome:"tool-error" as const}];
   const started=operationCheckpoint({stage:"started",nextOwner:"requester",nextStep:"Confirm in the official portal",receiptId:"provider"},receipts);
   assert.equal(started?.nextOwner,"requester");
-  assert.equal(meetsOperationGoal("verified",started),false);
-  assert.equal(meetsOperationGoal("started",started),true);
+  assert.equal(started?.stage,"started");
   assert.equal(operationCheckpoint({stage:"verified",nextOwner:"none",nextStep:"Done",receiptId:"failed"},receipts),undefined);
   assert.equal(operationCheckpoint({stage:"verified",nextOwner:"none",nextStep:"Done",receiptId:"not-observed"},receipts),undefined);
-  assert.equal(meetsOperationGoal("verified",operationCheckpoint({stage:"verified",nextOwner:"none",nextStep:"Result read back",receiptId:"provider"},receipts)),true);
+  assert.equal(operationCheckpoint({stage:"verified",nextOwner:"none",nextStep:"Result read back",receiptId:"provider"},receipts)?.stage,"verified");
 });
 
-test("after restart a task keeps the operation's next owner and cannot close as delivered early", async t => {
+test("after restart a task retains operation evidence and the independent verdict without requiring a checkpoint for delivery", async t => {
   const dir=await mkdtemp(join(tmpdir(),"cc-operation-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const path=join(dir,"tasks.sqlite");
   const ledger=new TaskLedger(path);
-  ledger.createTask({id:"external",title:"Connect external service"});
+  const source={channel:"fixture",conversationId:"room",messageId:"request"};
+  ledger.createTask({id:"external",title:"Connect external service",source});
   ledger.record("external",{kind:"operation-goal",goal:"verified"});
   ledger.record("external",{kind:"start"});
   ledger.record("external",{kind:"work-complete",id:"work",sessionId:"lead",result:"Waiting for requester",
@@ -48,8 +48,11 @@ test("after restart a task keeps the operation's next owner and cannot close as 
   try {
     assert.equal(restored.task("external")?.operationGoal,"verified");
     assert.equal(restored.task("external")?.work?.operation?.nextOwner,"requester");
-    assert.equal(restored.task("external")?.review?.finalApproved,false);
-    assert.throws(()=>restored.record("external",{kind:"delivered",receiptId:"unknown"}),/Operation outcome is not verified/);
+    assert.equal(restored.task("external")?.review?.finalApproved,true);
+    assert.throws(()=>restored.record("external",{kind:"delivered",receiptId:"unknown"}),/No confirmed reply receipt/);
+    restored.recordReceipt({id:"work:delivery",taskId:"external",source,outcome:"sent",messageId:"final",final:true,workEventId:"work"},true);
+    restored.record("external",{kind:"delivered",receiptId:"work:delivery"});
+    assert.equal(restored.task("external")?.phase,"delivered");
   } finally {restored.close();}
 });
 
@@ -66,7 +69,7 @@ test("authorization requires exact URL and user code in the same observed receip
   const checkpoint=operationCheckpoint(raw,evidence);
   assert.equal(checkpoint?.authorization?.verificationUrl,url);
   assert.equal(checkpoint?.authorization?.userCode,verificationCode);
-  assert.equal(meetsOperationGoal("started",checkpoint),false);
+  assert.equal(checkpoint?.nextOwner,"requester");
   const misformatted = {...raw,receiptId:"model-selected-wrong-call",authorization:{...raw.authorization,presentation:"private"}};
   const recovered = operationCheckpoint(misformatted,e.snapshot(misformatted));
   assert.equal(recovered?.receiptId,"official");

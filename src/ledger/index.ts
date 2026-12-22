@@ -1,7 +1,7 @@
 import { parseSettlement } from "./settlement.ts";
 import type { LeadSettlement } from "./types.ts";
 import { Learning } from "../knowledge/learning.ts";
-import { meetsOperationGoal, operationCheckpoint } from "../operation-evidence.ts";
+import { operationCheckpoint } from "../operation-evidence.ts";
 import { deliveryFulfillsRequest } from "./types.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -1024,7 +1024,7 @@ export class TaskLedger {
         task.reviewDisposition = undefined;
         if (task.operationGoal && !task.work.operation && event.accepted && event.finalApproved && event.verification?.stage === "verified")
           task.work.operation = operationCheckpoint(event.verification, task.work.toolReceipts ?? []);
-        const finalApproved = meetsOperationGoal(task.operationGoal, task.work.operation) ? event.finalApproved : false;
+        const finalApproved = event.finalApproved;
         task.review = { eventId: event.id, requirements: event.requirements, requirementEventId: task.requirementEventId, sessionId: event.sessionId, accepted: event.accepted, reason: event.reason,
           ...(event.accepted && event.artifact && { artifact: event.artifact }),
           ...(event.accepted && finalApproved !== undefined && { finalApproved }),
@@ -1062,7 +1062,6 @@ export class TaskLedger {
         task.reviewDisposition = undefined;
         return;
       case "delivered": {
-        if (!meetsOperationGoal(task.operationGoal, task.work?.operation)) throw new Error("Operation outcome is not verified for delivery");
         const receipt = this.#sentReceipt(task, event.receiptId, "reply");
         if (!task.work || task.phase !== "running" || task.candidateEventId !== task.work.eventId) {
           throw new Error("There is no work result ready for delivery");

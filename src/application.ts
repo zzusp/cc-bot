@@ -29,7 +29,7 @@ import { memoryBodyGuidance } from "./knowledge/memory-body-guidance.ts";
 import { outlineSchema, missingOutline, outlinedBeforeText, outlineCorrection, type ReplyOutline } from "./reply-outline.ts";
 import { formatRoleGuidance, formatTurn, routerPublicationPrefix, sessionMessage } from "./turn.ts";
 import { workCompletion } from "./work-result.ts";
-import { OperationEvidence, handoffFingerprint, meetsOperationGoal, operationCheckpoint, operationReportGuide, operationSummary } from "./operation-evidence.ts";
+import { OperationEvidence, handoffFingerprint, operationCheckpoint, operationReportGuide, operationSummary } from "./operation-evidence.ts";
 import { reviewAgents } from "./review/roles.ts";
 import type { RolePrinciple, Turn } from "./turn.ts";
 
@@ -341,7 +341,7 @@ const assignmentContinuityGuide = "Before proposing or issuing an assignment, ch
 function leadTaskRecordGuide(path: string) {
   return "Lead round opening: read the single private task continuity file at " + JSON.stringify(path) +
     " if it exists. Reconcile it with the newest requester requirements and verify the actual current state before action; this note is a clue, not proof. " +
-    "Maintain the same task TASK.md before stopping each execution round, including a wait or blocker. Record the goal and completion criterion, participants and responsibilities, meaningful changes, and current stage or next step with concise evidence pointers. Use short Markdown paragraphs and lists where helpful so the record is easy to scan. " +
+    "Maintain the same task TASK.md before stopping each execution round, including a wait or blocker. Record the goal and completion criterion, participants and responsibilities, meaningful changes, and current stage or next step with concise evidence pointers. Use readable Markdown: separate the enduring goal and current state from history, group related information with useful headings or short lists, put important conclusions and unresolved items where a resumed Lead can find them quickly, and keep evidence references close to the facts they support. Choose the layout that fits this task; no prescribed headings or template. " +
     "Update facts in place only when they change; do not add a per-round log or store credentials. Keep it out of business commits and outward replies. " +
     "Put new task files relative to this task workspace: evidence/ for necessary evidence, artifacts/ for deliverables and tmp/ for reproducible scratch files. Create directories only when needed and use descriptive names. Do not put loose files in the instance data root, shared workspace root or another task. Keep repository changes in the authorized checkout or task worktree. Keep existing file references intact.";
 }
@@ -4276,7 +4276,7 @@ export class CCApplication {
           requirements,
           authorizationHandoffApproved: challengeCanBeApproved ? verdict.authorizationHandoffApproved === true && verdict.accepted === true : undefined,
           verification,
-          finalApproved: verdict.accepted ? meetsOperationGoal(current.operationGoal,work.operation ?? verification) ? verdict.finalApproved : false : undefined,
+          finalApproved: verdict.accepted ? verdict.finalApproved : undefined,
           requesterReply: verdict.finalApproved && verdict.requesterReply !== undefined
             ? approvedDraft(work.result, verdict) || undefined : undefined };
         const settled = dueReview ? this.ledger.recordDueReview(dueReview, reviewed) : this.ledger.record(task.id, reviewed);
@@ -4299,9 +4299,7 @@ export class CCApplication {
         return;
       }
     }
-    const verifiedReview = judged.review!;
-    const canDeliverOperation = meetsOperationGoal(judged.operationGoal,judged.work?.operation);
-    const verdict = canDeliverOperation ? verifiedReview : {...verifiedReview,finalApproved:false,requesterReply:undefined};
+    const verdict = judged.review!;
     const reviewId = verdict.eventId ?? work.eventId + ":legacy-review:" + verdict.at;
     const handoff: PeerHandoff = { taskId: task.id, sessionId: verdict.sessionId, from: "review" };
     if (!verdict.accepted) {
@@ -4434,7 +4432,7 @@ export class CCApplication {
       currentFacts: ["Latest Work report: " + work.result, "Review conclusion: " + verdict.reason,
         ...(judged.operationGoal ? ["Recorded operation goal: " + judged.operationGoal,
           "Recorded checkpoint: " + JSON.stringify(operationSummary(work.operation)),
-          ...(canDeliverOperation ? [] : ["Requested operation outcome is not established by this evidence."])] : []),
+          ...(!work.operation ? ["No current operation checkpoint is recorded; use the actual evidence and Review conclusion."] : [])] : []),
         ...(work.permissionDenials?.length ? ["Confirmed Work SDK permission denials (not approval requests): " + JSON.stringify(work.permissionDenials)] : [])],
       evidence: [
         source ? "Original message delivery reference: " + JSON.stringify(source) : describe(judged),

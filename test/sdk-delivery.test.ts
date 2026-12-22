@@ -63,7 +63,7 @@ test("actual SDK Thread Think contributes to Lead reasoning and existing reviewe
     }
     if(current.includes("lead-dispatch:"))return {type:"tool_use",id:"toolu_think_remember",name:"StructuredOutput",input:{action:"ignore"}};
     if(current.includes("toolu_think_route"))return {type:"tool_use",id:"toolu_think_route_end",name:"StructuredOutput",input:{action:"ignore"}};
-    return {type:"tool_use",id:"toolu_think_route_plan",name:"StructuredOutput",input:{action:"work",title:"Form requirement",outline:{conclusion:"好，我先看下。"},text:"好，我先看下。",instruction:original}};
+    return {type:"tool_use",id:"toolu_think_route_plan",name:"StructuredOutput",input:{action:"work",title:"Form requirement",operationGoal:"verified",outline:{conclusion:"好，我先看下。"},text:"好，我先看下。",instruction:original}};
   });
   await writeFile(join(f.workspace,"business-context.txt"),"Canonical record owns this information.");
   const {CCApplication}=await import("../src/application.ts");
@@ -80,6 +80,10 @@ test("actual SDK Thread Think contributes to Lead reasoning and existing reviewe
     const task=ledger.tasks()[0]!;
     assert.equal(task.phase,"delivered",JSON.stringify(task.interruption));
     assert.ok(thinkRead&&leadWorked&&leadUsedFinding);
+    assert.equal(task.operationGoal,"verified");
+    assert.equal(task.work?.operation,undefined,"no synthetic checkpoint is needed");
+    assert.equal(task.review?.finalApproved,true,"preserve the independent Review verdict");
+    assert.equal(ledger.receipt(task.delivery!.receiptId)?.final,true,"reuse the confirmed native receipt");
     assert.ok(task.sessions.think&&task.sessions.work&&task.sessions.review);
     assert.notEqual(task.sessions.think,task.sessions.work);assert.notEqual(task.sessions.think,task.sessions.review);
     assert.equal(delivered.filter(x=>x===final).length,1);

@@ -498,7 +498,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.ok(!sent.includes(candidate) && !sent.includes(finalReply));
       return;
     }
-    assert.equal(task.review?.finalApproved,changedAfterReview?undefined:finalAfterHelp||!blocked&&!operation,JSON.stringify({normalHandoff,phase:task.phase,work:task.work?.result,errors:app.snapshot().events?.filter(e=>e.kind==="tool.result"||e.kind==="role.complete"||e.kind==="router.delivery.received").slice(0,18).map(e=>[e.role,e.kind,e.state,e.code,e.failure]),recent:f.requests.slice(-6).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,480))}));
+    assert.equal(task.review?.finalApproved,changedAfterReview?undefined:finalAfterHelp||!blocked,JSON.stringify({normalHandoff,phase:task.phase,work:task.work?.result,errors:app.snapshot().events?.filter(e=>e.kind==="tool.result"||e.kind==="role.complete"||e.kind==="router.delivery.received").slice(0,18).map(e=>[e.role,e.kind,e.state,e.code,e.failure]),recent:f.requests.slice(-6).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,480))}));
     if(crossReport){
       assert.ok(app.snapshot().events?.some(e=>e.kind==="router.delivery.received"));
       assert.deepEqual(selectedSends,deniedReport?[]:[candidate]);

@@ -139,7 +139,7 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
           assert.ok(turn.evidence?.some(e=>e.includes("No current operation checkpoint is recorded.")));
           assert.ok(turn.evidence?.some(e=>e.includes("The original verification found an authenticated client.")));
         }
-        return result("review","",{accepted:true,reason:verified ? "Authenticated provider check passed." : "Assess the current provider check only.",finalApproved:verified || repair,
+        return result("review","",{accepted:true,reason:verified ? "Authenticated provider check passed." : "Assess the current provider check only.",finalApproved:verified,
           ...(repair && {verifiedOperation:{receiptId:verified?"verified-client":"old-client",nextStep:"Authenticated read succeeded."}})});
       }
       assert.equal(options.reviewScope,"outward");
@@ -2208,9 +2208,9 @@ test("a short unquoted account instruction resumes the uniquely matched login ta
       if(turn.message===ask){refusal++;return result("router","",{action:"reply",text:"不能使用你的个人账号"});}
       return result("router","",{action:"ignore"});
     }
-    if(o.role==="review")return result("operation-review","",{accepted:true,finalApproved:true,reason:"Fixture checks capability only"});
+    if(o.role==="review")return result("operation-review","",{accepted:true,finalApproved:false,reason:"Fixture checks capability only"});
     if(o.readOnlyProgress){
-      assert.match((turn.currentFacts??[]).join(" "),/Requested operation outcome is not established/);
+      assert.match((turn.currentFacts??[]).join(" "),/Recorded checkpoint:/);
       return result("existing-cli-lead","",{action:"close",blockedSummary:{blocker:"A private verification surface is missing.",ask:""}});
     }
     assert.equal(o.role,"work");assert.equal(o.resume,"existing-cli-lead");assert.equal(turn.task,"old-cli");assert.equal(turn.message,ask);
@@ -2565,14 +2565,14 @@ for (const informational of [true,false]) test("reply review separates an enviro
   if(!informational)assert.equal(f.ledger.tasks()[0]?.interruption?.reason,"reply-review-rejected");
 });
 
-for(const state of ["probe","waiting","verified"] as const)test("operation contract controls final delivery independently of the Review draft: "+state,async t=>{
+for(const [state, finalApproved] of [["probe",false],["waiting",false],["verified",true],["probe",true],["waiting",true]] as const)test("model review controls final delivery with optional operation evidence: "+state+"/"+finalApproved,async t=>{
   const cast=(event:object)=>event as SDKMessage;
   let outcomeReview=0;
   const f=await fixture(t,async(o,turn,observe)=>{
     if(o.role==="router")return result("router","",{action:"work",title:"Connect an external service",instruction:"Complete and verify the connection",operationGoal:"verified"});
-    if(o.role==="review"){outcomeReview++;return result("review","",{accepted:true,finalApproved:true,reason:"Fixture verdict"});}
+    if(o.role==="review"){outcomeReview++;return result("review","",{accepted:true,finalApproved,reason:"Fixture verdict"});}
     if(o.readOnlyProgress){
-      assert.match((turn.currentFacts??[]).join(" "),/Requested operation outcome is not established/);
+      assert.match((turn.currentFacts??[]).join(" "),/Recorded checkpoint:/);
       return result("original-lead","",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the named provider confirmation",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
     }
     assert.match(turn.objective,/Requested operation outcome: verified/);
@@ -2589,10 +2589,10 @@ for(const state of ["probe","waiting","verified"] as const)test("operation contr
   assert.equal(task.operationGoal,"verified");
   assert.equal(outcomeReview,1,"Lead self-check cannot bypass evidence review for an external operation");
   assert.equal(task.work?.operation?.stage,state==="probe"?undefined:state==="waiting"?"started":"verified");
-  assert.equal(task.phase,state==="verified"?"delivered":"running");
-  assert.equal(Boolean(task.followUp),state!=="verified","unfinished operation keeps a tracked next step");
-  assert.equal(task.review?.finalApproved,state==="verified");
-  assert.equal(f.sent.some(s=>s.text==="Verified connection"),state==="verified");
+  assert.equal(task.phase,finalApproved?"delivered":"running");
+  assert.equal(Boolean(task.followUp),!finalApproved,"interim model decision keeps its tracked next step");
+  assert.equal(task.review?.finalApproved,finalApproved);
+  assert.equal(f.sent.filter(s=>s.text==="Verified connection").length,finalApproved?1:0);
   assert.ok(!f.sent.some(s=>s.text.includes("operation-checkpoint")));
 });
 
