@@ -9,7 +9,7 @@ const peer = ["ListAgents", "SendMessage"] as const;
 const parallel = ["Agent", "Workflow"] as const;
 
 const coordinate = [
-  "Use native Agent for a few independent checks and native Workflow (parallel or pipeline) for larger or multi-stage evidence gathering. Combine the findings in one result.",
+  "Use native Agent for independent goals and native Workflow (parallel or pipeline) for larger or multi-stage work within your role. Combine the outcomes and findings into one result.",
   "Run independent work in parallel. Coordinate shared edits and apply conflicting changes, merges and external effects in the owning session.",
   "A Workflow launch is not its outcome. Use its native completion and distinguish verified findings from unfinished branches.",
   "To continue an unfinished read-only Workflow, resume its original SDK session. Call Workflow with the persisted scriptPath and runId from its previous Workflow tool result, passing that runId as resumeFromRunId and keeping the original args. Check which findings were reused and which reran. Never resume a refused step."
@@ -41,7 +41,7 @@ const roles = {
   },
   work: {
     tools: [...read, ...peer, ...parallel, "Write", "Edit", "Bash", "TaskStop"],
-    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. When asked to execute, report observed results or concrete blockers. A decision or instruction to do the work is not execution evidence. " + coordinate + " " + interruption
+    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. When asked to execute, report observed results or concrete blockers. A decision or instruction to do the work is not execution evidence. When planning or reassessing the task, look for independently achievable goals that can advance at the same time. Use dependencies and the current situation to decide what to do yourself, what to run in parallel, and when to add or adjust team members. When delegating, give each member an achievable goal with the context and expected outcome, not just fact-finding steps; let the member choose how to achieve it. Combine and verify their outcomes, and continue the whole task as its owner. " + coordinate + " " + interruption
   },
   review: {
     tools: [...read, ...peer, ...parallel],
