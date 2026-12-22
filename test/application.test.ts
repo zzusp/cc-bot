@@ -1525,57 +1525,50 @@ test("an interim verdict goes back to Lead decision and reuses this task's Contr
   assert.equal(router, 1);
 });
 
-for (const liveCheckRequested of [false,true]) test("Router revises a rejected draft without hiding material limitations: " + liveCheckRequested, async t => {
-  const draft="The repository says this is a task platform. I saved the platform entry and integration scope. I did not write to the platform. I could not check whether the current signed-in instance has webhooks.";
+for (const liveCheckRequested of [false,true]) test("channel delivers Router's final wording without a host review: " + liveCheckRequested, async t => {
   const expected="The repository says this is a task platform. I saved the platform entry and integration scope." +
     (liveCheckRequested ? " I could not verify whether the current instance has webhooks because I could not access its integration settings." : "");
-  let reviewed=0;
-  const f=await fixture(t,async ({role}, turn)=>{
+  let decisions=0;
+  const f=await fixture(t,async ({role, guidance})=>{
     assert.equal(role,"router");
-    if(reviewed) assert.ok(turn.currentFacts?.some(x=>x.includes("unrelated negative")));
-    return result("router","",{action:"reply",text:reviewed?expected:draft});
-  },undefined,undefined,undefined,async ({guidance},turn)=>{
-    assert.match(guidance??"", /omit defensive disclaimers/i);
-    assert.match(guidance??"", /the exact draft answers the current question for this recipient/);
-    assert.match(guidance??"", /routine readback/);
-    assert.equal(turn.message,reviewed?expected:draft);
-    reviewed++;
-    return result("reply-review","",{accepted:reviewed===2,reason:reviewed===1?"The unrelated negative hides the answer.":"Supported."});
+    assert.match(guidance??"", /review/i);
+    decisions++;
+    return result("router","",{action:"reply",text:expected});
+  },undefined,undefined,undefined,async ()=>{
+    assert.fail("A final Router reply must not be submitted for a second review by the host");
   });
   f.channels.receive(message("scope-review",liveCheckRequested ? "Learn the platform and verify webhooks on this signed-in instance." : "Learn this platform and remember how to access it."));
   await f.app.poll();
-  assert.deepEqual(f.sent,[]);
   f.app.dispatchPatrol();
   await f.app.poll();
-  assert.equal(reviewed,2);
-  assert.deepEqual(f.sent.map(i=>i.text),[expected]);
+  assert.equal(decisions,1);
+  assert.deepEqual(f.sent.map(i=>[i.replyTo,i.text]),[["scope-review",expected]]);
 });
 
-for (const scenario of ["approved", "rejected-twice", "sent", "unknown", "recalled"] as const) test("patrol resumes a rejected Router direct reply: " + scenario, async t => {
+for (const scenario of ["approved", "sent", "unknown", "recalled"] as const) test("patrol can recover a Router reply rejected by the previous release: " + scenario, async t => {
   const original = message("delivery-original", "Check this release.");
   const ask = message("delivery-question", "Does the handed-off build show the right percentiles?", original.messageId);
   const source = {channel:original.channel,conversationId:original.conversationId,messageId:original.messageId};
   const taskId = "delivered-release";
   const first = "The team received the build with the wrong values.";
-  const second = "The team's build uses mislabeled values.";
   const final = "The checked commit uses p5 and p95; the labels differ. The team's build has not been matched.";
   const finding = "The repository commit is confirmed, not the team's build.";
-  const secondFinding = "The checked revision is not the version handed to the delivery team.";
-  let routed = 0, revised = 0, reviews = 0;
+  let revised = 0, recallDecisions = 0;
   const f = await fixture(t, async ({role}, turn) => {
     assert.equal(role, "router", "do not hand the question to Lead");
-    assert.equal(turn.message, ask.text);
-    if (turn.event === "reply-revision") {
-      revised++;
-      assert.ok(turn.currentFacts?.includes("Independent finding: " + (revised===1 ? finding : secondFinding)));
-      assert.ok(turn.currentFacts?.includes("Rejected draft (not sent): " + (revised===1 ? first : second)));
-      return result("router", "", {action:"reply",text:revised===1 && scenario==="rejected-twice" ? second : final});
+    if (scenario === "recalled" && turn.message === "") {
+      assert.notEqual(turn.event,"reply-revision");
+      recallDecisions++;
+      return result("router","",{action:"ignore"});
     }
-    routed++;
-    return result("router", "", {action:"reply",taskId,text:first});
-  },undefined,undefined,undefined,async (_options,turn) => {
-    assert.equal(turn.message, (scenario==="rejected-twice" ? [first,second,final] : [first,final])[reviews++]);
-    return result("review","",{accepted:reviews === (scenario==="rejected-twice" ? 3 : 2),reason:reviews===2 ? secondFinding : finding});
+    assert.equal(turn.message, ask.text);
+    assert.equal(turn.event,"reply-revision");
+    revised++;
+    assert.ok(turn.currentFacts?.includes("Independent finding: " + finding));
+    assert.ok(turn.currentFacts?.includes("Rejected draft (not sent): " + first));
+    return result("router", "", {action:"reply",text:final});
+  },undefined,undefined,undefined,async ()=>{
+    assert.fail("Do not auto-review a recovered final Router reply");
   });
   f.ledger.createTask({id:taskId,title:"Check this release",source});
   f.ledger.record(taskId,{kind:"start"});
@@ -1587,11 +1580,12 @@ for (const scenario of ["approved", "rejected-twice", "sent", "unknown", "recall
   assert.equal(before?.phase,"delivered");
   f.channels.receive(ask);
   const lookup = () => f.channels.store.message(ask.channel, ask.conversationId, ask.messageId, true);
-  await f.app.poll();
-  await f.app.poll();
+  // Simulate an existing payload written by the previous host-managed review flow.
+  const [pending]=f.channels.nextBatch(1);
+  assert.ok(pending);
+  f.channels.store.recordFailure([pending.sequence],"failed",{draft:first,finding,taskId});
   assert.equal(lookup()?.disposition,"failed");
   assert.deepEqual(f.sent,[]);
-  assert.equal(reviews,1);
   if (scenario === "sent" || scenario === "unknown") {
     const id = createHash("sha256").update(JSON.stringify([ask.channel, ask.conversationId, ask.messageId, ask.revision])).digest("hex") + ":reply";
     f.channels.store.reserve({id,channel:ask.channel,conversationId:ask.conversationId,state:scenario});
@@ -1599,23 +1593,12 @@ for (const scenario of ["approved", "rejected-twice", "sent", "unknown", "recall
     f.channels.receive({...ask,kind:"recall",text:""});
   }
   f.app.dispatchPatrol();
-  if (scenario !== "recalled") {
-    await f.app.poll();
-    if (scenario==="rejected-twice") {
-      assert.deepEqual(f.sent,[]);
-      assert.deepEqual(f.channels.store.rejectedRouterReply(lookup()!.sequence), {draft:second,finding:secondFinding,taskId});
-    }
-    f.app.dispatchPatrol();
-    await f.app.poll();
-  }
-  if (scenario !== "recalled") {
-    f.app.dispatchPatrol();
-    await f.app.poll();
-  }
-  assert.equal(routed,1);
-  const handled = scenario === "approved" || scenario === "rejected-twice";
-  assert.equal(revised, scenario==="rejected-twice" ? 2 : handled ? 1 : 0);
-  assert.equal(reviews,revised+1);
+  await f.app.poll();
+  f.app.dispatchPatrol();
+  await f.app.poll();
+  const handled = scenario === "approved";
+  assert.equal(revised, handled ? 1 : 0);
+  assert.equal(recallDecisions, scenario === "recalled" ? 1 : 0);
   assert.deepEqual(f.sent.map(i=>[i.replyTo,i.text]), handled ? [[ask.messageId,final]] : []);
   assert.deepEqual(f.ledger.task(taskId),before,"do not reopen or change the delivered task");
   assert.equal(f.ledger.tasks().length,1);
@@ -1623,7 +1606,7 @@ for (const scenario of ["approved", "rejected-twice", "sent", "unknown", "recall
 });
 
 
-for (const next of ["reply", "work"] as const) test("Router owns the original request after review rejects an unsupported close reply: " + next, async t => {
+for (const next of ["reply", "work"] as const) test("historical unsupported close reply resumes the original Router decision: " + next, async t => {
   const original = message("booking-original", "Coordinate the test appointment.");
   const ask = message("booking-cancel", "Please cancel the test appointment as well as closing the task.", original.messageId);
   const taskId = "booking-task";
@@ -1641,8 +1624,9 @@ for (const next of ["reply", "work"] as const) test("Router owns the original re
     }
     if (role === "review") return result("lead-review", "", {accepted:true,finalApproved:false,reason:"Verified"});
     assert.equal(role,"router");
+    if (turn.message === original.text) return result("same-router", "", {action:"ignore"});
     assert.equal(turn.message, ask.text);
-    if (turn.event !== "reply-revision") return result("same-router", "", {action:"close",taskId,text:incorrect});
+    assert.equal(turn.event,"reply-revision");
     resumed++;
     assert.equal(resume,"same-router");
     assert.ok(turn.history?.some(row=>row.includes(original.text)));
@@ -1650,27 +1634,19 @@ for (const next of ["reply", "work"] as const) test("Router owns the original re
     assert.ok(turn.currentFacts?.includes("Rejected draft (not sent): " + incorrect));
     assert.ok(turn.evidence?.some(row=>row.includes('"status":"closed"')));
     return result("same-router", "", next === "work" ? {action:"work",taskId,instruction:"Cancel the appointment and verify the provider result."} : {action:"reply",text:unresolved});
-  },undefined,undefined,undefined,async (_options,turn) => {
-    if (turn.message === incorrect) {
-      assert.ok(turn.history?.includes(ask.text));
-      assert.ok(turn.history?.some(row=>row.includes(original.text)));
-      assert.ok(turn.citations?.some(row=>row.includes(ask.messageId)));
-      assert.ok(turn.evidence?.some(row=>row.includes('"status":"closed"') && row.includes("earlier-progress-receipt")));
-    }
-    return result("reply-review","", {
-      accepted:turn.message !== incorrect,
-      reason:turn.message === incorrect ? finding : "Supported"
-    });
   });
   f.channels.receive(original);
-  f.channels.acknowledge(f.channels.nextBatch(1).map(entry=>entry.sequence));
+  await f.app.poll();
   f.ledger.createTask({id:taskId,title:"Coordinate the test appointment",source:{channel:original.channel,conversationId:original.conversationId,messageId:original.messageId}});
   f.ledger.record(taskId,{kind:"start"});
   f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"booking-lead"});
   f.ledger.recordReceipt({id:"earlier-progress-receipt",taskId,source:{channel:original.channel,conversationId:original.conversationId,messageId:original.messageId},
     purpose:"reply",outcome:"sent",messageId:"earlier-progress"});
+  f.ledger.record(taskId,{kind:"close",reason:"The requester asked to close the internal task."});
   f.channels.receive(ask);
-  await f.app.poll();
+  const [pending]=f.channels.nextBatch(1);
+  assert.ok(pending);
+  f.channels.store.recordFailure([pending.sequence],"failed",{draft:incorrect,finding,taskId});
   assert.equal(f.ledger.task(taskId)?.phase,"closed");
   assert.deepEqual(f.sent,[]);
   f.app.dispatchPatrol();
@@ -2445,68 +2421,54 @@ for (const mode of ["correct", "reject", "stale", "substitute"] as const) test("
   if (mode === "reject") assert.equal(f.ledger.tasks()[0]?.interruption?.reason,"reply-review-rejected");
 });
 
-for (const accept of [true,false]) test("Router direct answers refuse reviewer substitution or rejection without creating a task: " + accept, async t => {
-  const draft = "今天可以用。";
-  const approved = "审核擅自替换的版本。";
-  let reviewed=0;
-  const f=await fixture(t,async(options)=>{
-    assert.equal(options.role,"router");
-    return result("router","",{action:"reply",text:draft});
-  },undefined, undefined, undefined,async(options,turn)=>{
-    assert.equal(options.role,"review");
-    assert.equal(options.replyReview,true);
-    assert.equal(options.resume,undefined);
-    assert.equal(turn.task,undefined);
-    assert.equal(turn.message,draft);
-    assert.match(options.guidance??"", /first person \(I or 我\)/);
-    reviewed++;
-    return result("reply-review","",{accepted:accept,text:accept?approved:"",reason:accept?"Replacement":"Unsupported claim"});
+for (const action of ["reply","ignore"] as const) test("Router's final action alone determines whether the channel replies: " + action, async t => {
+  const final = "Today it is ready.";
+  let decisions=0;
+  const f=await fixture(t,async ({role})=>{
+    assert.equal(role,"router");
+    decisions++;
+    return result("router","",action==="reply" ? {action,text:final} : {action});
+  },undefined,undefined,undefined,async()=>{
+    assert.fail("The host cannot substitute a reviewer draft for Router's final decision");
   });
-  f.channels.receive(message("direct-review","今天能用吗？"));
+  f.channels.receive(message("direct-review","Is it ready today?"));
   await f.app.poll();
-  assert.equal(reviewed,1);
+  assert.equal(decisions,1);
   assert.equal(f.ledger.tasks().length,0);
-  assert.deepEqual(f.sent,[],"neither a rejection nor an attempted replacement authorizes delivery");
+  assert.deepEqual(f.sent.map(({replyTo,text})=>[replyTo,text]),action==="reply" ? [["direct-review",final]] : []);
 });
 
-for (const draftForFollowOn of [false,true]) test("acknowledges a meaningful outcome once and still answers a new question: " + draftForFollowOn, async t => {
+test("Router acknowledges a meaningful outcome once and still answers a new question", async t => {
   const outcome = "The migration finished.", followOn = "Nothing else on that.", question = "When is the next rollout?";
   const acknowledgment = "\u597d\u7684\uff0c\u8f9b\u82e6\u4e86";
-  let reviews = 0;
+  let decisions = 0;
   const f = await fixture(t, async (options, turn) => {
     assert.equal(options.role,"router");
+    assert.match(options.guidance??"", /like a teammate/);
+    decisions++;
     if (turn.message === followOn || turn.message === question) {
       assert.ok(turn.history?.some(item => item.includes(outcome) && item.includes('"priorReplyConfirmed":true')));
     }
-    if (turn.message === followOn && !draftForFollowOn) return result("router","",{action:"ignore"});
-    return result("router","",{action:"reply",text:turn.message === outcome ? acknowledgment
-      : turn.message === followOn ? "I will stop following it." : "Tomorrow."});
-  },undefined,undefined,undefined,async (options,turn) => {
-    reviews++;
-    assert.match(options.guidance??"", /like a teammate/);
-    if (turn.message === "I will stop following it.") {
-      assert.ok(turn.history?.some(item => item.includes(outcome) && item.includes('"priorReplyConfirmed":true')));
-      return result("reply-review","",{accepted:false,text:"",reason:"No new request or conclusion",noReplyNeeded:true});
-    }
-    return result("reply-review","",{accepted:true,reason:"Fits conversation"});
+    if (turn.message === followOn) return result("router","",{action:"ignore"});
+    return result("router","",{action:"reply",text:turn.message === outcome ? acknowledgment : "Tomorrow."});
   });
   for (const [id, text] of [["outcome",outcome],["follow-on",followOn],["question",question]]) {
     f.channels.receive(message(id!,text!));
     await f.app.poll();
   }
-  assert.equal(reviews,draftForFollowOn ? 3 : 2);
+  assert.equal(decisions,3);
   assert.deepEqual(f.sent.map(({replyTo,text})=>[replyTo,text]),[["outcome",acknowledgment],["question","Tomorrow."]]);
   assert.equal(f.channels.store.pendingCount(),0);
   assert.equal(f.ledger.tasks().length,0);
 });
 
-test("Router and its reply reviewer see relevant participants in the source conversation, not another room", async t => {
+test("Router sees relevant participants in the source conversation, not another room", async t => {
   const earlier = "The release was paused pending finance approval.";
   const decision = "Finance approved the release this morning.";
   const note = "The checklist is in the release ticket.";
   const elsewhere = "Unrelated private conversation detail.";
   const question = "So can we release now?";
-  let reviewed = false;
+  let answered = false;
   const assertContext = (history: string[] | undefined) => {
     const all = (history ?? []).join("\n");
     assert.ok(all.includes(earlier) && all.includes(decision) && all.includes(note));
@@ -2518,14 +2480,11 @@ test("Router and its reply reviewer see relevant participants in the source conv
     assert.equal(options.role,"router");
     if (turn.message !== question) return result("router","",{action:"ignore"});
     assertContext(turn.history);
+    answered = true;
     assert.match(options.guidance??"", /authorized conversation history.*ask only for a decision-changing fact/);
     assert.match(options.guidance??"", /Choose one owner per message.*do not also delegate/);
     assert.match(options.guidance??"", /receipt of a draft, and confirmed outward delivery.*do not resend blindly/);
     return result("router","",{action:"reply",text:"Yes, finance approved."});
-  },undefined,undefined,undefined,async (_options,turn) => {
-    assertContext(turn.history);
-    reviewed = true;
-    return result("reply-review","",{accepted:true,text:turn.message,reason:"Consistent with the conversation"});
   });
   for(const entry of [message("paused",earlier),{...message("private",elsewhere),conversationId:"other-room"},
     {...message("approval",decision,"paused"),senderId:"finance",senderName:"Finance"},
@@ -2533,7 +2492,7 @@ test("Router and its reply reviewer see relevant participants in the source conv
     f.channels.receive(entry);
     await f.app.poll();
   }
-  assert.equal(reviewed,true);
+  assert.equal(answered,true);
   assert.deepEqual(f.sent.map(({replyTo,text})=>[replyTo,text]),[["ready","Yes, finance approved."]]);
 });
 

@@ -158,14 +158,14 @@ test("a separately sent addressed request receives the same-room screenshot and 
   assert.equal(store.pendingCount(),0);
 });
 
-for (const readable of [true, false]) test("Router direct reply review and revision use source image evidence, readable=" + readable, async t => {
+for (const readable of [true, false]) test("Router can inspect the actual attachment before submitting its final reply, readable=" + readable, async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-review-image-"));
   const workspace = dir + "-alias";
   await symlink(dir, workspace, "junction");
   t.after(async()=>{ await rm(workspace,{force:true}); });
   const store = new ChannelStore(":memory:"), ledger = new TaskLedger(":memory:");
   const sent:string[] = [];
-  let downloads=0, reviews=0;
+  let downloads=0, decisions=0;
   const channels = new ChannelGateway({store, adapters:[{
     id:"fixture",
     async receiveResource() { downloads++; return readable ? image : Buffer.from("invalid"); },
@@ -175,19 +175,13 @@ for (const readable of [true, false]) test("Router direct reply review and revis
     }
   }]});
   const app = new CCApplication({workspace,dataDir:dir,ledger,channels,run:async (options,turn)=>{
-    let output:Record<string,unknown>;
-    if (options.role === "review") {
-      reviews++;
-      if (readable) assert.deepEqual(turn.reviewImages,[{origin:"Current request",media_type:"image/gif",data:image.toString("base64")}]);
-      else {
-        assert.equal(turn.reviewImages,undefined);
-        assert.match(turn.currentFacts!.join(" "),/unsupported image/);
-      }
-      output = reviews===1 ? {accepted:false,reason:"Check visual claim"} : {accepted:true,reason:"Verified"};
-    } else {
-      assert.equal(options.role,"router");
-      output = {action:"reply",text:turn.event==="reply-revision" ? "Updated reply" : "First draft"};
-    }
+    assert.equal(options.role,"router","the host does not send a final answer to another reviewer");
+    decisions++;
+    const local = turn.attachments?.find(item=>item.startsWith("Local attachment: "));
+    assert.ok(local);
+    const bytes = await readFile(local.slice("Local attachment: ".length));
+    assert.deepEqual(bytes,readable ? image : Buffer.from("invalid"));
+    const output = {action:"reply",text:readable ? "I checked the image." : "I could not read the image."};
     return {sessionId:options.role+"-fixture",text:"",output,durationMs:1,usage:{inputTokens:1,outputTokens:1}};
   }});
   t.after(async()=>{ await app.close(); store.close(); ledger.close(); await rm(dir,{recursive:true,force:true}); });
@@ -195,8 +189,8 @@ for (const readable of [true, false]) test("Router direct reply review and revis
     kind:"message",occurredAt:Date.now(),text:"[图片消息] 图中是什么？",attachments:[{id:"file",kind:"image",name:"misleading.png"}]});
   await app.poll();
   app.dispatchPatrol();
-  assert.equal(await app.poll(),1);
-  assert.equal(reviews,2);
+  assert.equal(await app.poll(),0);
+  assert.equal(decisions,1);
   assert.equal(downloads,1);
-  assert.deepEqual(sent,["Updated reply"]);
+  assert.deepEqual(sent,[readable ? "I checked the image." : "I could not read the image."]);
 });

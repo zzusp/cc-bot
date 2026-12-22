@@ -66,6 +66,11 @@ const providerAvailability = (error: string | undefined, status?: number | null)
     error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "overloaded") return "unavailable" as const;
 };
 
+export function nativePeerBodies(origin: {body?:string} | undefined): readonly (string | undefined)[] {
+  const grouped=(origin as ({members?:readonly {body?:string}[]} | undefined))?.members;
+  return grouped?.map(member=>member.body) ?? [origin?.body];
+}
+
 export const nativePeerWaitMs = 30_000;
 const maxStandaloneDrainMs = 15 * 60_000;
 
@@ -276,7 +281,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         if (turn.peer && !turn.peer.received) {
           if (event.type === "user" && event.origin?.kind === "peer") {
             for (const reference of turn.peer.remaining) {
-              if (event.origin.body?.includes(reference)) turn.peer.remaining.delete(reference);
+              if (nativePeerBodies(event.origin).some(body=>body?.includes(reference))) turn.peer.remaining.delete(reference);
             }
             if (!turn.peer.remaining.size) {
               turn.peer.received = true;
@@ -310,8 +315,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         }
         if (turn.supplements?.size && event.type === "user" && event.origin?.kind === "peer") {
           // The SDK may deliver several pending messages together, with each body in origin.members.
-          const origin = event.origin as typeof event.origin & { members?: readonly { body?: string }[] };
-          const bodies = origin.members?.map(member => member.body) ?? [origin.body];
+          const bodies = nativePeerBodies(event.origin);
           for (const [reference, supplement] of turn.supplements) {
             if (!bodies.some(body => body?.includes(reference))) continue;
             turn.supplements.delete(reference);

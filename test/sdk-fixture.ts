@@ -35,7 +35,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
       const routerReviewDraft = routerReviewPacket(body);
       const routerReviewPublisher = fixtureRouterReviewPublisher(body);
       const output = routerReviewPublisher ?? (routerReviewDraft && !options?.customReplyReview
-        ? fixtureRouterReviewVerdict(routerReviewDraft)
+        ? fixtureRouterReviewVerdict(routerReviewDraft, body.system)
         : directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft)
         : transportOnly && !options?.skipThreadPublisher ? fixtureThreadPeer(current)
         : isReplyReview && !options?.customReplyReview && !incoming.includes('reply-verdict:') ? fixtureReplyReview(body)
@@ -103,9 +103,23 @@ export function routerReviewPacket(body: {messages:any[]}): RouterReviewPacket |
   return payload ? JSON.parse(payload) as RouterReviewPacket : undefined;
 }
 
-function fixtureRouterReviewVerdict(packet: RouterReviewPacket) {
+// A fake Router model explicitly decides to consult Review in its own turn.
+export function submitRouterReview(body:{messages:any[];system:unknown}, draft:string, suffix:string, evidence:object={}) {
+  const contents=body.messages.flatMap(item=>typeof item.content==="string" ? [item.content]
+    : item.content?.flatMap((part:any)=>part.type==="text"?[part.text]:[]) ?? []);
+  const configured=contents.map(text=>/<reply_reviewer_prefix>(cc-reply-review-[a-z0-9-]+)<\/reply_reviewer_prefix>/.exec(text)?.[1]).filter(Boolean).at(-1);
+  assert.ok(configured);
+  const to=configured+suffix, ref=to.slice("cc-reply-review-".length);
+  return {type:"tool_use",id:"toolu_router_draft_"+suffix,name:"SendMessage",input:{to,
+    message:"router-reply-draft:"+ref+"\n"+JSON.stringify({draft,context:evidence,
+      verdict:{reference:"router-reply-verdict:"+ref}}),summary:"Ask the independent reviewer"}};
+}
+
+function fixtureRouterReviewVerdict(packet: RouterReviewPacket, system:unknown) {
+  const to=packet.verdict.to ?? /SendMessage to (cc-[a-z0-9-]+)/.exec(JSON.stringify(system))?.[1];
+  assert.ok(to);
   return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",
-    input:{to:packet.verdict.to,message:packet.verdict.reference+"\n"+JSON.stringify({accepted:true,reason:"The exact Router draft is supported."}),summary:"Return the independent Router verdict"}};
+    input:{to,message:packet.verdict.reference+"\n"+JSON.stringify({accepted:true,reason:"The exact Router draft is supported."}),summary:"Return the independent Router verdict"}};
 }
 
 function fixtureRouterReviewPublisher(body: {messages:any[];system:unknown}) {
@@ -113,19 +127,7 @@ function fixtureRouterReviewPublisher(body: {messages:any[];system:unknown}) {
   const current=messages.at(-1)??"";
   if (current.includes('toolu_router_review_verdict') && current.includes('tool_result'))
     return {type:"text",text:"Verdict sent."};
-  if (JSON.stringify(body.system).includes("independent outward reply reviewer")) return;
-  if (current.includes("<cross-session-message") && current.includes("review-question:")) return;
-  if (current.includes('"tool_use_id":"toolu_router_review_ack"') && !current.includes("<event>")) return {type:"text",text:"Recorded."};
-  if (current.includes("<event>reply-review-publication</event>")) {
-    const route=/<route>(.*?)<\/route>/.exec(current)?.[1];
-    assert.ok(route);
-    const {to,firstLine}=JSON.parse(JSON.parse('"'+route+'"'));
-    const ref=String(firstLine).split(":")[1];
-    return {type:"tool_use",id:"toolu_router_publish_"+ref.replaceAll("-",""),name:"SendMessage",
-      input:{to,message:firstLine,summary:"Send the original Router draft for review"}};
-  }
-  if (current.includes("toolu_router_publish_") || current.includes("<cross-session-message") && current.includes("router-reply-verdict:"))
-    return {type:"tool_use",id:"toolu_router_review_ack",name:"StructuredOutput",input:{action:"ignore"}};
+
 }
 function fixtureReplyReview(body: any): Record<string, any> {
   const names = (body.tools ?? []).map((tool: {name:string}) => tool.name);
