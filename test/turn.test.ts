@@ -50,7 +50,7 @@ test("Lead and Router use the same first-draft style and preserve distinct owner
   assert.doesNotMatch(review,/outline BEFORE text/);
   assert.match(work,/After outlining, write the exact message the requester should receive/);
   assert.match(work,/Keep supporting evidence in internal fields/);
-  assert.match(router,/direct replies, acknowledgments and status updates as ready-to-send chat/);
+  assert.match(router,/direct replies, acknowledgments and status updates as final ready-to-send chat/);
   assert.match(router,/send the reviewed wording unchanged/);
   assert.doesNotMatch(formatRoleGuidance({role:"control"}), /Write like a teammate/);
 });

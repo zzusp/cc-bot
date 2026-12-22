@@ -16,7 +16,7 @@ Text alone does not verify tools. Place a file containing a fixed, non-secret ma
 
 ### 图片审核验收
 
-在新镜像中用临时工作目录、模拟收发和真实模型验证。给 Router 一张只在图中包含随机标记的 PNG，核对初审收到图片且正确回复只发送一次。再注入错误图中文字，检查独立审核驳回、复审仍有原图、仅修正稿发送。控制台应只显示一次用户消息，改稿显示审核意见。不要重放真实来信。
+在新镜像中用临时工作目录、模拟收发和真实模型验证：给 Router 一张只在图中包含随机标记的 PNG，核对原会话识别图片、生成 outline 和最终正文，并只发送一次、不创建独立回复审核会话。Lead 的独立审核另行验证。不要重放真实来信。
 
 ## Optional GitHub evidence reads
 

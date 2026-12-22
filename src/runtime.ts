@@ -84,7 +84,6 @@ export interface SessionOptions {
   nativeReplyPeer?: boolean;
   liveVerification?: boolean;
   replyReview?: boolean;
-  reviewRouterQuestion?: boolean;
   reviewScope?: "outward"|"memory";
   role: Role;
   workspace: string;
@@ -108,7 +107,7 @@ export interface SessionOptions {
 }
 
 export function buildSessionOptions({
-  role, workspace, dataDir, model, effort, resume, forkSession, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readTaskEvidence, nativeReplyPeer, liveVerification, replyReview, reviewRouterQuestion, reviewScope, resources, hooks, agents, guidance
+  role, workspace, dataDir, model, effort, resume, forkSession, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readTaskEvidence, nativeReplyPeer, liveVerification, replyReview, reviewScope, resources, hooks, agents, guidance
 }: Omit<SessionOptions, "input">): Options {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
@@ -151,8 +150,8 @@ export function buildSessionOptions({
     ...(!relayOnly && resources && { additionalDirectories: resources.additionalDirectories }),
     // The current role settings are supplied separately even for a resumed SDK session.
     systemPrompt: { type: "preset", preset: "claude_code", append: instructions, snapshot: false },
-    tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : [...(reviewRouterQuestion ? ["SendMessage"] : []), "StructuredOutput"])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
-    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : reviewRouterQuestion ? ["SendMessage"] : [])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel),
+    tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : ["StructuredOutput"])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
+    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : [])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel),
       ...githubTools],
     ...(githubCredential && {
       mcpServersDelivery: "initialize", // Keep HTTP credentials out of argv and the subprocess environment.

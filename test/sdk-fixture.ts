@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>, options?: { skipThreadPublisher?: boolean; alterThreadDraft?: boolean; customReplyReview?: boolean; routerReviewFinish?: Promise<void> }) {
+export async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>, options?: { skipThreadPublisher?: boolean; alterThreadDraft?: boolean; customReplyReview?: boolean }) {
   const dataDir = await mkdtemp(join(await realpath(tmpdir()), "cc-bot-sdk-"));
   const workspace = join(dataDir, "work");
   await mkdir(workspace);
@@ -32,11 +32,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
       const incoming = JSON.stringify(body.system);
       const transportOnly = /You are (?:Lead|Review)\x27s internal publisher/.test(incoming);
       const directThread = current.includes("Native Thread handoff to ") || current.includes('toolu_direct_thread');
-      const routerReviewDraft = routerReviewPacket(body);
-      const routerReviewPublisher = fixtureRouterReviewPublisher(body, options?.routerReviewFinish);
-      const output = routerReviewPublisher ?? (routerReviewDraft && !options?.customReplyReview
-        ? fixtureRouterReviewVerdict(routerReviewDraft, body.system)
-        : directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft)
+      const output = (directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft)
         : transportOnly && !options?.skipThreadPublisher ? fixtureThreadPeer(current)
         : isReplyReview && !options?.customReplyReview && !incoming.includes('reply-verdict:') ? fixtureReplyReview(body)
         : response(body, n));
@@ -95,40 +91,6 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
   return { workspace, dataDir, env, requests, model: "claude-sonnet-4-6" };
 }
 
-type RouterReviewPacket = {draft:string; context:{event?:string;currentFacts?:string[];history?:string[];evidence?:string[]};verdict:{to:string;reference:string}};
-export function routerReviewPacket(body: {messages:any[]}): RouterReviewPacket | undefined {
-  const contents=body.messages.at(-1)?.content;
-  const text=typeof contents==="string"?contents:contents?.find((block:any)=>block.type==="text"&&block.text?.includes("<cross-session-message"))?.text;
-  const payload=typeof text==="string"? /^router-reply-draft:[^\n]+\r?\n(\{[^\n]*\})/m.exec(text)?.[1] : undefined;
-  return payload ? JSON.parse(payload) as RouterReviewPacket : undefined;
-}
-
-// A fake Router model explicitly decides to consult Review in its own turn.
-export function submitRouterReview(body:{messages:any[];system:unknown}, draft:string, suffix:string, evidence:object={}) {
-  const contents=body.messages.flatMap(item=>typeof item.content==="string" ? [item.content]
-    : item.content?.flatMap((part:any)=>part.type==="text"?[part.text]:[]) ?? []);
-  const configured=contents.map(text=>/<reply_reviewer_prefix>(cc-reply-review-[a-z0-9-]+)<\/reply_reviewer_prefix>/.exec(text)?.[1]).filter(Boolean).at(-1);
-  assert.ok(configured);
-  const to=configured+suffix, ref=to.slice("cc-reply-review-".length);
-  return {type:"tool_use",id:"toolu_router_draft_"+suffix,name:"SendMessage",input:{to,
-    message:"router-reply-draft:"+ref+"\n"+JSON.stringify({draft,context:evidence,
-      verdict:{reference:"router-reply-verdict:"+ref}}),summary:"Ask the independent reviewer"}};
-}
-
-function fixtureRouterReviewVerdict(packet: RouterReviewPacket, system:unknown) {
-  const to=packet.verdict.to ?? /SendMessage to (cc-[a-z0-9-]+)/.exec(JSON.stringify(system))?.[1];
-  assert.ok(to);
-  return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",
-    input:{to,message:packet.verdict.reference+"\n"+JSON.stringify({accepted:true,reason:"The exact Router draft is supported."}),summary:"Return the independent Router verdict"}};
-}
-
-function fixtureRouterReviewPublisher(body: {messages:any[];system:unknown}, finish?: Promise<void>) {
-  const messages=body.messages.map(item=>JSON.stringify(item));
-  const current=messages.at(-1)??"";
-  if (current.includes('toolu_router_review_verdict') && current.includes('tool_result'))
-    return {type:"text",text:"Verdict sent.",wait:finish};
-
-}
 function fixtureReplyReview(body: any): Record<string, any> {
   const names = (body.tools ?? []).map((tool: {name:string}) => tool.name);
   assert.ok(!names.some((name: string) => ["Bash","Write","Edit"].includes(name)), "Unexpected reply-review tools: " + names.join(", "));
