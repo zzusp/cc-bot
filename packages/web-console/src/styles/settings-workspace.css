@@ -173,8 +173,28 @@
 .settings-principles-card textarea:disabled {opacity:.65;cursor:not-allowed;}
 .settings-principles-loading {min-height:190px;display:grid;place-items:center;}
 
-.chatgpt-account-settings { margin: 20px 0; padding: 14px; background: var(--board-panel); border-radius: var(--board-radius-control); display: grid; gap: 10px; }
+.chatgpt-account-settings { margin: 16px 0; padding: 14px; background: var(--board-panel); border-radius: var(--board-radius-control); display:flex; flex:0 0 auto; flex-direction:column; align-items:stretch; gap:12px; min-height:0; }
 .chatgpt-account-settings h3,.chatgpt-account-settings p { margin: 0; }
-.chatgpt-account-settings .inline-actions { flex-wrap: wrap; }
-.chatgpt-account-settings .model-catalog-list { margin: 0; }
+.chatgpt-account-header,.chatgpt-account-title { display:flex; align-items:center; gap:10px; min-width:0; }
+.chatgpt-account-header { justify-content:space-between; flex-wrap:wrap; }
+.chatgpt-account-title h3 { white-space:nowrap; }
+.chatgpt-account-settings .inline-actions { flex-wrap:wrap; gap:8px; }
+.chatgpt-account-header .inline-actions { margin:0; align-items:center; justify-content:flex-start; }
+.chatgpt-account-header a { font-size:13px; white-space:nowrap; }
+.chatgpt-account-settings .model-catalog-list { margin:0; padding:0; }
 .chatgpt-account-settings .model-catalog-list strong { overflow-wrap:anywhere; }
+.chatgpt-proxy-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px; border-top:1px solid var(--board-border); padding-top:12px; }
+.chatgpt-proxy-row input { width:100%; min-width:0; background:var(--board-surface); }
+@media(max-width:600px){.chatgpt-account-header { align-items:flex-start; } .chatgpt-proxy-row { grid-template-columns:minmax(0,1fr) auto; } .chatgpt-proxy-row label { grid-column:1/-1; } }
+
+/* Keep this compact network row distinct from the modal's generic two-column form. */
+.settings-modal .settings-card .chatgpt-account-title h3 { margin:0; font-weight:600; }
+.settings-modal .settings-card .chatgpt-account-header .inline-actions { padding:0; justify-content:flex-start; }
+.settings-modal .settings-card form.chatgpt-proxy-row:not(.settings-confirm form) { grid-template-columns:auto minmax(0,1fr) auto; gap:10px; padding:10px 0 0; border-radius:0; background:transparent; }
+.settings-modal .settings-card form.chatgpt-proxy-row > label { min-height:0; padding:0; border:0; align-self:center; }
+.settings-modal .settings-card form.chatgpt-proxy-row > input { margin:0; }
+.settings-modal .settings-card form.chatgpt-proxy-row > .board-button { grid-column:auto; margin:0; justify-self:auto; }
+@media(max-width:600px) {
+ .settings-modal .settings-card form.chatgpt-proxy-row:not(.settings-confirm form) { grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+ .settings-modal .settings-card form.chatgpt-proxy-row > label { grid-column:1/-1; }
+}

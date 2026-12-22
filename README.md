@@ -150,6 +150,7 @@ The model catalog shows the upstream URL for the deployment-managed `openai-chat
 CC Bot 支持 OpenAI 官方 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) 的订阅用量接入。符合条件的 ChatGPT 账号可授权 CC Bot 使用订阅额度，无需 API Key。它是独立的模型路由，不取代 Claude Agent SDK 或原有 API Key 路由。
 
 - 本机启动 CC Bot 后，在「系统设置 → 模型与 API → ChatGPT 订阅」点击 Continue with ChatGPT，打开授权页并完成登录。「获取模型」读取账号当前可见模型；在「模型分工」选择对应的 ChatGPT 路由及模型，按现有设置方式重启生效。
+- ChatGPT 订阅区域可选独立 HTTP、HTTPS 或 SOCKS5 代理，OAuth 后端、模型发现、推理和 token 统计共用，其他模型和渠道不受影响。
 - 任意角色都可以单独使用订阅路由。推理档位、上下文窗口和输入能力仍在模型配置中设置；模型是否可用、额度和实际请求结果以 OpenAI 返回为准。用量在 [ChatGPT 设置](https://chatgpt.com/settings/usage) 管理。
 - 本机也可使用 `npm run chatgpt:login` 完成授权。自定义数据目录请沿用 `CC_BOT_DATA_DIR`。命令支持 `list`、`login <profile-id>`（重新授权）、`models <profile-id>`、`logout <profile-id>`，不输出 OAuth tokens。
 - 云端自托管参见[部署指引](docs/chatgpt-subscription.md)，不要将授权回调暴露到公网。模型运行在原生 Claude SDK 内，模型请求由本机桥接器转换为官方 Responses API；不使用 Codex 的客户端身份、私有端点或共享访问令牌。

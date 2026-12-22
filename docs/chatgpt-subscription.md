@@ -12,6 +12,10 @@
 4. 用 `npm run probe -- "只回答 OK"` 对 Lead 选用的模型进行真实请求验证。连接成功、模型列表可读与推理成功是三件不同的事。
 5. 需要其他档位、上下文窗口或输入能力，在模型列表编辑相应模型元数据；具体模型支持的能力以提供方为准。退出登录会使该路由不再能调用模型。
 
+## 独立网络代理
+
+在「模型与 API → ChatGPT 订阅」设置本地代理地址（HTTP、HTTPS 或 SOCKS5），保存后该订阅路由的后续 OAuth 换取/刷新凭据、模型发现、撤销、推理流与 input token 统计请求统一使用此代理；留空为直连。命令行等效为 `npm run chatgpt:login -- proxy <url>`，不传地址清空。只影响 CC Bot 的 ChatGPT 订阅请求，不设置系统代理、浏览器代理、其他模型路由或渠道。浏览器内的 OpenAI 登录页仍遵循浏览器自己的网络配置。使用可信网络代理，并遵守 [OpenAI 支持的地区](https://help.openai.com/zh-hans-cn/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories)；代理配置本身不改变地区或订阅资格。容器内代理地址需是容器可达的地址。
+
 ## 云端自托管
 
 依据 [OpenAI Self-hosted VMs](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)。远程服务的 127.0.0.1 并不是浏览器所在电脑的 127.0.0.1。不要把回调改为公网地址。

@@ -217,3 +217,67 @@ test("real SDK StructuredOutput uses the native tool through the Responses bridg
  const result=await runRole({workspace,dataDir,env,model:"gpt-fixture",role:"router",outputFormat:{type:"json_schema",schema:{type:"object",properties:{answer:{type:"string"}},required:["answer"],additionalProperties:false}}},{objective:"Return fixture answer",message:"Request structured fixture"});
  assert.deepEqual(result.output,{answer:"ok"});
 });
+
+
+test("ChatGPT proxy applies to exchange, refresh, model discovery and both bridge requests", {timeout:18000},async t=>{
+ const data=await dir(t);
+ const {createServer}=await import("node:http");
+ const observed:string[]=[];
+ const proxy=createServer();
+ proxy.on("connect",(req,socket)=>{observed.push(req.url??"");socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");});
+ await new Promise<void>(resolve=>proxy.listen(0,"127.0.0.1",resolve));t.after(()=>new Promise<void>(resolve=>proxy.close(()=>resolve())));
+ const proxyUrl="http://127.0.0.1:"+(proxy.address() as {port:number}).port;
+ const auth=new ChatGPTAuth(data);t.after(()=>auth.close());
+ const settings=openModelSettings(data,{},undefined,{auth,baseURL:"http://127.0.0.1:1",token:"internal-fixture"});
+ const web=createWebSettings({dataDir:data,modelSettings:settings});
+ const receipt=await web.api({path:"/settings/chatgpt",method:"PUT",query:new URLSearchParams(),base:"http://localhost",sessionId:"fixture",body:async()=>({action:"proxy",proxyUrl})});
+ assert.equal((receipt?.value as any).proxyUrl,proxyUrl);
+ assert.equal(new ChatGPTAuth(data).status().proxyUrl,proxyUrl);
+ await assert.rejects(auth.saveProxy("file:///test"),/CHATGPT_PROXY_INVALID/);
+ const login=await auth.begin(undefined,0),url=new URL(login.url),cb=new URL(url.searchParams.get("redirect_uri")!);
+ cb.search=new URLSearchParams({state:url.searchParams.get("state")!,code:"fixture-authorization-code",client_id:"oaiapp_fixture"}).toString();
+ assert.equal((await fetch(cb)).status,400);assert.equal(observed[0],"auth.openai.com:443");
+ await writeFile(join(data,profileFile),JSON.stringify({proxyUrl,profiles:[profile]}));
+ await assert.rejects(auth.discover(account));
+ assert.ok(observed.includes("api.openai.com:443"));
+ const bridge=await startChatGPTBridge(auth);t.after(()=>bridge.close());
+ const request=async(path:string)=>fetch(bridge.baseURL+"/profiles/"+account+path,{method:"POST",headers:{Authorization:"Bearer "+bridge.token,"Content-Type":"application/json"},body:JSON.stringify({model:"gpt-fixture",messages:[{role:"user",content:"Synthetic request"}],stream:true})});
+ const prior=observed.length;
+ assert.equal((await request("/v1/messages")).status,502);
+ assert.equal((await request("/v1/messages/count_tokens")).status,502);
+ assert.deepEqual(observed.slice(prior),["api.openai.com:443","api.openai.com:443"]);
+ await writeFile(join(data,profileFile),JSON.stringify({proxyUrl,profiles:[{...profile,tokens:{...tokens,expiresAt:0}}]}));
+ await assert.rejects(auth.access(account));
+ assert.equal(observed.at(-1),"auth.openai.com:443");
+ await auth.saveProxy("");
+ assert.equal(new ChatGPTAuth(data).status().proxyUrl,"");
+ let dispatcher:any;
+ const direct=new ChatGPTAuth(data,(async(_url,init)=>{dispatcher=(init as any).dispatcher;return Response.json({models:[]})}) as typeof fetch);
+ await writeFile(join(data,profileFile),JSON.stringify({profiles:[profile]}));
+ await direct.discover(account);assert.equal(dispatcher.constructor.name,"Agent");direct.close();
+});
+
+test("ChatGPT SOCKS5 proxy uses the configured local dispatcher", {timeout:10000},async t=>{
+ const data=await dir(t);
+ const {createServer}=await import("node:net");
+ const observed:string[]=[];
+ const server=createServer(socket=>{
+  let stage=0,pending=Buffer.alloc(0);
+  socket.on("error",()=>{});
+  socket.on("data",chunk=>{
+   pending=Buffer.concat([pending,chunk]);
+   if(stage===0&&pending.length>=2+pending[1]){pending=pending.subarray(2+pending[1]);socket.write(Buffer.from([5,0]));stage=1;}
+   if(stage===1&&pending.length>=5&&pending[3]===3&&pending.length>=7+pending[4]){
+    observed.push(pending.subarray(5,5+pending[4]).toString());socket.end(Buffer.from([5,5,0,1,0,0,0,0,0,0]));stage=2;
+   }
+  });
+ });
+ await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+ t.after(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
+ const auth=new ChatGPTAuth(data);t.after(()=>auth.close());
+ const proxyUrl="socks5://127.0.0.1:"+(server.address() as {port:number}).port;
+ await writeFile(join(data,profileFile),JSON.stringify({profiles:[profile]}));
+ await auth.saveProxy(proxyUrl);
+ await assert.rejects(auth.discover(account));
+ assert.deepEqual(observed,["api.openai.com"]);
+});

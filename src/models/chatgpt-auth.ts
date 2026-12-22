@@ -4,6 +4,7 @@ import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { join } from "node:path";
+import { Agent, ProxyAgent, fetch as undiciFetch } from "undici";
 
 const issuer = "https://auth.openai.com";
 const resource = "https://api.openai.com/v1";
@@ -18,7 +19,7 @@ type Json = Record<string, unknown>;
 type Tokens = { accessToken: string; refreshToken: string; idToken?: string; expiresAt: number; scopes: string[] };
 export type CatalogModel = { id: string; name: string };
 type Profile = { id: string; clientId: string; subject: string; email: string; tokens?: Tokens; needsLogin?: boolean; models: CatalogModel[] };
-type Storage = { profiles: Profile[]; pendingRegistration?: string };
+type Storage = { profiles: Profile[]; pendingRegistration?: string; proxyUrl?: string };
 type Pending = { url: string; server: Server; timer: ReturnType<typeof setTimeout> };
 export class ChatGPTAuthError extends Error {
   readonly code:string; readonly status:number;
@@ -49,7 +50,9 @@ export class ChatGPTAuth {
   private refreshes = new Map<string, Promise<string>>();
   private mutations: Promise<unknown> = Promise.resolve();
   readonly dir:string; private readonly request:typeof fetch;
-  constructor(dir: string, request: typeof fetch = fetch) {this.dir=dir;this.request=request;}
+  private proxy?: {url:string; agent:ProxyAgent};
+  private direct?: Agent;
+  constructor(dir: string, request: typeof fetch = undiciFetch as unknown as typeof fetch) {this.dir=dir;this.request=request;}
   private get path() { return join(this.dir, profileFile); }
   private data() { return read<Storage>(this.path, { profiles: [] }); }
   private mutate(change: (data: Storage) => void) {
@@ -67,7 +70,34 @@ export class ChatGPTAuth {
       models: p.models.map(m => ({ ...m }))
     }));
   }
-  status() { return { profiles: this.profiles(), pending: !!this.pending, authorizationUrl: this.pending?.url??null, error: this.attemptError ?? null }; }
+  status() { return { profiles: this.profiles(), proxyUrl:this.data().proxyUrl??"", pending: !!this.pending, authorizationUrl: this.pending?.url??null, error: this.attemptError ?? null }; }
+  async saveProxy(input: unknown) {
+    if(typeof input!=="string")throw new ChatGPTAuthError("CHATGPT_PROXY_INVALID");
+    let url="";
+    if(input.trim()){
+      try{
+        const p=new URL(input.trim());
+        if(!["http:","https:","socks5:"].includes(p.protocol)||!p.hostname||p.username||p.password||p.search||p.hash||p.pathname!=="/"&&p.pathname!=="")
+          throw new Error();
+        url=p.toString().replace(/\/$/,"");
+      }catch{throw new ChatGPTAuthError("CHATGPT_PROXY_INVALID");}
+    }
+    await this.mutate(data=>{if(url)data.proxyUrl=url;else delete data.proxyUrl;});
+    this.attemptError=undefined;
+    return this.status();
+  }
+  // Per-subscription request transport only: browser OAuth uses the browser's own network.
+  // No global dispatcher, no TLS overrides, no automatic alternate route.
+  readonly requestAPI:typeof fetch=async(input,init)=>{
+    const url=this.data().proxyUrl??"";
+    if(this.proxy?.url!==url){
+      if(this.proxy){void this.proxy.agent.close().catch(()=>{});this.proxy=undefined;}
+      if(url)this.proxy={url,agent:new ProxyAgent(url)};
+    }
+    const options={...init,dispatcher:this.proxy?.agent??(this.direct??=new Agent())};
+    try{return await this.request(input,options);}
+    catch(e){if(init?.signal?.aborted)throw e;throw new ChatGPTAuthError(url?"CHATGPT_PROXY_CONNECTION_FAILED":"CHATGPT_NETWORK_ERROR",502);}
+  };
   knownSecrets(){return this.data().profiles.flatMap(p=>p.tokens?[p.tokens.accessToken,p.tokens.refreshToken,p.tokens.idToken].filter((v):v is string=>!!v):[]);}
   private profile(id: string) {
     const p = this.data().profiles.find(p => p.id === id);
@@ -83,7 +113,7 @@ export class ChatGPTAuth {
     return id;
   }
   private async json(url: string, init?: RequestInit): Promise<Json> {
-    const r = await this.request(url, { ...init, redirect: "error" });
+    const r = await this.requestAPI(url, { ...init, redirect: "error" });
     const body = await r.json().catch(() => ({})) as Json;
     if (!r.ok) {
       const code = typeof body.error === "string" ? body.error : str((body.error as Json | undefined)?.code);
@@ -141,7 +171,7 @@ export class ChatGPTAuth {
       }
       consuming = true;
       try {
-        if (callback.searchParams.has("error")) throw new ChatGPTAuthError("CHATGPT_AUTHORIZATION_DECLINED");
+        if (callback.searchParams.has("error")) {const code=callback.searchParams.get("error");throw new ChatGPTAuthError(code==="access_denied"?"CHATGPT_AUTHORIZATION_DECLINED":code??"CHATGPT_SIGN_IN_FAILED");}
         const code = callback.searchParams.get("code"), returned = callback.searchParams.get("client_id");
         const clientId = registered ?? returned;
         if (!code || !clientId || clientId === "dynamic_agent_client" || (returned && returned !== clientId)) throw new ChatGPTAuthError("CHATGPT_REGISTRATION_INVALID");
@@ -153,7 +183,7 @@ export class ChatGPTAuth {
         const profile = { id: prior?.id ?? randomUUID(), clientId, ...identity, tokens, models: prior?.models ?? [] };
         await this.mutate(data => { data.profiles = [...data.profiles.filter(p => p.id !== profile.id), profile];if(data.pendingRegistration===clientId)delete data.pendingRegistration; });
         if (tokens.scopes.includes(permission)) {
-          try { await this.discover(profile.id); } catch { this.attemptError = "CHATGPT_MODEL_DISCOVERY_FAILED"; }
+          try { await this.discover(profile.id); } catch(e) { this.attemptError = e instanceof ChatGPTAuthError ? e.code : "CHATGPT_MODEL_DISCOVERY_FAILED"; }
         } else this.attemptError = "CHATGPT_PLAN_NOT_AUTHORIZED";
         res.writeHead(200, {"Content-Type":"text/plain; charset=utf-8","Cache-Control":"no-store"}).end("ChatGPT sign-in completed. Return to CC Bot.");
       } catch (e) {
@@ -205,7 +235,7 @@ export class ChatGPTAuth {
         const config = await this.json(issuer + "/.well-known/openid-configuration");
         const url = new URL(str(config.revocation_endpoint));
         if (url.origin !== issuer) throw new Error("Invalid revocation endpoint");
-        const r = await this.request(url.href, { method:"POST",redirect:"error",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+        const r = await this.requestAPI(url.href, { method:"POST",redirect:"error",headers:{"Content-Type":"application/x-www-form-urlencoded"},
           body:new URLSearchParams({token:p.tokens.refreshToken,token_type_hint:"refresh_token",client_id:p.clientId}) });
         revoked = r.ok;
       } catch { /* Local sign-out remains possible if revocation is unavailable. */ }
@@ -213,5 +243,5 @@ export class ChatGPTAuth {
     await this.mutate(data=>{const current=data.profiles.find(x=>x.id===id);if(current)delete current.tokens;});
     return { revoked };
   }
-  close() { if (this.pending) { clearTimeout(this.pending.timer); this.pending.server.close(); this.pending=undefined; } }
+  close() { if(this.direct){void this.direct.close().catch(()=>{});this.direct=undefined;} if(this.proxy){void this.proxy.agent.close().catch(()=>{});this.proxy=undefined;} if (this.pending) { clearTimeout(this.pending.timer); this.pending.server.close(); this.pending=undefined; } }
 }

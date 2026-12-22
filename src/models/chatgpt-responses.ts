@@ -192,7 +192,7 @@ async function readJson(req:IncomingMessage) {
   return JSON.parse(Buffer.concat(chunks).toString()) as Json;
 }
 function json(res:ServerResponse,status:number,body:unknown) { res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"}).end(JSON.stringify(body)); }
-export async function startChatGPTBridge(auth:{access(id:string):Promise<string>},request:typeof fetch=fetch) {
+export async function startChatGPTBridge(auth:{access(id:string):Promise<string>;requestAPI?:typeof fetch},request:typeof fetch=auth.requestAPI??fetch) {
   const token=randomUUID()+randomUUID();
   const server=createServer(async(req,res)=>{
     if(req.headers.authorization!=="Bearer "+token&&req.headers["x-api-key"]!==token){json(res,401,wireError("CHATGPT_BRIDGE_UNAUTHORIZED"));return;}
