@@ -7,10 +7,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, lstat, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AssistanceRecipient, ControlCheck, ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway, SendIntent, ReceivedAttachment, InboundMessage } from "./channels/index.ts";
 import { imageMediaType } from "./channels/material.ts";
 import { localReplyTo } from "./channels/values.ts";
-import { validTimedCondition, validFollowUp, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
+import { validTimedCondition, validFollowUp, roundAssistance, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
 import type { DueNotice, EstimateDue, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact } from "./ledger/index.ts";
 import { deliveryFulfillsRequest, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, finishRoleRun, nativePeerBodies, nativePeerWaitMs, openRoleRunner, runRole } from "./role-runner.ts";
@@ -373,7 +374,7 @@ const dispatchGuide = [
   "Own your outward reply. If the input supplies reply_reviewer_prefix, send your exact draft directly to the temporary reviewer with native SendMessage. Choose an address by appending a short unique suffix to that prefix. The first line is router-reply-draft: followed by the full reviewer address with cc-reply-review- removed. Under that line put the exact draft and separate supporting evidence: the original request, material quotes and corrections, intended audience, and actual findings and receipts. Include the affected positions for a batch. Do not invent proof. If that reviewer asks a question, answer it in the same chat using native SendMessage to that address with first line router-supplement: and the same reference. Consider native review feedback yourself; if you revise, use a new address under the same prefix. Return a final channel decision with one reply after independent review; if you decide no reply is needed, return that action instead. Do not send Lead's already-reviewed text back for review.",
   "Use the current message, authorized conversation history, task records, relevant memory, verified contacts and receipts as needed. Distinguish a new request, a continuation and a progress question from context. Reuse what is already known; ask only for a decision-changing fact you cannot obtain.",
   "Choose one owner per message. Answer directly when the available facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign one new Lead for a genuinely new task. Pass the original request, relevant facts and authorized scope, not directions on how to do the work. An optional acknowledgment is not the answer.",
-  "Deliver the approved Lead draft unchanged to its authorized destination. Distinguish assignment delivery, receipt of a draft, and confirmed outward delivery. If something fails or is uncertain, check the first missing confirmation. Keep the original task and authorized recipient; do not resend blindly, switch channels or repeat completed work.",
+  "Deliver the approved Lead draft unchanged to its authorized destination. Distinguish assignment delivery, receipt of a draft, and confirmed outward delivery. A rejected handoff was not sent; a missing receipt alone does not establish channel submission. If something fails or is uncertain, check the first missing confirmation. Keep the original task and authorized recipient; do not resend blindly, switch channels or repeat completed work.",
   "For an explicit request to execute now, select work with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
   "When the current input provides a native inquiry route for task_progress or task_verify, use it in this routing turn for that decision. Otherwise return a structured routing decision first; do not guess a Lead address.",
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
@@ -471,11 +472,12 @@ const batchObjective =
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
 type NativeAssistanceHandoff = { disposition: Decision; text: string; candidate: string; evidence?: string; reviewSession?: string; reason?: string };
+type NativeDispatch = {operation:string; processed:Promise<void | "route-unavailable">};
 type NativeReport = { route: string; text: string; final?: true; artifact?: WorkArtifact };
 type InTurnReview = {
   verdictSent?: Promise<void>;
   releaseReviewWait?: () => void;
-  handedOffAssistance?: NativeAssistanceHandoff;
+  handedOffAssistance?: NativeAssistanceHandoff & {receiptId:string};
   handedOffFinal?: NonNullable<ReturnType<typeof reviewedWorkDraft>>;
   revise?: () => Promise<void>;
   receiver:string; lead:string; request:string; response:string; candidate?:string; received?:string; returned?:boolean; peerVerdict?:string; candidateRevised?:boolean; approvedRoute?:string; replyOnly?:boolean; requireHandoff?:boolean; savedCandidate?:string; savedReviewReply?:{to:string;reference:string;requirements:string[]}; reviewSession?:string; requestToolId?:string; workReviewReply?:{to:string;firstLine:string;requirements:string[]}; submitted?:boolean; reminded?:boolean; dispatchReminded?:boolean; ready?:Promise<void>; inquiryReview?:{lead:string; verdict:string; question:string; history:Turn["history"]; facts:Turn["currentFacts"]; citations:Turn["citations"]; attachments:Turn["attachments"]; verification:boolean} };
@@ -554,7 +556,7 @@ type PeerRelay = { to: string; message: string; summary: string };
 type LeadDispatchIntent = {
   reference: string; receiver: string; workEventId: string; taskId: string;
   available: Promise<boolean>;
-  observePacket: (text:string, approval?: NativeAssistanceHandoff | NativeReport) => boolean;
+  observePacket: (text:string, approval?: NativeAssistanceHandoff | NativeReport) => NativeDispatch | undefined;
   reviewedReply?: boolean;
 };
 type TraceScope = Pick<ConsoleEvent, "traceId" | "taskId">;
@@ -648,7 +650,7 @@ export class CCApplication {
         if (!quote || entry.message.own || this.ledger.tasksForMessage(quote).length) return true;
         return !this.ledger.pendingAssistance().some(r=>r.assistance?.channel===quote.channel &&
           r.assistance.conversationId===quote.conversationId && (r.assistance.conversationWide ||
-          r.recipientId===entry.message.senderId) && this.ledger.task(r.taskId)?.settlement?.roundId+":assistance"===r.id);
+          r.recipientId===entry.message.senderId) && roundAssistance(r.id,this.ledger.task(r.taskId)?.settlement?.roundId));
       });
       const batch: InboxEntry[] = [];
       for (const entry of admitted) {
@@ -1355,10 +1357,10 @@ export class CCApplication {
       ? this.ledger.task(notice.plan.taskId) : undefined;
     const assistanceGap = notice.kind === "interruption" && (notice.reason === "assistance-unconfirmed" || notice.reason === "assistance-failed")
       ? task?.interruption : undefined;
-    const assistanceReceipt = assistanceGap ? this.ledger.receipt(assistanceGap.eventId.replace(/^assistance-(?:audit|failure):/, "")) : undefined;
-    const noAssistanceSend = assistanceGap?.reason === "assistance-failed" &&
-      assistanceGap.eventId.endsWith(":assistance-route-unavailable") && !assistanceReceipt &&
-      !this.channels.store.receipt(assistanceGap.eventId.replace(/:assistance-route-unavailable$/, ":assistance"));
+    const assistanceReceiptId=assistanceGap?.eventId.replace(/^assistance-(?:audit|failure):/, "").replace(/-route-unavailable$/, "");
+    const assistanceReceipt=assistanceReceiptId ? this.ledger.receipt(assistanceReceiptId) : undefined;
+    const noAssistanceSend=assistanceGap?.reason==="assistance-failed" && assistanceGap.eventId.endsWith("-route-unavailable") &&
+      !!assistanceReceiptId && !assistanceReceipt && !this.channels.store.receipt(assistanceReceiptId);
     const savedResultNeedsReview = notice.kind === "interruption" && notice.reason === "unreviewed-result";
     const untrackedEffect = notice.kind === "interruption" && notice.reason === "unknown-effect"
       && task?.interruption?.detail === untrackedRunningDetail;
@@ -3770,7 +3772,7 @@ export class CCApplication {
       let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; delivery: () => Promise<void> | undefined; finalDelivery: () => Promise<void>; close: () => void } | undefined;
       let peerReview: InTurnReview | undefined;
       let usedNativeDraft=false;
-      let assistanceRouteUnavailable=false;
+      const unavailableAssistance=new Set<string>();
       let reviewAbort: AbortController | undefined;
       const persistWork = (result: RoleResult, verified = true) => {
         if (completed) return;
@@ -3832,8 +3834,10 @@ export class CCApplication {
             }
             const request=approval.disposition.assistance;
             if (!request) return;
-            assistanceRouteUnavailable = await this.#assist(latest, latest.source, request, operation, traceId,
-              undefined, undefined, true, undefined, approval.text) === "route-unavailable";
+            const result=await this.#assist(latest, latest.source, request, operation, traceId,
+              undefined, undefined, true, undefined, approval.text);
+            if(result==="route-unavailable") unavailableAssistance.add(operation);
+            return result;
           });
         inputs.forEach(noteProgressRequest);
         const linkedImages = await this.#linkedWorkImages(current, inputs);
@@ -4040,7 +4044,7 @@ export class CCApplication {
           return;
         }
         const sentAssistance=!peerReview?.handedOffFinal && dispatchIntent?.received() && peerReview?.handedOffAssistance;
-        if (sentAssistance && (assistanceRouteUnavailable || this.ledger.receipt(workEventId+":assistance"))) {
+        if (sentAssistance && (unavailableAssistance.has(sentAssistance.receiptId) || this.ledger.receipt(sentAssistance.receiptId))) {
           // 汇报已按独立回执处理。这里只保存求助及其等待，不能用最后一份汇报覆盖它。
           if (sentAssistance.reviewSession && recorded.requirementEventId===current.requirementEventId) {
             const requirements=id([recorded.requirementEventId ?? "", ...[...(recorded.source ? [recorded.source] : []), ...(recorded.requirementSources ?? [])].map(ref=>JSON.stringify([ref,
@@ -4051,7 +4055,7 @@ export class CCApplication {
             if (reviewed.review?.eventId) this.ledger.record(task.id,{kind:"review-disposition",workEventId,reviewId:reviewed.review.eventId,
               requirements,decision:{...sentAssistance.disposition,text:sentAssistance.text},nativeReviewedText:sentAssistance.text});
           }
-          if (assistanceRouteUnavailable) this.#recordUnroutableAssistance(task.id,workEventId,traceId);
+          if (unavailableAssistance.has(sentAssistance.receiptId)) this.#recordUnroutableAssistance(task.id,workEventId,traceId,sentAssistance.receiptId);
           return;
         }
         if (!hasLaterWork() && (!recorded.followUp || recorded.settlement)) {
@@ -4644,11 +4648,11 @@ export class CCApplication {
     }
   }
 
-  #recordUnroutableAssistance(taskId: string, workEventId: string, traceId?: string) {
+  #recordUnroutableAssistance(taskId: string, workEventId: string, traceId?: string, receiptId=workEventId+":assistance") {
     const task = this.ledger.task(taskId);
     if (task?.phase !== "running" || task.candidateEventId !== workEventId) return;
     const detail = "Router could not resolve an authorized destination for the Lead's reviewed assistance. No provider send was attempted.";
-    this.ledger.record(taskId,{id:workEventId+":assistance-route-unavailable",kind:"interrupted",reason:"assistance-failed",detail});
+    this.ledger.record(taskId,{id:receiptId+"-route-unavailable",kind:"interrupted",reason:"assistance-failed",detail});
     this.#event("channel.assistance",detail,"router",taskId,undefined,{traceId,state:"failed"});
   }
 
@@ -4924,20 +4928,20 @@ export class CCApplication {
   }
 
   #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(), reviewedReply = false,
-    deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<void>) {
-    const packets = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+    deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<void | "route-unavailable">) {
+    const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<void | "route-unavailable">>}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: Promise<void>[] = [];
-    let received=false, assistanceReceived:boolean | undefined, reports=0;
+    let received=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
     const target: LeadDispatchIntent = {reference,receiver:this.#routerName(),workEventId,taskId,reviewedReply,
       available:this.startRouter().then(() => true, () => false),
       observePacket:(text,approval)=>{
-        if (packets.has(text)) return false;
-        const accepted=Promise.withResolvers<void>();
-        packets.set(text,accepted);
+        if (packets.has(text)) return;
+        const accepted=Promise.withResolvers<void>(), processed=Promise.withResolvers<void | "route-unavailable">();
+        packets.set(text,{accepted,processed});
         const assistance=approval && "disposition" in approval;
         if (assistance) assistanceReceived=false;
         const final=approval && "route" in approval && approval.final;
-        const operation=workEventId+(assistance ? ":assistance" : !approval || final ? ":delivery" :
+        const operation=workEventId+(assistance ? (requests++===0 ? ":assistance" : ":assistance:"+id([text])) : !approval || final ? ":delivery" :
           reports++ === 0 ? ":round-outcome" : ":round-outcome:"+id([text]));
         this.#routerPeers.set(text,()=>{
           this.#routerPeers.delete(text);
@@ -4945,19 +4949,24 @@ export class CCApplication {
           if (assistance) assistanceReceived=true;
           this.#event("router.delivery.received","Resident Router received the original Lead's outward message","router",
             taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
-          if (approval && deliver) (final ? finalDeliveries : deliveries).push(deliver(approval,operation).catch(error=>{
+          if (approval && deliver) (final ? finalDeliveries : deliveries).push(deliver(approval,operation).then(processed.resolve,error=>{
             this.#event(assistance ? "channel.assistance" : "channel.reply", "Router could not complete the reviewed handoff", "router",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
+            processed.resolve();
           }));
+          else processed.resolve();
           accepted.resolve();
         });
-        return true;
+        return {operation,processed:processed.promise};
       }};
     return {target,payload:()=>packets.keys().next().value,
-      get done(){return Promise.all([...packets.values()].map(v=>v.promise)).then(()=>{});},
+      get done(){return Promise.all([...packets.values()].map(v=>v.accepted.promise)).then(()=>{});},
       received:()=>assistanceReceived ?? received,
       delivery:()=>Promise.all(deliveries).then(()=>{}),
       finalDelivery:()=>Promise.all(finalDeliveries).then(()=>{}),
-      close:()=>{for(const [text,accepted] of packets){this.#routerPeers.delete(text);accepted.resolve();}}};
+      close:()=>{for(const [text,{accepted,processed}] of packets){
+        if(this.#routerPeers.delete(text)) processed.resolve();
+        accepted.resolve();
+      }}};
   }
 
   #observedReceipt(id: string, kind: "reply" | "ack" | "delivery" | "assistance",
@@ -5054,6 +5063,7 @@ export class CCApplication {
       let relayRejected = false, nativeRelayAccepted = false;
       let dispatchToolUseId: string | undefined, dispatchIntentSubmitted = false;
       let finalDraft: InTurnReview["handedOffFinal"];
+      const assistanceDispatches=new Map<string,{approval:NativeAssistanceHandoff; send:NativeDispatch}>();
       const askedRouter = new Set<string>();
       let leadRunner: ReturnType<typeof openRoleRunner> | undefined;
       let reviewRunner: ReturnType<typeof openRoleRunner> | undefined;
@@ -5136,7 +5146,9 @@ export class CCApplication {
               if(typeof candidate==="string" && candidate.trim()) {
                 if (team.revise && team.candidate && team.requestToolId) {
                   const previous=team.received ? JSON.parse(team.received.slice(team.request.length+1)) : undefined;
-                  if (!team.returned || (team.candidate===candidate && previous?.route===packet.route && previous?.disposition?.action===packet.disposition?.action))
+                  if (!team.returned || (team.candidate===candidate && previous?.route===packet.route &&
+                      previous?.disposition?.action===packet.disposition?.action &&
+                      isDeepStrictEqual(previous?.disposition?.assistance,packet.disposition?.assistance)))
                     return {decision:"block",reason:"This draft already has a review request. Use its native verdict; do not repeat the submission."};
                   await team.revise();
                 } else if(!team.replyOnly && team.candidate && team.candidate!==candidate) team.candidateRevised=true;
@@ -5180,11 +5192,10 @@ export class CCApplication {
             let payload:object={taskId:nativeIntent.taskId,text,route};
             if (team && !team.replyOnly) {
               if (reply.disposition?.action==="assist" || route==="assist") {
-                if (!approved?.assistance || team.handedOffAssistance)
-                  return {decision:"block",reason:"No outstanding authorized assistance destination for this handoff."};
+                if (!approved?.assistance)
+                  return {decision:"block",reason:"Assistance was not sent: no reviewed assistance for this handoff."};
                 approval={disposition:approved.assistance,text,candidate:approved.candidate,evidence:approved.evidence,
                   reason:approved.reason,reviewSession:team.reviewSession};
-                team.handedOffAssistance=approval;
                 payload={...payload,disposition:approved.assistance};
               } else {
                 // The Lead owns the reply. A review record is not a second copy for Router to match.
@@ -5194,7 +5205,10 @@ export class CCApplication {
               }
             }
             const message=nativeIntent.reference+"\n"+JSON.stringify(payload);
-            if (!nativeIntent.observePacket(message,approval)) return {decision:"block",reason:"This reviewed message was already handed off."};
+            const send=nativeIntent.observePacket(message,approval);
+            if (!send) return {decision:"block",reason:"This reviewed message was already handed off."};
+            if (approval && "disposition" in approval)
+              assistanceDispatches.set(event.tool_use_id,{approval,send});
             finalDraft=approval && "route" in approval && approved?.finalApproved ? {...approved,route} : undefined;
             dispatchToolUseId=event.tool_use_id;
             return message===requested.message ? {} : {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{...event.tool_input as object,message}}};
@@ -5249,7 +5263,7 @@ export class CCApplication {
             role === "router" && batchObjective,
             role === "router" && "Event channel-batch is a numbered optional batch, not another user request. Event assignment-publication contains only a ready destination and firstLine. Use native SendMessage with those values; the referenced packet contains the original message. Return ignore after transmission. Event reply-revision continues the original matter with the unsent draft and independent feedback. Decide what the request still needs using the current facts and receipts; the feedback is not an instruction to only rewrite a draft. Do not repeat effects already confirmed. Event control-result or reviewed-result carries the completed facts, not a new request. route on a current user message is an available native inquiry target for task_progress or task_verify; use firstLine then JSON {action,taskId} when taking that route. For a ledger-notice, use the recorded facts rather than treating them as execution instructions.",
             workTaskId && assignmentContinuityGuide, workTaskId && !input.readOnlyProgress && !input.liveVerification && leadTaskRecordGuide(join(workspace, taskRecordName)), input.guidance,
-            round && settlementGuide+" Current assistance receiptId: "+round+":assistance. This ID is for a new send only. For an existing request select its recorded receiptId."].filter(Boolean).join("\n"),
+            round && settlementGuide+" Current assistance receiptId: "+round+":assistance. This is the first assistance ID. Each later assistance has its own receiptId in the actual send result. Wait for the exact receipt you choose, not the earlier one."].filter(Boolean).join("\n"),
           indexes: resources?.indexes, principles: resources?.principles }),
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         agents: workTaskId ? { [workControlAgent]: {
@@ -5297,6 +5311,25 @@ export class CCApplication {
           const result=event.tool_response as {success?:boolean};
           if(result?.success===false) releaseUnsent(event.tool_use_id);
           if(result?.success!==true) return {};
+          const assistance=assistanceDispatches.get(event.tool_use_id);
+          if (assistance) {
+            const {operation,processed}=assistance.send;
+            let timer:ReturnType<typeof setTimeout>|undefined;
+            try {
+              const response=await Promise.race([processed.then(outcome=>({outcome})),new Promise<undefined>(resolve=>{
+                timer=setTimeout(()=>resolve(undefined),nativePeerWaitMs);
+              })]);
+              const receipt=this.ledger.receipt(operation), channel=this.channels.store.receipt(operation);
+              const state=receipt?.outcome==="sent" && receipt.messageId ? "sent"
+                : receipt?.outcome==="failed" || channel?.state==="failed" ? "failed"
+                : channel?.state==="pending" ? "pending" : channel ? "unconfirmed" : response ? "not-sent" : "no-execution-result";
+              const recipient=receipt?.recipientId ?? (receipt?.assistance?.conversationWide ? receipt.assistance.conversationId : undefined);
+              return {hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:
+                "Actual assistance outcome: "+JSON.stringify({receiptId:receipt?.id ?? channel?.id,state,recipient,messageId:receipt?.messageId,
+                  reason:channel?.reason ?? response?.outcome})+
+                ". SendMessage success is internal handoff only. If not sent, do not wait for a channel receipt; act on the actual result."}};
+            } finally { clearTimeout(timer); }
+          }
           if(verdict && packet.to===verdict.to && packet.message?.startsWith(verdict.reference+"\n")) verdict.sent();
           if(input.onRouterReviewReply && packet.to===input.onRouterReviewReply.to) input.onRouterReviewReply.sent();
           const sent=role==="router" ? this.#routerReplyReview?.sends.get(event.tool_use_id) : undefined;
@@ -5492,6 +5525,16 @@ export class CCApplication {
             "success" in event.tool_use_result && event.tool_use_result.success === true) {
           dispatchIntentSubmitted = true;
           if (input.inTurnReview && finalDraft) input.inTurnReview.handedOffFinal=finalDraft;
+        }
+        if (input.inTurnReview && event.type==="user" && Array.isArray(event.message.content) &&
+            (event.tool_use_result as {success?:boolean}|undefined)?.success===true) {
+          for(const block of event.message.content) if (block.type==="tool_result" && !block.is_error) {
+            const assistance=assistanceDispatches.get(block.tool_use_id);
+            if(assistance) {
+              input.inTurnReview.handedOffAssistance={...assistance.approval,receiptId:assistance.send.operation};
+              dispatchIntentSubmitted=true;
+                }
+          }
         }
         const relay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
         const toolUseId = relay?.toolUseId ?? relayToolUseId;

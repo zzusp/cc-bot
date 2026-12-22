@@ -16,6 +16,9 @@ import type {
 export type * from "./types.ts";
 export const unavailableDeliveryChannelEventId = (workEventId: string) => workEventId + ":delivery-channel-unavailable";
 
+export const roundAssistance = (receiptId:string,roundId:string|undefined) =>
+  roundId!==undefined && (receiptId===roundId+":assistance" || receiptId.startsWith(roundId+":assistance:"));
+
 type BodyRow = { body: string };
 type TaskDue = Exclude<DueNotice, {kind: "schedule"}>;
 const untrackedGraceMs = 60_000;
@@ -740,7 +743,7 @@ export class TaskLedger {
         if (task.settlement) {
           // 新 Lead 必须已有本人提交的计划。历史求助和 Router 直接办理的事项仍沿用原约定。
           this.#confirmLeadWait(task,next);
-          if (next.outcome!=="failed" || next.id!==task.settlement.roundId+":assistance") return next;
+          if (next.outcome!=="failed" || !roundAssistance(next.id,task.settlement.roundId)) return next;
         }
         if (!this.#currentAssistanceIntent(next)) return next;
         if (next.outcome === "sent" && next.messageId && assistanceDeadline(next.assistance.checkAt)) {
@@ -989,9 +992,8 @@ export class TaskLedger {
           ...(event.reviewOwner && { reviewOwner:event.reviewOwner }),
           ...(event.transcriptEntryId && { transcriptEntryId: event.transcriptEntryId }), at };
         task.review = undefined;
-        const assistanceId=event.id+":assistance";
-        if (task.interruption?.eventId !== "assistance-failure:"+assistanceId &&
-            task.interruption?.eventId !== assistanceBreakpointId(assistanceId))
+        const interruptionReceipt=task.interruption?.eventId.replace(/^assistance-(?:failure|audit):/, "");
+        if (!interruptionReceipt || !roundAssistance(interruptionReceipt,event.id))
           task.interruption = undefined;
         return;
       }

@@ -800,3 +800,97 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
     finally { reopened.close(); }
   } finally { await app.close();store.close();ledger.close(); }
 });
+
+for (const reachable of [true,false]) test("one Lead turn asks two people and learns the actual second outcome: reachable="+reachable, {timeout:45000}, async t=>{
+  const source={channel:"fixture",conversationId:"request-room",messageId:"original"};
+  const names=["Alice","Rui"] as const;
+  const texts=["Alice, can you approve checking this fixture?","Rui, can you confirm the missing timestamp?"];
+  const checkAt=new Date(Date.now()+3_600_000).toISOString();
+  const sent:{id:string;text:string;conversationId:string}[]=[];
+  const outcomes:{receiptId?:string;state:string;recipient?:string;messageId?:string;reason?:string}[]=[];
+  let handoff:{review:{to:string;firstLine:string};deliver:{to:string;firstLine:string}}|undefined;
+  const f=await fixture(t,request=>{
+    const sys=JSON.stringify(request.system), last=JSON.stringify(request.messages.at(-1)), all=JSON.stringify(request.messages);
+    const prepared=preparedRouterSend(request,"toolu_two_assign");
+    if(prepared){
+      handoff=JSON.parse(prepared.input.message.slice(prepared.input.message.indexOf("\n")+1)).workReply;
+      return prepared;
+    }
+    if(sys.includes("You are the independent Thread reviewer")){
+      if(last.includes("toolu_two_verdict")) return {type:"text",text:"Verdict returned."};
+      const n=last.includes(texts[1]!)?1:0;
+      assert.ok(last.includes(texts[n]!) && last.includes(names[n]!));
+      const to=/SendMessage to (cc-(?:lead|inquiry|scheduled)-[0-9a-f]+)/i.exec(sys)?.[1];
+      const ref=/review-verdict:[0-9a-f-]+/.exec(last)?.[0];
+      assert.ok(to&&ref);
+      return {type:"tool_use",id:"toolu_two_verdict_"+n,name:"SendMessage",input:{to,
+        message:ref+"\n"+JSON.stringify({accepted:true,finalApproved:false,reason:"Reviewed assistance "+n}),summary:"Return judgment"}};
+    }
+    function decision(id:string,input:object){return {type:"tool_use",id,name:"StructuredOutput",input};}
+    if(sys.includes("You are Work")){
+      assert.ok(handoff);
+      if(last.includes("Structured output provided successfully")) return {type:"text",text:"Recorded my decision."};
+      // Read exactly what was returned for each native send; never infer from successful handoff alone.
+      if(last.includes("toolu_two_handoff_0")||last.includes("toolu_two_handoff_1")){
+        const n=last.includes("toolu_two_handoff_1")?1:0;
+        const collect=(x:unknown):string[]=>typeof x==="string"?[x]:Array.isArray(x)?x.flatMap(collect):
+          x && typeof x==="object"?Object.values(x).flatMap(collect):[];
+        const raw=/Actual assistance outcome: (\{[^}]+\})/.exec(collect(request.messages.at(-1)).join("\n"))?.[1];
+        if(!raw) return decision("toolu_two_missing_outcome",{decision:{kind:"quiet_close",reason:"The send returned no observable channel result."}});
+        outcomes[n]=JSON.parse(raw);
+        if(n===1){
+          const observed=outcomes[n]!;
+          if(observed.state==="not-sent") return decision("toolu_no_wait",{decision:{kind:"quiet_close",reason:"The second recipient was not reached; no delivery to wait for."}});
+          return decision("toolu_wait_second",{decision:{kind:"blocked",reason:"I need the timestamp."},update:{action:"follow_up",plan:{
+            kind:"person",assignee:observed.recipient,receiptId:observed.receiptId,nextStep:"Confirm the timestamp",checkAt}}});
+        }
+      }
+      const n=all.includes("toolu_two_handoff_0")?1:0;
+      if(last.includes("Reviewed assistance "+n)){
+        return {type:"tool_use",id:"toolu_two_handoff_"+n,name:"SendMessage",input:{to:handoff.deliver.to,
+          message:handoff.deliver.firstLine+"\n"+JSON.stringify({text:texts[n],route:"assist",disposition:{action:"assist"}}),summary:"Send the approved assistance"}};
+      }
+      return {type:"tool_use",id:"toolu_two_review_"+n,name:"SendMessage",input:{to:handoff.review.to,
+        message:handoff.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:texts[n]},candidate:texts[n],route:"assist",evidence:"The missing fixture data is task-scoped.",disposition:{action:"assist",assistance:{
+          text:texts[n],recipientName:n && !reachable?"Unknown fixture person":names[n],privateOnly:true,channelId:"helper",nextStep:"Confirm the timestamp",checkAt,
+        }}}),summary:"Review this specific assistance"}};
+    }
+    if(last.includes("<cross-session-message")||last.includes("toolu_two_assign")||last.includes("Structured output provided successfully"))
+      return {type:"text",text:"Received."};
+    return decision("toolu_two_task",{action:"work",title:"Check the fixture",instruction:"Check the fixture timestamp."});
+  });
+  const {CCApplication}=await import("../src/application.ts");
+  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
+  const {TaskLedger}=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(":memory:"), ledger=new TaskLedger(":memory:");
+  const channels=new ChannelGateway({store,adapters:[
+    {id:"fixture",async send(i){return {...i,state:"sent",messageId:"source-reply"};}},
+    {id:"helper",async resolveDirectAssistanceRecipient(name) {
+      if(name!=="Alice"&&name!=="Rui") return;
+      return {channel:"helper",conversationId:name.toLowerCase()+"-dm",recipientId:name.toLowerCase()};
+    },async send(intent) {
+      sent.push({id:intent.id,text:intent.text,conversationId:intent.conversationId});
+      return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"provider-"+sent.length};
+    }}
+  ]});
+  const app=new CCApplication({...f,channels,ledger});
+  try {
+    channels.receive({...source,senderId:"owner",occurredAt:Date.now(),text:"Check the fixture timestamp.",kind:"message",revision:"1"});
+    await app.poll();
+    await app.waitForWork();
+    assert.deepEqual(sent.map(x=>[x.conversationId,x.text]),reachable?[["alice-dm",texts[0]],["rui-dm",texts[1]]]:[["alice-dm",texts[0]]]);
+    assert.deepEqual(outcomes.map(x=>x.state),reachable?["sent","sent"]:["sent","not-sent"]);
+    assert.ok(outcomes[0]!.receiptId);
+    assert.equal(ledger.receipt(outcomes[0]!.receiptId)?.messageId,"provider-1");
+    if(reachable){
+      assert.ok(outcomes[1]!.receiptId);
+      assert.notEqual(outcomes[0]!.receiptId,outcomes[1]!.receiptId);
+      assert.equal(ledger.receipt(outcomes[1]!.receiptId)?.messageId,"provider-2");
+      assert.deepEqual(ledger.tasks()[0]?.followUp?.plan,{kind:"person",assignee:"rui",receiptId:outcomes[1]!.receiptId,nextStep:"Confirm the timestamp",checkAt});
+    } else {
+      assert.equal(outcomes[1]?.reason,"route-unavailable");
+      assert.equal(outcomes[1]!.receiptId,undefined,"a request rejected before provider send has no channel receipt");
+      assert.equal(ledger.tasks()[0]?.followUp,undefined);
+    }
+  } finally { await app.close();store.close();ledger.close(); }
+});
