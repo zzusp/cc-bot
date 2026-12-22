@@ -234,8 +234,13 @@ test("native outward review returns directly to the original Lead turn: " + kind
       assert.ok(!sent.some(item=>item.text.includes("round-memory")));
     }
     if(kind==="task-message") {
-      const lead=f.requests.find(r=>JSON.stringify(r.system).includes("reply-draft:")&&JSON.stringify(r.messages).includes("router-inquiry:"));
-      const prompt=JSON.stringify([lead?.system,lead?.messages]);
+      const lead=f.requests.find(r=>JSON.stringify(r.system).includes("You are the task Lead handling a task message")&&
+        r.messages.some(message=>{
+          const body=JSON.stringify(message);
+          return body.includes("<cross-session-message")&&body.includes("router-inquiry:");
+        }));
+      assert.ok(lead,"capture the actual task-message Lead receiving the native inquiry, not Router's send");
+      const prompt=JSON.stringify([lead.system,lead.messages]);
       assert.ok(prompt.includes("Classify it as supplement") && !prompt.includes("answering one progress inquiry"),"Lead receives the task-message objective");
     }
     assert.ok(sawOriginalRouter,"the original Router turn sends the actual new question to the Lead via SDK");
