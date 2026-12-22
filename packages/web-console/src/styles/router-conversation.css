@@ -36,7 +36,7 @@
   .router-workspace .execution-transcript > .transcript {
     padding-inline:var(--record-inset-start) var(--record-inset-end);
   }
-  .router-workspace .execution-history > :not(.execution-transcript),
+  .router-workspace .execution-history > :not(.execution-transcript):not(.board-empty),
   .router-workspace .execution-transcript > .notice {
     margin-inline:var(--record-inset-start) var(--record-inset-end);
   }
