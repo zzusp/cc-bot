@@ -3,7 +3,7 @@ import { join } from "node:path";
 import test, { describe } from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
-import { fixture, routerReviewPacket, submitRouterReview } from "./sdk-fixture.ts";
+import { fixture } from "./sdk-fixture.ts";
 
 describe("Native SDK recovery", { concurrency: 2 }, () => {
 test("a cancelled native Work process resumes its existing session and committed context", { timeout: 60000 }, async (t) => {
@@ -99,54 +99,21 @@ test("an unreceived native relay cancels its SDK sender before reopening the ori
 });
 });
 
-test("resident SDK Router continues the original request after an evidence-based rejection", {timeout:45000}, async t => {
+test("resident SDK Router distinguishes task closure from provider cancellation directly", {timeout:45000}, async t => {
   const original = "Arrange the fixture appointment.";
   const request = "Close the local task and cancel the fixture appointment.";
-  const draft = "The appointment was cancelled.";
-  const amended = "The appointment is closed.";
   const final = "The task is closed; cancellation of the appointment is not confirmed.";
-  const finding = "The task closure does not establish provider cancellation.";
-  const secondFinding = "The local task is closed, not the appointment.";
-  const findings = new Set<string>();
-  let verifiedReviewInput = false;
   const f = await fixture(t, (body, step) => {
     const current = JSON.stringify(body.messages.at(-1));
+    assert.doesNotMatch(current,/<reply_reviewer_prefix>|router-reply-verdict:/);
     if (current.includes("Structured output provided successfully")) return {type:"text",text:"Recorded."};
-    const evidence = {original,request,receipt:"fixture-progress-receipt",observation:"No provider cancellation confirmation."};
-    const review=routerReviewPacket(body);
-    if (review) {
-      assert.deepEqual(review.context,evidence);
-      assert.ok(!body.tools.some((tool:{name:string})=>tool.name==="StructuredOutput"));
-      verifiedReviewInput=true;
-      const verdict = review.draft===draft ? {accepted:false,reason:finding}
-        : review.draft===amended ? {accepted:false,reason:secondFinding}
-        : {accepted:true,reason:"Accurately distinguishes the recorded outcomes."};
-      const to=/SendMessage to (cc-[a-z0-9-]+)/.exec(JSON.stringify(body.system))?.[1];
-      assert.ok(to);
-      return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",input:{
-        to,message:review.verdict.reference+"\n"+JSON.stringify(verdict),summary:"Return the review verdict"}};
-    }
-    assert.doesNotMatch(current,/reply-review-publication|reply-revision/);
-    if(current.includes("<reply_reviewer_prefix>")) {
-      for(const value of [request,original,"fixture-progress-receipt"]) assert.ok(current.includes(value),value);
-      return submitRouterReview(body,draft,"initial",evidence);
-    }
-    if(current.includes("<cross-session-message") && current.includes("router-reply-verdict:")) {
-      assert.deepEqual(sent,[],"only the final decision may reach the channel");
-      if(current.includes(finding)) {
-        findings.add(finding);
-        return submitRouterReview(body,amended,"amended",evidence);
-      }
-      if(current.includes(secondFinding)) {
-        findings.add(secondFinding);
-        return submitRouterReview(body,final,"final",evidence);
-      }
-      assert.match(current,/Accurately distinguishes/);
+    if (current.includes(request)) {
+      for(const value of [original,"fixture-progress-receipt"]) assert.ok(current.includes(value),value);
       return {type:"tool_use",id:"toolu_fixture_close_"+step,name:"StructuredOutput",
-        input:{action:"close",taskId:"fixture-booking",text:final}};
+        input:{action:"close",taskId:"fixture-booking",outline:{conclusion:final},text:final}};
     }
     return {type:"text",text:"No additional decision."};
-  },{customReplyReview:true});
+  });
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelStore,ChannelGateway}=await import("../src/channels/index.ts");
   const {TaskLedger}=await import("../src/ledger/index.ts");
@@ -168,8 +135,7 @@ test("resident SDK Router continues the original request after an evidence-based
     channels.receive({...source,messageId:"request",replyTo:"original",senderId:"operator",occurredAt:Date.now(),kind:"message",revision:"1",text:request});
     await app.poll();
     assert.equal(ledger.task("fixture-booking")?.phase,"closed");
-    assert.deepEqual([...findings],[finding,secondFinding]);
-    assert.equal(verifiedReviewInput,true);
+    assert.ok(!f.requests.some(req=>JSON.stringify(req.system).includes("You are the independent outward reply reviewer")));
     assert.deepEqual(sent,[{text:final,quote:"request"}]);
   } finally {await app.close();store.close();ledger.close();}
 });

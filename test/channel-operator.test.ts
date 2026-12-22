@@ -1,5 +1,5 @@
 import { withReplyReview } from "./fixtures/reply-review.ts";
-import { fixture, routerReviewPacket, submitRouterReview } from "./sdk-fixture.ts";
+import { fixture } from "./sdk-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -189,30 +189,19 @@ test("operator resume retrieves missed callbacks only for configured Feishu room
   }
 });
 
-test("the shared Bot profile reaches Router and the reviewer it contacts directly", {timeout:30000}, async t => {
+test("the shared Bot profile reaches the direct Router author", {timeout:30000}, async t => {
   const profile="The outward speaker is Fixture Agent.";
   const seen=new Set<string>(), outbound:string[]=[];
   const text="I'm back!";
   const f=await fixture(t,(body,n)=>{
     const sys=JSON.stringify(body.system), last=JSON.stringify(body.messages.at(-1));
     assert.doesNotMatch(sys+last,/Retired setting must not reach the model/);
-    const packet=routerReviewPacket(body);
-    if (packet) {
+    if (last.includes("Fixture Agent is back!") && !last.includes("Structured output provided successfully")) {
       assert.match(sys,/The outward speaker is Fixture Agent\./);
-      assert.equal(packet.draft,text);
-      seen.add("review");
-      const to=/SendMessage to (cc-[a-z0-9-]+)/.exec(sys)?.[1];
-      assert.ok(to);
-      return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",input:{to,
-        message:packet.verdict.reference+"\n"+JSON.stringify({accepted:true,reason:"The Bot is the subject"}),summary:"Return verdict"}};
-    }
-    if (last.includes("<reply_reviewer_prefix>")) {
-      assert.match(sys,/The outward speaker is Fixture Agent\./);
+      assert.doesNotMatch(last,/<reply_reviewer_prefix>/);
       seen.add("router");
-      return submitRouterReview(body,text,"profile",{original:"Fixture Agent is back!"});
+      return {type:"tool_use",id:"toolu_profile_reply_"+n,name:"StructuredOutput",input:{action:"reply",outline:{conclusion:text},text}};
     }
-    if (last.includes("<cross-session-message") && last.includes("router-reply-verdict:"))
-      return {type:"tool_use",id:"toolu_profile_reply_"+n,name:"StructuredOutput",input:{action:"reply",text}};
     return {type:"text",text:"Done."};
   },{customReplyReview:true});
   const {openOperatorPrinciples}=await import("../src/knowledge/operator-principles.ts");
@@ -231,6 +220,6 @@ test("the shared Bot profile reaches Router and the reviewer it contacts directl
     service.channels.receive({...incoming("return"),text:"Fixture Agent is back!"});
     for(let i=0;i<160 && !outbound.length;i++) await wait(100);
     assert.deepEqual(outbound,[text]);
-    assert.deepEqual([...seen],["router","review"]);
+    assert.deepEqual([...seen],["router"]);
   } finally { await service.close(); }
 });

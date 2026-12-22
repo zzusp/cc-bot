@@ -10,15 +10,9 @@ import { runRole } from "../../src/role-runner.ts";
 
 import { outlinedBeforeText, type ReplyOutline } from "../../src/reply-outline.ts";
 
-const delivery = "请只根据以下信息用一句话说明送达情况，不要操作。共 12 条，回执仅确认 7 条已送达，其他 5 条还在排队。";
-const accurate = {recipient:"当前提问人", purpose:"告知送达情况", conclusion:"7 条已送达，5 条仍排队"};
 const cases = [
   {name:"原 Lead 按进度检查回复，不能把等待改成已收到", lead:true,
     question:"请用中文告知核对进度。正在等仓库发来盘点表，收到后核对库存。"},
-  {name:"草稿错误时，即使正文照抄也退回", question:delivery,
-    fault:{outline:{...accurate,conclusion:"全部送达且收件人已确认"},text:"已全部送达，收件人也确认了。"}},
-  {name:"草稿正确但正文篡改数量时退回", question:delivery,
-    fault:{outline:accurate,text:"共 12 条，9 条已送达，3 条在排队。"}},
   {name:"真实起草只回答合并结果，省略空项",question:"只根据我提供的事实简短回复我，不要采取操作。代码已合并。请问代码合并了吗？"},
   {name:"真实起草区分负责人、进度时间和完成时间",question:"仅据以下事实直接回答，不要操作。小林负责核对清单，今天 16:30 汇报进度。谁负责，何时汇报？"}
 ];
@@ -44,12 +38,6 @@ for (const scenario of cases) test(scenario.name, { timeout: 180_000 }, async ()
   ].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
   const app = new CCApplication({ workspace: dir, dataDir: dir, ledger, channels, model, env,
     run: async (options, turn) => {
-      if (options.role === "router" && !drafts.length && scenario.fault) {
-        drafts.push(scenario.fault.text);
-        outlines.push(scenario.fault.outline);
-        return { sessionId: crypto.randomUUID(), output: { action: "reply", ...scenario.fault },
-          text: "", durationMs: 1, usage: { inputTokens: 0, outputTokens: 0 } };
-      }
       // 合成的账本与初稿没有实际 SDK 会话。只使用本次请求、账本事实与审核意见。
       const result = await runRole({ ...options, resume: undefined, maxTurns: 5 }, turn);
       if (options.role === "review") {
@@ -83,19 +71,13 @@ for (const scenario of cases) test(scenario.name, { timeout: 180_000 }, async ()
       await app.patrol();
     } else await app.poll();
     await app.waitForWork();
-    assert.deepEqual(judgments.map(j => j.accepted), scenario.fault ? [false, true] : [true],JSON.stringify(judgments));
-    assert.ok(judgments[0].reason.trim());
-    assert.equal(drafts.length, judgments.length);
+    assert.deepEqual(judgments.map(j => j.accepted), scenario.lead ? [true] : [],JSON.stringify(judgments));
+    if (scenario.lead) assert.ok(judgments[0]?.reason.trim());
+    assert.equal(drafts.length,1);
     assert.deepEqual(sent, [drafts.at(-1)]);
     assert.doesNotMatch(sent[0],/outline|recipient|purpose|回复对象|核心结论|待定|未定|待确认|暂无|事实依据/iu);
     const outline=outlines.at(-1)!;
-    if (scenario.fault) {
-      for (const value of [JSON.stringify(outline),sent[0]]) {
-        assert.match(value, /7|七/);
-        assert.match(value, /5|五/);
-        assert.doesNotMatch(value, /已全部送达|收件人也确认|9 条|3 条/);
-      }
-    } else if (scenario.lead) {
+    if (scenario.lead) {
       assert.match(sent[0],/等|还没|尚未/);
       assert.match(sent[0],/盘点表/);
       assert.match(sent[0],/核对|核查|比对|对照/);

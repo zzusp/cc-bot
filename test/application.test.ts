@@ -2663,8 +2663,8 @@ test("a fresh action does not wait for Control on the superseded disposition", {
   assert.equal(controls,0);
 });
 
-test("a declined or delayed acceptance reply cannot prevent the Lead from starting", {timeout:5000}, async t=>{
-  const reviewing=Promise.withResolvers<void>(), started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+test("Router acknowledgment is sent without review and the Lead starts", {timeout:5000}, async t=>{
+  let acceptanceReviews=0; const started=Promise.withResolvers<void>();
   const f=await fixture(t, async (o,turn)=>{
     if(o.role==="router") return result("router","",{action:"work",title:"Authorized action",text:"我来处理。",instruction:"Run the official client.",operationGoal:"verified",estimateMinutes:4});
     if(o.role==="review") return result("review","",{accepted:true,finalApproved:false,reason:"Fixture confirmed an outstanding user action."});
@@ -2673,17 +2673,18 @@ test("a declined or delayed acceptance reply cannot prevent the Lead from starti
     return result("lead","I started the task.\n<operation-checkpoint>"+JSON.stringify({stage:"not-started",nextOwner:"lead",nextStep:"Fixture ended."})+"</operation-checkpoint>");
   },undefined,undefined,undefined,async(_o,turn)=>{
     if(turn.currentFacts?.includes("Reply purpose: acceptance")){
-      reviewing.resolve(); await release.promise;
+      acceptanceReviews++;
       return result("reply-review","",{accepted:false,text:"",reason:"No unsupported ETA."});
     }
     return result("reply-review","",{accepted:true,text:turn.message,reason:"Fixture"});
   });
   f.channels.receive(message("work-with-rejected-ack","Start the authorized task"));
   const poll=f.app.poll();
-  try{await Promise.all([reviewing.promise,started.promise,poll]);}finally{release.resolve();}
+  await Promise.all([started.promise,poll]);
   await f.app.waitForWork();
   assert.ok(f.ledger.tasks()[0]?.sessions.work);
-  assert.ok(!f.sent.some(intent=>intent.id.endsWith(":ack")));
+  assert.equal(acceptanceReviews,0);
+  assert.ok(f.sent.some(intent=>intent.id.endsWith(":ack")));
 });
 
 test("stale review recovery cannot reopen the Lead after a newer operation result", {timeout:6000}, async t=>{

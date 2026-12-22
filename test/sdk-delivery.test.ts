@@ -8,7 +8,7 @@ import test, { describe } from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { reviewAgents } from "../src/review/roles.ts";
 
-import { fixture, preparedRouterSend, submitRouterReview } from "./sdk-fixture.ts";
+import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
 describe("Native SDK scenarios", { concurrency: 2 }, () => {
 describe("Four-role delivery, foreground compaction and review rework", () => {
@@ -479,7 +479,8 @@ test("native resident Router grounds who-is-this in a contact added after the se
       assert.match(message, /<current_facts>[\s\S]*Verified contact:[\s\S]*翠丝[\s\S]*钉钉[\s\S]*does not confirm/);
       assert.doesNotMatch(message, /SYNTHETIC_PRIVATE_CONTACT_ACCOUNT|unrelated-profile/);
     }
-    if (!message.includes("<reply_reviewer_prefix>")) return {type:"text",text:"Final decision."};
+    if (!message.includes(question) && !message.includes("Open a resident Router session.")) return {type:"text",text:"Final decision."};
+    assert.doesNotMatch(message,/<reply_reviewer_prefix>/);
     return { type:"tool_use", id:"toolu_contact_live_"+n, name:"StructuredOutput",
       input:{action:"reply",outline:{conclusion:message.includes(question)?expected:"Fixture first turn."},text:message.includes(question)?expected:"Fixture first turn."} };
   });
@@ -506,7 +507,7 @@ test("native resident Router grounds who-is-this in a contact added after the se
     await ask("ask-contact",question,2);
     assert.deepEqual({text:delivered[1]!.text,replyTo:delivered[1]!.replyTo},{text:expected,replyTo:"ask-contact"});
     assert.equal((await readFile(join(f.dataDir,"router-session"),"utf8")).trim(),first);
-    assert.equal(f.requests.filter(request=>JSON.stringify(request.messages.at(-1)).includes("<reply_reviewer_prefix>")).length,2);
+    assert.equal(f.requests.filter(request=>JSON.stringify(request.messages.at(-1)).includes("<reply_reviewer_prefix>")).length,0);
   } finally { await service.close(); }
 });
 
@@ -558,21 +559,13 @@ test("native Lead result points to the same transcript entry used by the task UI
   assert.equal(page?.items.find(row=>row.id===result.transcriptEntryId)?.text,"Verified result");
 });
 
-test("direct Router reply is reviewed by a separate native SDK session", {timeout:30000}, async t => {
-  let sawVerdict=false;
-  const finishReview=Promise.withResolvers<void>();
-  t.signal.addEventListener("abort",()=>finishReview.resolve(),{once:true});
+test("direct Router reply uses outline and no independent Review", {timeout:30000}, async t => {
   const f=await fixture(t,request=>{
     const last=JSON.stringify(request.messages.at(-1));
-    if (last.includes("Structured output provided successfully")) return {type:"text",text:"Router reply returned."};
-    if (last.includes("router-reply-verdict:") && last.includes("<cross-session-message")) {
-      sawVerdict=true;
-      return {type:"tool_use",id:"toolu_direct",name:"StructuredOutput",input:{action:"reply",outline:{recipient:"requester",conclusion:"Confirmed answer"},text:"Confirmed answer"}};
-    }
-    assert.doesNotMatch(last,/reply-review-publication/);
-    if (!last.includes("<reply_reviewer_prefix>")) return {type:"tool_use",id:"toolu_direct_unexpected",name:"StructuredOutput",input:{action:"ignore"}};
-    return submitRouterReview(request,"Confirmed answer","direct",{original:"What is the confirmed answer?",recipient:"requester"});
-  },{routerReviewFinish:finishReview.promise});
+    assert.doesNotMatch(last,/<reply_reviewer_prefix>|router-reply-verdict:/);
+    if (!last.includes("What is the confirmed answer?")) return {type:"text",text:"Recorded."};
+    return {type:"tool_use",id:"toolu_direct",name:"StructuredOutput",input:{action:"reply",outline:{recipient:"requester",conclusion:"Confirmed answer"},text:"Confirmed answer"}};
+  });
   const { CCApplication }=await import("../src/application.ts");
   const { ChannelGateway,ChannelStore }=await import("../src/channels/index.ts");
   const { TaskLedger }=await import("../src/ledger/index.ts");
@@ -587,28 +580,10 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
     channels.receive({channel:"fixture",conversationId:"direct-room",messageId:"direct-question",kind:"message",
       revision:"1",senderId:"requester",occurredAt:Date.now(),text:"What is the confirmed answer?"});
     await app.poll();
-    assert.ok(sawVerdict,"the original Router model reads the actual verdict before submitting its reply");
-    assert.deepEqual(replies,["Confirmed answer"],"the final reply does not wait for Review cleanup");
-    assert.ok(!app.snapshot().events?.some(event=>event.kind==="role.complete"&&event.role==="review"),
-      "the reviewer is still finishing and was not cancelled by delivery");
-    finishReview.resolve();
-    let ended;
-    for(let i=0;i<100 && !ended;i++) {
-      ended=app.snapshot().events?.find(event=>event.kind==="role.complete"&&event.role==="review");
-      if(!ended) await new Promise(resolve=>setTimeout(resolve,50));
-    }
-    assert.equal(ended?.state,"completed");
+    assert.deepEqual(replies,["Confirmed answer"]);
     assert.equal(ledger.tasks().length,0);
-    const reviewer=f.requests.find(req=>JSON.stringify(req.system).includes("You are the independent outward reply reviewer"));
-    assert.ok(reviewer);
-    assert.doesNotMatch(JSON.stringify(reviewer.messages),/Unplanned answer/);
-    assert.match(JSON.stringify(reviewer.messages),/router-reply-draft:.*Confirmed answer/);
-    assert.match(JSON.stringify(reviewer.messages),/What is the confirmed answer/);
-    assert.match(JSON.stringify(reviewer.system),/the exact draft answers the current question for this recipient/);
-    assert.match(JSON.stringify(reviewer.system),/Do not write a replacement, execute the task, or decide task completion/);
-    assert.ok(!reviewer.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.text);
+    assert.ok(!f.requests.some(req=>JSON.stringify(req.system).includes("You are the independent outward reply reviewer")));
   } finally {
-    finishReview.resolve();
     await app.close();
     store.close();
     ledger.close();

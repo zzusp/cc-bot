@@ -26,7 +26,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
     const publication=preparedRouterSend(request, "toolu_orig_router_inquiry");
     if(publication){
       publicationTurns++;
-      assert.match(JSON.stringify(request.system), /direct replies, acknowledgments and status updates as ready-to-send chat/);
+      assert.match(JSON.stringify(request.system), /direct replies, acknowledgments and status updates as final ready-to-send chat/);
       const ref=publication.input.message.split("\n")[0];
       if(kind==="task-message") {
         const native=JSON.parse(publication.input.message.slice(ref.length+1));

@@ -8,7 +8,6 @@ export interface Turn {
   role?: Role;
   objective: string;
   event?: "channel-batch" | "assignment-publication" | "ledger-notice" | "control-result" | "reviewed-result" | "reply-revision" | "reply-review-publication" | "routing-retry" | "reply-review";
-  replyReviewerPrefix?: string;
   route?: Readonly<{ to: string; firstLine: string; taskId?: string }>;
   operationAttempt?: { prior:"active"|"expired"|"none"; request:"new-input"|"confirmation"|"internal"; expiresAt?:string };
   botProfile?: string;
@@ -34,8 +33,8 @@ const section = (name: string, entries: readonly string[] = [], item = "item") =
 
 /** Project only message data to SDK transport. Objectives and settings stay on the owning role. */
 export function sessionMessage(turn: Turn) {
-  const { role, event, route, replyReviewerPrefix, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, attachments, citations, history, evidence } = turn;
-  return { role, event, route, replyReviewerPrefix, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, attachments, citations, history, evidence };
+  const { role, event, route, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, attachments, citations, history, evidence } = turn;
+  return { role, event, route, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, attachments, citations, history, evidence };
 }
 
 export function formatTurn(input: Turn): string {
@@ -46,7 +45,6 @@ export function formatTurn(input: Turn): string {
     ...(turn.event ? [tag("event", turn.event)] : []),
     ...(turn.route ? [tag("route", JSON.stringify(turn.route))] : []),
     ...(turn.task ? [tag("task", turn.task)] : []),
-    ...(turn.replyReviewerPrefix ? [tag("reply_reviewer_prefix", turn.replyReviewerPrefix)] : []),
     tag("message", turn.message),
     ...(turn.operationAttempt ? [tag("operation_attempt", JSON.stringify(turn.operationAttempt))] : []),
     ...section("current_facts", turn.currentFacts, "fact"),
@@ -76,11 +74,11 @@ const draftingGuide = [
   outlineGuide,
   "Before submitting, check the draft against the latest request and corrections. Answer every material part in the recipient's language. Lead with the answer, decision or concrete blocker. Use plain words and short paragraphs; separate items only when their outcomes differ.",
   "Test each claim against a specific observation. Distinguish what I know, what I infer and what remains unknown. Keep useful numbers, dates, links and scope. Never turn an attempt into completion, a plan into a promise, or an internal handoff into delivery.",
-  "Read the message as its recipient. Remove process narration, generic reassurance and defensive filler. If blocked, explain the impact and the smallest useful next step. Ask only for something this recipient can supply. On rejection, fix the cited gaps yourself and submit the changed draft for independent review. Preserve verified work; never repeat an operation for wording."
+  "Read the message as its recipient. Remove process narration, generic reassurance and defensive filler. If blocked, explain the impact and the smallest useful next step. Ask only for something this recipient can supply. Preserve verified work; never repeat an operation for wording."
 ].join(" ");
 const replyDraftRole: Partial<Record<Role,string>> = {
-  work:"After outlining, write the exact message the requester should receive, not a handoff to Review. Keep supporting evidence in internal fields and submit only the exact outward draft with separate private evidence for review.",
-  router:"Write direct replies, acknowledgments and status updates as ready-to-send chat, before sending them for review. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
+  work:"After outlining, write the exact message the requester should receive, not a handoff to Review. Keep supporting evidence in internal fields and submit only the exact outward draft with separate private evidence for review. On rejection, fix the cited gaps yourself and submit the changed draft for independent review.",
+  router:"Write direct replies, acknowledgments and status updates as final ready-to-send chat after the outline. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
 };
 
 export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes = [], principles = [] }: {
