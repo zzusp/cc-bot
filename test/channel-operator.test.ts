@@ -1,4 +1,5 @@
 import { withReplyReview } from "./fixtures/reply-review.ts";
+import { fixture, routerReviewPacket, submitRouterReview } from "./sdk-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -188,42 +189,48 @@ test("operator resume retrieves missed callbacks only for configured Feishu room
   }
 });
 
-test("the shared Bot profile is passed to the Router and its independent reply review", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "cc-bot-profile-"));
-  const {openOperatorPrinciples} = await import("../src/knowledge/operator-principles.ts");
-  const store = openOperatorPrinciples(dataDir);
-  const profile = "The outward speaker is Fixture Agent.";
-  await store.save("bot", { text:profile, expectedVersion:(await store.read("bot")).version });
-  for (const role of ["router", "execution"]) {
-    const dir = join(dataDir, "config", role);
-    await mkdir(dir, {recursive:true});
-    await writeFile(join(dir,"AGENTS.md"), "Retired setting must not reach the model.");
-  }
-  const seen = new Map<string, string | undefined>();
-  const outbound: string[] = [];
-  const service = await startService({
-    dataDir, workspace: dataDir,
-    adapters: [{ id: "first", async send(intent) {
-      outbound.push(intent.text);
-      return { ...intent, state: "sent", messageId: "confirmed-reply" };
-    } }],
-    async run(options, turn) {
-      seen.set(options.role, options.guidance?.includes(profile) ? profile : undefined);
-      assert.equal(turn.botProfile,undefined);
-      assert.doesNotMatch(JSON.stringify(turn) + options.guidance, /Retired setting must not reach the model/);
-      const text = "I'm back!";
-      return { sessionId: options.role, text: "", durationMs: 1, usage: {inputTokens:0,outputTokens:0},
-        output: options.role === "review" ? {accepted:true,text,reason:"The Bot is the subject"} : {action:"reply",text} };
+test("the shared Bot profile reaches Router and the reviewer it contacts directly", {timeout:30000}, async t => {
+  const profile="The outward speaker is Fixture Agent.";
+  const seen=new Set<string>(), outbound:string[]=[];
+  const text="I'm back!";
+  const f=await fixture(t,(body,n)=>{
+    const sys=JSON.stringify(body.system), last=JSON.stringify(body.messages.at(-1));
+    assert.doesNotMatch(sys+last,/Retired setting must not reach the model/);
+    const packet=routerReviewPacket(body);
+    if (packet) {
+      assert.match(sys,/The outward speaker is Fixture Agent\./);
+      assert.equal(packet.draft,text);
+      seen.add("review");
+      const to=/SendMessage to (cc-[a-z0-9-]+)/.exec(sys)?.[1];
+      assert.ok(to);
+      return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",input:{to,
+        message:packet.verdict.reference+"\n"+JSON.stringify({accepted:true,reason:"The Bot is the subject"}),summary:"Return verdict"}};
     }
-  });
-  try {
-    service.channels.receive({ ...incoming("return"), text: "Fixture Agent is back!" });
-    await reached(() => outbound.length === 1);
-    assert.deepEqual(outbound, ["I'm back!"]);
-    assert.equal(seen.get("router"), profile);
-    assert.equal(seen.get("review"), profile);
-  } finally {
-    await service.close();
-    await rm(dataDir, { recursive: true, force: true });
+    if (last.includes("<reply_reviewer_prefix>")) {
+      assert.match(sys,/The outward speaker is Fixture Agent\./);
+      seen.add("router");
+      return submitRouterReview(body,text,"profile",{original:"Fixture Agent is back!"});
+    }
+    if (last.includes("<cross-session-message") && last.includes("router-reply-verdict:"))
+      return {type:"tool_use",id:"toolu_profile_reply_"+n,name:"StructuredOutput",input:{action:"reply",text}};
+    return {type:"text",text:"Done."};
+  },{customReplyReview:true});
+  const {openOperatorPrinciples}=await import("../src/knowledge/operator-principles.ts");
+  const store=openOperatorPrinciples(f.dataDir);
+  await store.save("bot",{text:profile,expectedVersion:(await store.read("bot")).version});
+  for(const role of ["router","execution"]) {
+    const dir=join(f.dataDir,"config",role);
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,"AGENTS.md"),"Retired setting must not reach the model.");
   }
+  const service=await startService({...f,adapters:[{id:"first",async send(intent){
+    outbound.push(intent.text);
+    return {...intent,state:"sent",messageId:"confirmed-reply"};
+  }}]});
+  try {
+    service.channels.receive({...incoming("return"),text:"Fixture Agent is back!"});
+    for(let i=0;i<160 && !outbound.length;i++) await wait(100);
+    assert.deepEqual(outbound,[text]);
+    assert.deepEqual([...seen],["router","review"]);
+  } finally { await service.close(); }
 });

@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>, options?: { skipThreadPublisher?: boolean; alterThreadDraft?: boolean; customReplyReview?: boolean }) {
+export async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>, options?: { skipThreadPublisher?: boolean; alterThreadDraft?: boolean; customReplyReview?: boolean; routerReviewFinish?: Promise<void> }) {
   const dataDir = await mkdtemp(join(await realpath(tmpdir()), "cc-bot-sdk-"));
   const workspace = join(dataDir, "work");
   await mkdir(workspace);
@@ -33,7 +33,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
       const transportOnly = /You are (?:Lead|Review)\x27s internal publisher/.test(incoming);
       const directThread = current.includes("Native Thread handoff to ") || current.includes('toolu_direct_thread');
       const routerReviewDraft = routerReviewPacket(body);
-      const routerReviewPublisher = fixtureRouterReviewPublisher(body);
+      const routerReviewPublisher = fixtureRouterReviewPublisher(body, options?.routerReviewFinish);
       const output = routerReviewPublisher ?? (routerReviewDraft && !options?.customReplyReview
         ? fixtureRouterReviewVerdict(routerReviewDraft, body.system)
         : directThread && !options?.skipThreadPublisher ? fixtureDirectThread(body, options?.alterThreadDraft)
@@ -122,11 +122,11 @@ function fixtureRouterReviewVerdict(packet: RouterReviewPacket, system:unknown) 
     input:{to,message:packet.verdict.reference+"\n"+JSON.stringify({accepted:true,reason:"The exact Router draft is supported."}),summary:"Return the independent Router verdict"}};
 }
 
-function fixtureRouterReviewPublisher(body: {messages:any[];system:unknown}) {
+function fixtureRouterReviewPublisher(body: {messages:any[];system:unknown}, finish?: Promise<void>) {
   const messages=body.messages.map(item=>JSON.stringify(item));
   const current=messages.at(-1)??"";
   if (current.includes('toolu_router_review_verdict') && current.includes('tool_result'))
-    return {type:"text",text:"Verdict sent."};
+    return {type:"text",text:"Verdict sent.",wait:finish};
 
 }
 function fixtureReplyReview(body: any): Record<string, any> {

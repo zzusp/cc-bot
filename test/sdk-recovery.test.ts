@@ -3,7 +3,7 @@ import { join } from "node:path";
 import test, { describe } from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { openConversation } from "../src/conversation.ts";
-import { fixture, routerReviewPacket } from "./sdk-fixture.ts";
+import { fixture, routerReviewPacket, submitRouterReview } from "./sdk-fixture.ts";
 
 describe("Native SDK recovery", { concurrency: 2 }, () => {
 test("a cancelled native Work process resumes its existing session and committed context", { timeout: 60000 }, async (t) => {
@@ -111,34 +111,41 @@ test("resident SDK Router continues the original request after an evidence-based
   let verifiedReviewInput = false;
   const f = await fixture(t, (body, step) => {
     const current = JSON.stringify(body.messages.at(-1));
-    const history = JSON.stringify(body.messages);
     if (current.includes("Structured output provided successfully")) return {type:"text",text:"Recorded."};
-    const turn = [...body.messages].reverse().map(item=>JSON.stringify(item))
-      .find(item=>item.includes("<turn>")) ?? current;
-    const output = (id:string,input:object) => ({type:"tool_use",id:id+"_"+step,name:"StructuredOutput",input});
-    const review = routerReviewPacket(body);
+    const evidence = {original,request,receipt:"fixture-progress-receipt",observation:"No provider cancellation confirmation."};
+    const review=routerReviewPacket(body);
     if (review) {
-      const evidence = JSON.stringify(review.context);
-      assert.ok(evidence.includes(request) && evidence.includes(original) && evidence.includes("fixture-progress-receipt"));
-      assert.ok(evidence.includes("Current linked task and recorded receipts") && evidence.includes("closed"));
+      assert.deepEqual(review.context,evidence);
       assert.ok(!body.tools.some((tool:{name:string})=>tool.name==="StructuredOutput"));
-      verifiedReviewInput = true;
+      verifiedReviewInput=true;
       const verdict = review.draft===draft ? {accepted:false,reason:finding}
         : review.draft===amended ? {accepted:false,reason:secondFinding}
         : {accepted:true,reason:"Accurately distinguishes the recorded outcomes."};
-      return {type:"tool_use",id:"toolu_router_review_verdict_"+step,name:"SendMessage",input:{
-        to:review.verdict.to,message:review.verdict.reference+"\n"+JSON.stringify(verdict),summary:"Return the review verdict"}};
+      const to=/SendMessage to (cc-[a-z0-9-]+)/.exec(JSON.stringify(body.system))?.[1];
+      assert.ok(to);
+      return {type:"tool_use",id:"toolu_router_review_verdict",name:"SendMessage",input:{
+        to,message:review.verdict.reference+"\n"+JSON.stringify(verdict),summary:"Return the review verdict"}};
     }
-    if (turn.includes("<event>reply-revision</event>")) {
-      const observed = turn.includes(secondFinding) ? secondFinding : finding;
-      assert.ok(turn.includes(request) && turn.includes(observed) && turn.includes("closed"));
-      assert.ok(history.includes("toolu_fixture_close"),"the original Router context is still present");
-      findings.add(observed);
-      const text = observed===finding ? amended : final;
-      return output("toolu_fixture_continue",{action:"reply",outline:{conclusion:text},text});
+    assert.doesNotMatch(current,/reply-review-publication|reply-revision/);
+    if(current.includes("<reply_reviewer_prefix>")) {
+      for(const value of [request,original,"fixture-progress-receipt"]) assert.ok(current.includes(value),value);
+      return submitRouterReview(body,draft,"initial",evidence);
     }
-    assert.ok(turn.includes(request), current.slice(0,360));
-    return output("toolu_fixture_close",{action:"close",taskId:"fixture-booking",outline:{conclusion:draft},text:draft});
+    if(current.includes("<cross-session-message") && current.includes("router-reply-verdict:")) {
+      assert.deepEqual(sent,[],"only the final decision may reach the channel");
+      if(current.includes(finding)) {
+        findings.add(finding);
+        return submitRouterReview(body,amended,"amended",evidence);
+      }
+      if(current.includes(secondFinding)) {
+        findings.add(secondFinding);
+        return submitRouterReview(body,final,"final",evidence);
+      }
+      assert.match(current,/Accurately distinguishes/);
+      return {type:"tool_use",id:"toolu_fixture_close_"+step,name:"StructuredOutput",
+        input:{action:"close",taskId:"fixture-booking",text:final}};
+    }
+    return {type:"text",text:"No additional decision."};
   },{customReplyReview:true});
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelStore,ChannelGateway}=await import("../src/channels/index.ts");
@@ -158,15 +165,9 @@ test("resident SDK Router continues the original request after an evidence-based
     ledger.createTask({id:"fixture-booking",title:"Fixture appointment",source});
     ledger.record("fixture-booking",{kind:"start"});
     ledger.recordReceipt({id:"fixture-progress-receipt",taskId:"fixture-booking",source,purpose:"reply",outcome:"sent",messageId:"fixture-progress"});
-    channels.receive({...source,messageId:"request",senderId:"operator",occurredAt:Date.now(),kind:"message",revision:"1",text:request});
+    channels.receive({...source,messageId:"request",replyTo:"original",senderId:"operator",occurredAt:Date.now(),kind:"message",revision:"1",text:request});
     await app.poll();
     assert.equal(ledger.task("fixture-booking")?.phase,"closed");
-    assert.deepEqual(sent,[]);
-    app.dispatchPatrol();
-    await app.poll();
-    assert.deepEqual(sent,[]);
-    app.dispatchPatrol();
-    await app.poll();
     assert.deepEqual([...findings],[finding,secondFinding]);
     assert.equal(verifiedReviewInput,true);
     assert.deepEqual(sent,[{text:final,quote:"request"}]);
