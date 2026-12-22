@@ -12,6 +12,81 @@ import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
 describe("Native SDK scenarios", { concurrency: 2 }, () => {
 describe("Four-role delivery, foreground compaction and review rework", () => {
+test("actual SDK Thread Think contributes to Lead reasoning and existing reviewed delivery", { timeout:60000 }, async t=>{
+  const original="Add a form field for the requested information.";
+  const finding="The information belongs to a canonical record.";
+  const final="The implementation uses the canonical source.";
+  let leadWorked=false, thinkRead=false, leadUsedFinding=false;
+  let independentReady!:()=>void;
+  const independent=new Promise<void>(resolve=>{independentReady=resolve;});
+  const f=await fixture(t,request=>{
+    const system=JSON.stringify(request.system),current=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
+    const publication=preparedRouterSend(request,"toolu_think_route");if(publication)return publication;
+    if(system.includes("You are Think, the independent thinking member")){
+      assert.ok(all.includes(original),"Think receives the original request, not only a summary");
+      const to=system.match(/Your current Lead address is (cc-[a-z0-9-]+)/)?.[1];assert.ok(to);
+      if(all.includes("toolu_think_finding"))return {type:"text",text:"Reasoning sent"};
+      if(!all.includes("toolu_think_source"))return {type:"tool_use",id:"toolu_think_source",name:"Read",input:{file_path:join(f.workspace,"business-context.txt")}};
+      assert.ok(all.includes("Canonical record owns this information."));thinkRead=true;
+      return {type:"tool_use",id:"toolu_think_finding",name:"SendMessage",wait:independent,input:{to,message:finding,summary:"Share independent reasoning"}};
+    }
+    if(system.includes("You are Work")){
+      if(all.includes("toolu_think_delivery"))return {type:"text",text:final};
+      if(current.includes("Think fixture review passed.")){
+        const to=system.match(/cc-[a-f0-9]{12}/)?.[0]??all.match(/cc-[a-f0-9]{12}/)?.[0],reference=(system+all).match(/lead-dispatch:[a-f0-9-]+/)?.[0];
+        assert.ok(to&&reference);
+        return {type:"tool_use",id:"toolu_think_delivery",name:"SendMessage",input:{to,message:reference+"\n"+JSON.stringify({text:final,route:"fixture-room"}),summary:"Send reviewed result"}};
+      }
+      if(all.includes("toolu_think_review"))return {type:"text",text:final};
+      if(!all.includes("toolu_ask_think")){
+        const to=system.match(/fixed independent thinking member in this Thread at (cc-think-[a-f0-9]+)/)?.[1];assert.ok(to);
+        return {type:"tool_use",id:"toolu_ask_think",name:"SendMessage",input:{to,message:"Investigate the reason and alternatives.",summary:"Consult Think"}};
+      }
+      if(!all.includes("toolu_independent_work")){
+        independentReady();
+        return {type:"tool_use",id:"toolu_independent_work",name:"Bash",input:{command:'node -e "setTimeout(()=>console.log(13579),2500)"',description:"Perform independent fixture work"}};
+      }
+      const independentResult=request.messages.flatMap((m:any)=>Array.isArray(m.content)?m.content:[]).find((c:any)=>c.type==="tool_result"&&c.tool_use_id==="toolu_independent_work");
+      if(independentResult&&all.includes(finding)){
+        assert.match(JSON.stringify(independentResult),/13579/);leadWorked=true;leadUsedFinding=true;
+        const to=(system+all).match(/Your Thread Review is available at (cc-review-[a-f0-9]+)/)?.[1],ref=(system+all).match(/(review-request:[a-f0-9-]+) on the first line/)?.[1];assert.ok(to&&ref);
+        return {type:"tool_use",id:"toolu_think_review",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:final},candidate:final,route:"fixture-room",evidence:"Independent step finished; Think inspected canonical data source."}),summary:"Review integrated work"}};
+      }
+      if(!all.includes("toolu_think_followup_step"))return {type:"tool_use",id:"toolu_think_followup_step",name:"Bash",input:{command:'node -e "setTimeout(()=>console.log(24680),1500)"',description:"Continue separate fixture work"}};
+      assert.fail("Lead did not receive the native Think finding");
+    }
+    if(system.includes("You are the independent Thread reviewer")){
+      if(all.includes("toolu_think_verdict"))return {type:"text",text:"Verdict sent"};
+      const reference=current.match(/review-request:([a-f0-9-]+)/)?.[1],to=system.match(/SendMessage to (cc-(?:lead|inquiry|scheduled)-[a-f0-9]+)/)?.[1];assert.ok(to&&reference);
+      assert.ok(current.includes(final));
+      return {type:"tool_use",id:"toolu_think_verdict",name:"SendMessage",input:{to,message:"review-verdict:"+reference+"\n"+JSON.stringify({accepted:true,finalApproved:true,reason:"Think fixture review passed."}),summary:"Return review verdict"}};
+    }
+    if(current.includes("lead-dispatch:"))return {type:"tool_use",id:"toolu_think_remember",name:"StructuredOutput",input:{action:"ignore"}};
+    if(current.includes("toolu_think_route"))return {type:"tool_use",id:"toolu_think_route_end",name:"StructuredOutput",input:{action:"ignore"}};
+    return {type:"tool_use",id:"toolu_think_route_plan",name:"StructuredOutput",input:{action:"work",title:"Form requirement",outline:{conclusion:"好，我先看下。"},text:"好，我先看下。",instruction:original}};
+  });
+  await writeFile(join(f.workspace,"business-context.txt"),"Canonical record owns this information.");
+  const {CCApplication}=await import("../src/application.ts");
+  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
+  const {TaskLedger}=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(join(f.dataDir,"think-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"think-tasks.sqlite"));
+  const delivered:string[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){delivered.push(intent.text);return {id:intent.id,state:"sent",messageId:"receipt-"+delivered.length,channel:intent.channel,conversationId:intent.conversationId};}}]});
+  const app=new CCApplication({...f,channels,ledger});
+  try{
+    await app.startRouter();
+    channels.receive({channel:"fixture",conversationId:"fixture-room",messageId:"think-request",senderId:"operator",occurredAt:Date.now(),revision:"1",kind:"message",text:original});
+    await app.poll();await app.waitForWork();
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.phase,"delivered",JSON.stringify(task.interruption));
+    assert.ok(thinkRead&&leadWorked&&leadUsedFinding);
+    assert.ok(task.sessions.think&&task.sessions.work&&task.sessions.review);
+    assert.notEqual(task.sessions.think,task.sessions.work);assert.notEqual(task.sessions.think,task.sessions.review);
+    assert.equal(delivered.filter(x=>x===final).length,1);
+    assert.ok(!delivered.some(x=>x===finding));
+  }finally{await app.close();ledger.close();store.close();}
+});
+
 test("actual SDK roles and durable ledger deliver a channel work result end to end", { timeout: 60000 }, async t => {
   const reviewedReply = "Verified fixture: processing finished.";
   let sentDuringExecution = false, premature = 0;

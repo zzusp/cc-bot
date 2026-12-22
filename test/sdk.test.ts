@@ -389,6 +389,87 @@ test("Lead sizes its team on demand, reuses a member and grows beyond two", {tim
   assert.deepEqual(sizes,[0,1,1,2,3]);
 });
 
+test("Think uses the full Work capability with its own advisory role", () => {
+  const common={workspace:tmpdir(),dataDir:tmpdir(),env:{},role:"work" as const};
+  const work=buildSessionOptions(common), think=buildSessionOptions({...common,thinkingPeer:true});
+  assert.deepEqual(think.tools,work.tools);
+  assert.deepEqual(think.allowedTools,work.allowedTools);
+  assert.deepEqual(think.settings,work.settings);
+  assert.equal(think.permissionMode,work.permissionMode);
+  assert.match(JSON.stringify(think.systemPrompt),/You are Think, the independent thinking member/);
+  assert.match(JSON.stringify(think.systemPrompt),/alternatives and their tradeoffs/);
+  assert.doesNotMatch(JSON.stringify(think.systemPrompt),/You are Work\. Execute/);
+});
+
+test("native peer messaging Think investigates during Lead work and resumes the same task member", {timeout:60000}, async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const lead="cc-think-test-lead-"+process.pid, address="cc-think-test-"+process.pid;
+  let session:string|undefined, phase=1, begin!:()=>void, independentStarted:Promise<void>;
+  let overlap=false, resumed=false;
+  const starts:string[]=[];
+  const reset=()=>{independentStarted=new Promise<void>(resolve=>{begin=resolve;});};
+  reset();
+  const f=await fixture(t,body=>{
+    const system=JSON.stringify(body.system), history=JSON.stringify(body.messages);
+    if(system.includes("You are Think, the independent thinking member")){
+      assert.ok(history.includes("original-request-"+phase),history.slice(-1000));
+      assert.ok(history.includes("business-background-"+phase));
+      if(phase===2 && history.includes("original-request-1")) resumed=true;
+      const readId="toolu_think_read_"+phase, sendId="toolu_think_result_"+phase;
+      if(history.includes(sendId)) return {type:"text",text:"Advisory findings sent"};
+      if(!history.includes(readId)) return {type:"tool_use",name:"Read",id:readId,input:{file_path:join(f.workspace,"requirements.txt")}};
+      assert.ok(history.includes("Traceability requires a single source of truth"));
+      return {type:"tool_use",name:"SendMessage",id:sendId,wait:independentStarted, input:{
+        to:lead,message:"Think-finding-"+phase+": prefer one canonical source",summary:"Share alternative and rationale"
+      }};
+    }
+    if(history.includes("simple-task")) return {type:"text",text:"Handled directly"};
+    const askId="toolu_ask_think_"+phase, workId="toolu_parallel_work_"+phase;
+    const result="Think-finding-"+phase;
+    if(!history.includes(askId)) return {type:"tool_use",name:"SendMessage",id:askId,input:{
+      to:address,message:"Analyze the motivation and alternatives",summary:"Consult Think"
+    }};
+    if(!history.includes(workId)){
+      begin();
+      return {type:"tool_use",name:"Bash",id:workId,input:{
+        command:'node -e "setTimeout(()=>console.log(12345),2500)"',description:"Advance independent fixture work"
+      }};
+    }
+    if(history.includes(result)){
+      const actual=body.messages.flatMap((m:any)=>Array.isArray(m.content)?m.content:[]).find((c:any)=>c.type==="tool_result"&&c.tool_use_id===workId);
+      if(actual){assert.match(JSON.stringify(actual),/12345/);overlap=true;return {type:"text",text:"Lead integrated independent work and Think findings"};}
+    }
+    const extra="toolu_continue_"+phase;
+    if(!history.includes(extra)) return {type:"tool_use",name:"Bash",id:extra,input:{
+      command:'node -e "setTimeout(()=>console.log(67890),1500)"',description:"Continue separate fixture work"
+    }};
+    assert.fail("Lead did not receive Think's native message alongside its work");
+  });
+  await writeFile(join(f.workspace,"requirements.txt"),"Traceability requires a single source of truth");
+  for(phase=1;phase<=2;phase++){
+    reset();
+    const previous=session;
+    const turn={objective:"Understand the requested feature",message:"original-request-"+phase,task:"fixture-task",history:["business-background-"+phase]};
+    const runner=openRoleRunner({...f,role:"work",sessionName:lead,thinkMember:{
+      address,task:"fixture-task",resume:session,context:turn,onSession:id=>{session=id;starts.push(id);}
+    }});
+    try{
+      const result=await runner.run(turn);
+      assert.equal(result.text,"Lead integrated independent work and Think findings");
+      assert.ok(session);
+      if(previous) assert.equal(session,previous);
+    } finally {await runner.close();}
+  }
+  assert.ok(overlap);
+  assert.ok(resumed,"second round should reuse the Think conversation");
+  assert.equal(new Set(starts).size,1);
+  const simple={objective:"Simple request",message:"simple-task"};
+  const runner=openRoleRunner({...f,role:"work",sessionName:lead,thinkMember:{
+    address,task:"fixture-task",context:simple,onSession:()=>assert.fail("Think was not requested")
+  }});
+  try{assert.equal((await runner.run(simple)).text,"Handled directly");}finally{await runner.close();}
+});
+
 test("native peer messaging connects two live SDK sessions in both directions", { timeout: 40000 }, async (t) => {
   const routerName = "cc-router-" + process.pid;
   const controlName = "cc-control-" + process.pid;

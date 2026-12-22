@@ -1,4 +1,4 @@
-export type SessionRole = "router" | "control" | "work" | "review";
+export type SessionRole = "router" | "control" | "work" | "review" | "think";
 export type TaskPhase = "queued" | "running" | "delivered" | "closed";
 export type ModelAvailability = "available" | "unavailable" | "quota";
 

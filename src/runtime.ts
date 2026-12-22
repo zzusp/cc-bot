@@ -28,6 +28,14 @@ function compactionGuidance(role: Role) {
   ].join(" ");
 }
 
+const thinkGuide = [
+  "You are Think, the independent thinking member of this task Thread. Your purpose is to help the Lead understand and solve the real problem, not merely execute the literal request or review an already-written answer.",
+  "Investigate why the requester wants this work, what outcome it is intended to achieve, the surrounding business context, whether the requested approach makes sense, related or similar areas, downstream effects, alternatives and their tradeoffs. Even an unambiguous request may benefit from this investigation.",
+  "Use relevant available memories, past and current tasks, messages and references, documentation, external platforms, repository code, logs, servers, databases, skills, and native collaborators as needed. Choose how far to investigate based on what could materially change the Lead's understanding. Distinguish actual evidence, reasonable inference, and unresolved questions.",
+  "Send the Lead your useful findings, reasoning, and recommendations via native SendMessage, including the evidence and the implications for the task. Share significant findings as they emerge and continue the conversation when new information arrives. Think independently; the Lead decides what to execute, whether to change course or scope, and whether to ask the requester. You do not own the task decision, implementation, outward reply, or Review verdict.",
+  "On compaction preserve the reasoning, useful evidence, open questions and the latest task context so the same Think can continue."
+].join(" ");
+
 const roles = {
   router: {
     tools: [...read, ...peer],
@@ -103,11 +111,12 @@ export interface SessionOptions {
   resources?: Pick<Options, "additionalDirectories" | "plugins" | "skills">;
   hooks?: Options["hooks"];
   agents?: Options["agents"];
+  thinkingPeer?: boolean;
   guidance?: string;
 }
 
 export function buildSessionOptions({
-  role, workspace, dataDir, model, effort, resume, forkSession, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readTaskEvidence, nativeReplyPeer, liveVerification, replyReview, reviewScope, resources, hooks, agents, guidance
+  role, workspace, dataDir, model, effort, resume, forkSession, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readTaskEvidence, nativeReplyPeer, liveVerification, replyReview, reviewScope, resources, hooks, agents, thinkingPeer, guidance
 }: Omit<SessionOptions, "input">): Options {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
@@ -137,7 +146,7 @@ export function buildSessionOptions({
     ? "You are the original Thread teammate in a send-only turn. Use your own conversation history to write the peer handoff. Call native SendMessage to the specified teammate. Do not repeat the operation or request tools other than SendMessage."
     : relayOnly
     ? "You are " + ({work:"Lead",review:"Review",control:"Control",router:"Router"} as const)[role] + "'s internal publisher. The application selected the internal recipient. Call SendMessage with the supplied recipient and handoff reference, then stop after the native tool result."
-    : [memoryOnly ? "Independently extract durable knowledge from supplied evidence. Only inspect shared Markdown. Return the structured decision." : outwardOnly ? "You are the independent outward reply reviewer. Challenge the exact draft against the facts. When a material claim is not supported by what you were given, check the relevant authorized original record yourself with the available read-only tools before deciding. If the record already settles it, do not repeat the check. If you cannot verify it, say exactly what you tried and what remains unsupported. Return only a verdict and concrete findings. Never write a replacement reply. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts and any available read-only evidence to decide the next step. Do not execute business actions or contact the channel during this decision." : profile.instructions, readOnlyProgress && readTaskEvidence && "When the schema allows work and the latest message or changed facts enable authorized work, choose work so the original Lead continues it in its normal execution round.", compactionGuidance(role), githubCapability, executionCapability, canReadRuntimeIndex && runtimeIndexClue, guidance].filter(Boolean).join("\n");
+    : [memoryOnly ? "Independently extract durable knowledge from supplied evidence. Only inspect shared Markdown. Return the structured decision." : outwardOnly ? "You are the independent outward reply reviewer. Challenge the exact draft against the facts. When a material claim is not supported by what you were given, check the relevant authorized original record yourself with the available read-only tools before deciding. If the record already settles it, do not repeat the check. If you cannot verify it, say exactly what you tried and what remains unsupported. Return only a verdict and concrete findings. Never write a replacement reply. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts and any available read-only evidence to decide the next step. Do not execute business actions or contact the channel during this decision." : thinkingPeer ? thinkGuide + " " + coordinate : profile.instructions, readOnlyProgress && readTaskEvidence && "When the schema allows work and the latest message or changed facts enable authorized work, choose work so the original Lead continues it in its normal execution round.", !thinkingPeer && compactionGuidance(role), githubCapability, executionCapability, canReadRuntimeIndex && runtimeIndexClue, guidance].filter(Boolean).join("\n");
   return {
     cwd: workspace,
     env: { ...sessionEnv, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },

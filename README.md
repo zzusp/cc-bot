@@ -29,7 +29,7 @@ CC Bot 是基于 Claude Agent SDK 的开源、自托管数字同事。接入公�
 
 ## 实现与本地开发
 
-Router 负责接收、路由和对外投递，Lead 负责执行和续办，独立 Review 按需复核。Router 的查证会话沿用 Router 模型，Lead 的查证助手沿用 Lead 模型。[查看模型与配置](https://zzusp.github.io/cc-bot/guide/models.html)
+Router 负责接收、路由和对外投递，Lead 负责判断、执行和续办，独立 Review 按需复核。每个任务 Thread 还提供固定的独立思考成员 Think，由 Lead 按需通过原生 SendMessage 启动和续接：结合相关信息理解需求背后的原因、关联影响和可选方案，给 Lead 提供依据和建议。Think 与 Lead 并行工作，不代替 Lead 作决定。Router 的查证会话沿用 Router 模型，Lead 的查证助手和 Think 沿用 Lead 模型。[查看模型与配置](https://zzusp.github.io/cc-bot/guide/models.html)
 
 <details>
 <summary>任务流、原生交接与 SDK 兼容说明</summary>

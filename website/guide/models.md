@@ -14,7 +14,7 @@ npm run probe -- "Reply with CC Bot ready."
 
 在控制台的「系统设置 → 模型与 API」查看路由和模型；可保存的选项取决于实例配置。在「模型分工」为 Router、Lead 和 Reviewer 挑选模型。界面提示重启时，在合适的时机正常重启。环境变量提供的凭据不会在网页上显示正文。
 
-**Control 不是每个任务的固定成员。** Router 按需启动的独立查证会话沿用 Router 的模型、路由和推理深度，无需另配。Lead 在任务内调用的只读查证助手仍沿用 Lead 模型。
+**Control 不是每个任务的固定成员。** Router 按需启动的独立查证会话沿用 Router 的模型、路由和推理深度，无需另配。Lead 在任务内调用的只读查证助手仍沿用 Lead 模型。Thread 中的固定思考成员 Think 也沿用 Lead 的模型、路由和推理深度，无需另配。
 
 使用 OpenAI Chat Completions 一类端点时，不要把地址直接填到 Claude Messages 客户端。[项目 README 的模型桥接说明](https://github.com/zzusp/cc-bot#openai-chat-completions-through-a-local-gateway)说明了私有兼容网关的配置。
 

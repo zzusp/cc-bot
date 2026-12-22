@@ -3008,6 +3008,39 @@ test("task responsibility updates keep the overall owner, other scopes, and orig
   assert.equal(f.sent.length,0);
 });
 
+test("Think is attached to the original task and remains optional for Lead decisions",async t=>{
+  let taskId:string|undefined,address:string|undefined,runs=0;
+  const f=await fixture(t,async(o,turn)=>{
+    if(o.role==="router")return result("router","",{action:"work",taskId,title:"Understand the form requirement",instruction:turn.message});
+    assert.equal(o.role,"work");
+    assert.ok(o.thinkMember);
+    assert.equal(o.thinkMember.task,turn.task);
+    assert.match(o.thinkMember.address,/^cc-think-/);
+    assert.equal(o.thinkMember.context.message,turn.message);
+    if(++runs===1){
+      address=o.thinkMember.address;
+      assert.equal(o.thinkMember.resume,undefined);
+      o.thinkMember.onSession("native-think-session");
+    }else{
+      assert.equal(o.thinkMember.address,address);
+      assert.equal(o.thinkMember.resume,"native-think-session");
+    }
+    // The Think session is not an approval record and never controls the delivery.
+    return result("original-lead","Completed requested fixture.\n<lead-verified>Verified requested outcome.</lead-verified>");
+  });
+  f.channels.receive(message("think-source","Add the requested field."));await f.app.poll();await f.app.waitForWork();
+  taskId=f.ledger.tasks()[0]!.id;
+  assert.equal(f.ledger.task(taskId)?.sessions.think,"native-think-session");
+  assert.equal(f.ledger.task(taskId)?.sessions.work,"original-lead");
+  assert.equal(f.ledger.task(taskId)?.phase,"delivered");
+  f.channels.receive(message("think-follow-up","Also clarify how to populate the field."));await f.app.poll();await f.app.waitForWork();
+  assert.equal(runs,2);
+  assert.equal(f.ledger.tasks().length,1);
+  assert.equal(f.ledger.task(taskId)?.sessions.think,"native-think-session");
+  assert.equal(f.ledger.task(taskId)?.phase,"delivered");
+  assert.equal(f.ledger.events(taskId).filter(e=>e.kind==="link-session"&&e.role==="think").length,1);
+});
+
 test("Lead execution opens and updates one task record across a later scope change", {timeout:6000}, async t => {
   const {writeFile,readdir}=await import("node:fs/promises");
   let taskId:string|undefined, recordPath:string|undefined, runs=0;

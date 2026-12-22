@@ -5194,6 +5194,18 @@ export class CCApplication {
           if (live) live.waiting=waiting;
         }}),
         role, workspace, dataDir, model, env, effort, teamLead: !!workTaskId && !input.readOnlyProgress && !!input.inTurnReview && !input.replyReview,
+        ...(workTaskId && !input.readOnlyProgress && !input.liveVerification && !input.replyReview && {
+          thinkMember: {
+            address:"cc-think-"+id([dataDir,workTaskId,"think"]).slice(0,32), task:workTaskId,
+            resume:this.ledger.task(workTaskId)?.sessions.think,
+            context:{...turn,currentFacts:[...turn.currentFacts ?? [],"Recorded task objective: "+turn.objective]},
+            guidance:[resources?.botProfile, ...resources?.indexes ?? []].filter(Boolean).join("\n"),
+            onSession:(sessionId:string)=>{
+              if(this.ledger.task(workTaskId)?.sessions.think!==sessionId)
+                this.ledger.record(workTaskId,{kind:"link-session",role:"think",sessionId});
+            }
+          }
+        }),
         abortController:input.reuseInquiryReview ? this.#options.abortController : abortController,
         resume: isolatedReadback ? undefined : input.resume, forkSession: !isolatedReadback && input.forkSession, sessionName,
         relayOnly: !!input.relay || !!input.threadSend, threadSend: !!input.threadSend, readOnlyProgress: input.readOnlyProgress, readTaskEvidence: input.readTaskEvidence, replyReview: input.replyReview, nativeReplyPeer:input.nativeReplyPeer, liveVerification:input.liveVerification, reviewScope: input.reviewScope, resources: input.relay ? undefined : resources?.sdk,

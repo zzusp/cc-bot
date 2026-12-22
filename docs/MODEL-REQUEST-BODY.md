@@ -59,6 +59,8 @@ Router 直答先填写 outline，再生成最终正文并直接投递，不再�
 
 ## 原生会话交接
 
+- Think 是原任务 Thread 的独立思考成员。仅在 Lead 主动 SendMessage 时启动或恢复；首次通信保留 Lead 原消息并附上当前任务的 <turn> 数据（原请求、相关事实、历史、来源、附件和目标记录），角色职责单独写在 Think 的 SDK 系统提示中。Think 原生回传建议与证据，Lead 自主解释和决定，无新增批准、等待或任务状态。
+
 - 被动等待的 Lead 由 SDK 的 SendMessage 唤醒。发送时绑定本轮 `taskContext`，其中包含当前目标、事实和相关历史。任务补充消息按本轮目标分类，决定记录、答复或继续执行。续用会话时以本轮消息里的路由和审核地址为准。
 - Work 送审时携带候选结果和证据。宿主按来源顺序补入 `workReviewReply.requirements`，供 Review 核对原始要求及后续变更。退回时保留审核会话，旧结论不能批准新稿。
 - 文件交付时，Work 在最终结果附上 `<work-artifact>{"name":"report.txt","kind":"file"}</work-artifact>`，Review 独立检查后在裁决的 `artifact` 返回同一工作区相对路径和类型。两者不符时不发送文件。恢复已保存结果也执行此检查。

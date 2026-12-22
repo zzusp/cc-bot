@@ -11,6 +11,7 @@ import type { Turn } from "./turn.ts";
 
 export type RoleRunOptions = Omit<SessionOptions, "input"> & {
   teamLead?: boolean;
+  thinkMember?: { address:string; task:string; resume?:string; context:Turn; guidance?:string; onSession:(sessionId:string)=>void };
   onLeadInput?: (id:string)=>void;
   onLeadWaiting?: (waiting:boolean)=>void;
 };
@@ -188,6 +189,57 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       }] }
     ] } };
   }
+  // Think is a fixed, task-linked native peer. Opening a connection is transport,
+  // not an approval step: the Lead decides when to ask and which findings matter.
+  const think = options.thinkMember;
+  const leadAddress = options.sessionName;
+  if (think && leadAddress) {
+    let started: Promise<void> | undefined;
+    const prepareThink = async () => {
+      const { workspace, dataDir, model, effort, env, abortController, resources } = options;
+      const member = openConversation({
+        role:"work", thinkingPeer:true, workspace, dataDir, model, effort, env, abortController, resources,
+        sessionName:think.address, resume:think.resume,
+        guidance: ["Task Thread: " + think.task + ". Your current Lead address is " + leadAddress + ".",
+          think.guidance].filter(Boolean).join("\n")
+      });
+      members.push(member);
+      drains.push((async () => {
+        for await (const event of member.session) {
+          if (event.type === "system" && event.subtype === "init") {
+            think.resume=event.session_id;
+            think.onSession(event.session_id);
+          }
+        }
+      })().catch(() => {}).finally(() => {
+        member.close();
+        started=undefined;
+      }));
+      try { await namedPeerReady(member.session, options, think.address); }
+      catch (error) { member.close(); throw error; }
+    };
+    options = { ...options, guidance: [options.guidance,
+      "Think is your fixed independent thinking member in this Thread at " + think.address + ". " +
+      "Consult Think by native SendMessage when deeper understanding of a request or its consequences would help, including requests that appear clear. The first message opens or resumes its session. " +
+      "Ask early when useful and continue independent, well-understood work while Think investigates. Discuss findings and follow-up questions with the same Think. Consider its evidence and alternatives before making decisions that depend on them. " +
+      "You own the decision: whether to change the plan, ask the requester, mention a concern, or proceed. Think is not an approval or mandatory step."
+    ].join("\n"), hooks: {...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
+      {matcher:"^SendMessage$",hooks:[async event=>{
+        if (event.hook_event_name!=="PreToolUse" || event.agent_id || closed) return {};
+        const packet=event.tool_input as {to?:string;message?:string};
+        if (packet.to!==think.address) return {};
+        const first=!started;
+        started ??= prepareThink();
+        try { await started; } catch { started=undefined; return {}; }
+        if (!first) return {};
+        // Preserve the Lead's message and attach the original task input as data.
+        return {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{
+          ...event.tool_input as object, message:(packet.message ?? "") + "\n\nTask context:\n" + formatTurn(think.context)
+        }}};
+      }]}
+    ]}};
+  }
+
   const handle = openConversation(options);
   let contextRead: Promise<SDKControlGetContextUsageResponse> | undefined;
   const readContext = () => contextRead = handle.session.getContextUsage({ detail: "summary" });
