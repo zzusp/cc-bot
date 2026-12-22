@@ -19,6 +19,11 @@ type Config = { version: string; providers: Provider[]; roles: Partial<Record<Ro
 
 const invalid = () => webError(400, "SETTINGS_INPUT_INVALID");
 const effortSet = new Set<string>(supported);
+// The ChatGPT account catalog lists model slugs and names, not effort capabilities.
+// The standard fixed reasoning levels are shared by the currently listed GPT-6/5.6 models.
+// Operators can still override the model metadata through the existing catalog editor.
+const subscriptionEfforts = Object.fromEntries(supported.map(e=>[e,e]));
+const effectiveEfforts = (p: Provider,m: Model) => m.efforts ?? (p.api==="openai-responses"?subscriptionEfforts:null);
 const comparable = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const modelName = (name: unknown): string => typeof name === "string" && name.length > 0 && name.length <= 256 && name.trim() === name && !/[\x00-\x1f\x7f]/.test(name) ? name : invalid();
 
@@ -135,7 +140,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.api==="openai-responses"?"ChatGPT 订阅 · "+(chatgpt?.auth.profiles().find(a=>a.id===profileId(p))?.email||p.id):p.api?"OpenAI Chat Completions":p.id==="claude"?"Claude Agent SDK":p.id,
     api:p.api??"anthropic-messages",useDefaultApi:p.useDefaultApi===true,baseURL:p.endpoint,baseURLConfigured:!!p.endpoint,secret:secretState(p),
     models:p.models.map(m=>({id:m.id,name:m.name??m.id,configuredName:m.name,configuredInput:m.input,input:m.input??[],
-      configuredContextWindow:m.contextWindow??null,configuredReasoningEfforts:m.efforts,reasoningEfforts:m.efforts?Object.keys(m.efforts).filter(x=>effortSet.has(x)):[],
+      configuredContextWindow:m.contextWindow??null,configuredReasoningEfforts:m.efforts,reasoningEfforts:Object.keys(effectiveEfforts(p,m)||{}).filter(x=>effortSet.has(x)),
       references:references(config,p.id,m.id)}))}));
   const role = (r: RoleName) => ({role:r,editable:true,saved:selection(saved,r),savedExplicit:!!saved.roles[r],
     running:selection(running,r),nextStart:selection(saved,r),environmentOverrides:[],restartRequired:affects(r)});
@@ -242,7 +247,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       if(!p||!m) return invalid();
       const selected:Selection={provider:p.id,model:m.id};
       if(b.reasoningEffort&&b.reasoningEffort!=="model-default") {
-        if(typeof b.reasoningEffort!=="string"||!effortSet.has(b.reasoningEffort)||!m.efforts||!Object.hasOwn(m.efforts,b.reasoningEffort)) return invalid();
+        if(typeof b.reasoningEffort!=="string"||!effortSet.has(b.reasoningEffort)||!Object.hasOwn(effectiveEfforts(p,m)||{},b.reasoningEffort)) return invalid();
         selected.reasoningEffort=b.reasoningEffort as Effort;
       }
       c.roles[r]=selected;

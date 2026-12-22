@@ -8,7 +8,7 @@ const labels = {router:'Router',review:'Reviewer',task:'Lead'};
 const responsibilities = {router:'收消息、判断要直接回还是交办，负责对外发送。Router 发起的查证会话沿用这里的模型。',task:'负责把任务推进到完成，决定下一步并协调团队。',review:'审核任务结果和对外回复（含 Router 直回），也用于后台记忆提炼。'};
 const effortLabels:Record<string,string> = {'model-default':'模型默认',off:'关闭',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'};
 const sourceLabels:Record<string,string> = {process:'进程环境', 'project-env':'安装环境文件', 'user-env':'用户环境文件',environment:'启动环境'};
-const describe = (selection:RoleModelSelection) => `${selection.provider} / ${selection.model||'SDK 默认'} · ${effortLabels[selection.reasoningEffort??'model-default']??selection.reasoningEffort}`;
+const describe = (selection:RoleModelSelection,catalog:RoleModelCatalog[]) => `${selection.provider.startsWith("chatgpt-")?(catalog.find(row=>row.provider===selection.provider)?.name??"ChatGPT 订阅"):selection.provider} / ${selection.model||'SDK 默认'} · ${effortLabels[selection.reasoningEffort??'model-default']??selection.reasoningEffort}`;
 const same = (a:RoleModelSelection,b:RoleModelSelection) => a.provider===b.provider&&a.model===b.model&&a.reasoningEffort===b.reasoningEffort;
 
 export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloading,onStateChange}:{state:RoleModelState;catalog:RoleModelCatalog[];version:string;onSaved:()=>void;onReload:()=>void;reloading:boolean;onStateChange:(role:string,dirty:boolean,busy:boolean,locked?:boolean)=>void}) {
@@ -46,16 +46,16 @@ export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloadin
  return <section className="settings-card settings-role-card" aria-labelledby={`${prefix}-title`}>
   <h2 id={`${prefix}-title`}>{label}</h2>
   <p className="muted">{responsibilities[state.role]}</p>
-  {managed&&<p>当前模型：{describe(state.running)}。Router 与执行会话使用同一套 SDK 启动配置，网页只读。</p>}
+  {managed&&<p>当前模型：{describe(state.running,catalog)}。Router 与执行会话使用同一套 SDK 启动配置，网页只读。</p>}
   {!managed&&!state.nextStart&&!state.environmentOverrides.length&&<p role="alert">无法核验下次启动模型，请检查路由与推理深度配置。</p>}
-  {!managed&&<p className="muted">当前运行：{describe(state.running)}</p>}
+  {!managed&&<p className="muted">当前运行：{describe(state.running,catalog)}</p>}
   {state.restartRequired&&<Badge tone="warning">待重启</Badge>}
-  {!managed&&state.environmentOverrides.length>0&&<div className="role-model-environment"><p>环境变量优先于保存配置，重启仍会覆盖对应字段。请修改或移除环境变量后再重启。</p>{state.nextStart?<p>按当前环境重启：{describe(state.nextStart)}</p>:<p role="alert">当前环境变量与保存配置不兼容，需修改或移除后才能正常启动。</p>}<ul>{state.environmentOverrides.map(item=><li key={item.name}>{item.name} · {sourceLabels[item.source]??'启动环境'}</li>)}</ul></div>}
+  {!managed&&state.environmentOverrides.length>0&&<div className="role-model-environment"><p>环境变量优先于保存配置，重启仍会覆盖对应字段。请修改或移除环境变量后再重启。</p>{state.nextStart?<p>按当前环境重启：{describe(state.nextStart,catalog)}</p>:<p role="alert">当前环境变量与保存配置不兼容，需修改或移除后才能正常启动。</p>}<ul>{state.environmentOverrides.map(item=><li key={item.name}>{item.name} · {sourceLabels[item.source]??'启动环境'}</li>)}</ul></div>}
   <form noValidate onKeyDown={event=>{if(event.key==='Enter'&&(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229))event.preventDefault()}} onSubmit={event=>{event.preventDefault();if(disabled)return;if(invalid){setError('请选择此路由支持的模型与推理深度。');document.getElementById(`${prefix}-model`)?.focus();return}setConfirm(true)}}>
    <div className="settings-role-fields"><div className="settings-field"><label htmlFor={`${prefix}-provider`}>{label}模型路由</label>
    <BoardSelect id={`${prefix}-provider`} value={draft.provider} disabled={disabled} aria-describedby={error ? `${prefix}-error` : undefined} onChange={event=>{const next=catalog.find(row=>row.provider===event.target.value);change({provider:event.target.value,model:next?.models[0]?.id??''})}}>
     {!provider&&<option value={draft.provider} disabled>{draft.provider}（不可用）</option>}
-    {catalog.map(row=><option key={row.provider} value={row.provider} disabled={!row.models.length}>{row.name===row.provider?row.provider:`${row.name} (${row.provider})`}{!row.models.length?'（无可用模型）':''}</option>)}
+    {catalog.map(row=><option key={row.provider} value={row.provider} disabled={!row.models.length}>{row.provider.startsWith("chatgpt-")||row.name===row.provider?row.name:`${row.name} (${row.provider})`}{!row.models.length?'（无可用模型）':''}</option>)}
    </BoardSelect>
    </div><div className="settings-field"><label htmlFor={`${prefix}-model`}>{label}模型</label>
    <BoardSelect id={`${prefix}-model`} value={draft.model} disabled={disabled||!provider?.models.length} aria-invalid={!!error&&invalid} aria-describedby={error ? `${prefix}-error` : undefined} onChange={event=>change({provider:draft.provider,model:event.target.value})}>
@@ -76,6 +76,6 @@ export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloadin
    <Button type="submit" variant="primary" busy={busy} disabled={disabled||invalid}>{`保存${label}配置`}</Button>
    {(locked||stale)&&<Button disabled={busy||reloading} busy={reloading} onClick={onReload}>重新读取设置并替换草稿</Button>}
   </form>
-  {confirm&&<Confirm title={`保存${label}配置`} onClose={()=>setConfirm(false)} onConfirm={()=>void save()}><p>{label}将保存为 {describe(draft)}。正常重启后生效，不中断当前执行；不会调用模型验证。</p>{state.environmentOverrides.length>0&&<p>当前存在环境变量覆盖。只保存网页配置不会移除覆盖，需修改或移除环境变量。</p>}</Confirm>}
+  {confirm&&<Confirm title={`保存${label}配置`} onClose={()=>setConfirm(false)} onConfirm={()=>void save()}><p>{label}将保存为 {describe(draft,catalog)}。正常重启后生效，不中断当前执行；不会调用模型验证。</p>{state.environmentOverrides.length>0&&<p>当前存在环境变量覆盖。只保存网页配置不会移除覆盖，需修改或移除环境变量。</p>}</Confirm>}
  </section>;
 }

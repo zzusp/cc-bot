@@ -81,7 +81,12 @@ test("model role selection keeps OAuth credentials outside SDK and browser",asyn
  const provider="chatgpt-"+account, web=createWebSettings({dataDir:data,modelSettings:settings});
  assert.ok(settings.catalog().providers.find(p=>p.provider===provider));
  assert.doesNotMatch(JSON.stringify(web.project()),/access-fixture|refresh-fixture|existing-api-key/);
+ assert.deepEqual(settings.catalog().providers.find(p=>p.provider===provider)!.models[0].reasoningEfforts,["low","medium","high","xhigh","max"]);
+ // A newly authorized account can select the effort directly, without editing individual models.
+ await settings.saveRole({role:"router",provider,model:"gpt-fixture",reasoningEffort:"medium",expectedVersion:settings.catalog().version});
+ await settings.saveRole({role:"router",provider:"claude",model:"existing",expectedVersion:settings.catalog().version});
  await settings.saveCatalog({action:"edit",provider,id:"gpt-fixture",model:"gpt-fixture",reasoningEfforts:{low:"low"},expectedVersion:settings.catalog().version});
+ assert.deepEqual(settings.catalog().providers.find(p=>p.provider===provider)!.models[0].reasoningEfforts,["low"]);
  await settings.saveRole({role:"task",provider,model:"gpt-fixture",reasoningEffort:"low",expectedVersion:settings.catalog().version});
  assert.equal(settings.forRole("work").model,"existing");
  settings=openModelSettings(data,env,undefined,{auth,...bridge});

@@ -61,12 +61,12 @@ export function ChatGPTAccounts({onSaved}:{onSaved:()=>void}){
    <div className="chatgpt-account-title"><h3>ChatGPT 订阅</h3><Badge tone={connected?'success':'neutral'}>{connected?`${connected} 个账号已连接`:'未连接'}</Badge></div>
    <div className="inline-actions"><Button variant="primary" busy={busy} disabled={status.pending} onClick={()=>void act('login')}>Continue with ChatGPT</Button><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">管理用量</a></div>
   </div>
-  {status.profiles.length>0&&<ul className="model-catalog-list">{status.profiles.map(p=><li key={p.id}><div><strong>{p.email||'ChatGPT 账号'}</strong><span className="model-catalog-id">{p.models.length} 个模型</span><Badge tone={p.connected?'success':'neutral'}>{p.connected?'已连接':'未连接'}</Badge></div><div className="inline-actions"><Button disabled={busy||status.pending} onClick={()=>void act('login',p.id)}>重新登录</Button>{p.connected&&<><Button disabled={busy||status.pending} onClick={()=>void act('models',p.id)}>获取模型</Button><Button disabled={busy||status.pending} onClick={()=>setLogout(p)}>退出登录</Button></>}</div></li>)}</ul>}
+  {status.profiles.length>0&&<ul className="chatgpt-profile-list">{status.profiles.map(p=><li key={p.id}><div className="chatgpt-profile-info"><strong title={p.email}>{p.email||'ChatGPT 账号'}</strong><Badge tone={p.connected?'success':'neutral'}>{p.connected?'已连接':'未连接'}</Badge><span className="chatgpt-profile-models">{p.models.length} 个模型</span></div><div className="inline-actions chatgpt-profile-actions"><Button disabled={busy||status.pending} onClick={()=>void act('login',p.id)}>重新登录</Button>{p.connected&&<><Button disabled={busy||status.pending} onClick={()=>void act('models',p.id)}>获取模型</Button><Button disabled={busy||status.pending} onClick={()=>setLogout(p)}>退出登录</Button></>}</div></li>)}</ul>}
   <form className="chatgpt-proxy-row" onSubmit={event=>{event.preventDefault();void act('proxy')}}>
    <label htmlFor="chatgpt-proxy">本地代理</label><input id="chatgpt-proxy" type="text" value={proxy} onChange={event=>{setProxy(event.target.value);setNotice('');setError('')}} placeholder="HTTP / HTTPS / SOCKS5，留空直连" autoComplete="off" spellCheck={false} disabled={busy}/><Button type="submit" aria-label="保存本地代理" disabled={busy||proxy.trim()===(status.proxyUrl??'')}>保存</Button>
   </form>
   {status.pending&&<p role="status">{url?<a href={url} target="_blank" rel="noreferrer">打开 ChatGPT 完成授权 ↗</a>:'等待浏览器授权…'}</p>}
-  {notice&&<p role="status">{notice}</p>}
+  {notice&&<p className="chatgpt-account-notice" role="status">{notice}</p>}
   {(error||status.error)&&<p className="field-error" role="alert">{error||errorLabels[status.error!]||status.error}</p>}
   {logout&&<Confirm title="退出 ChatGPT 登录" actionLabel="退出登录" onClose={()=>setLogout(null)} onConfirm={()=>void act('logout',logout.id)}><p>退出 {logout.email||'该账号'}；使用此路由的会话将无法继续调用订阅模型，直到重新登录。</p></Confirm>}
  </section>;

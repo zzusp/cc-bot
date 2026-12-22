@@ -181,8 +181,15 @@
 .chatgpt-account-settings .inline-actions { flex-wrap:wrap; gap:8px; }
 .chatgpt-account-header .inline-actions { margin:0; align-items:center; justify-content:flex-start; }
 .chatgpt-account-header a { font-size:13px; white-space:nowrap; }
-.chatgpt-account-settings .model-catalog-list { margin:0; padding:0; }
-.chatgpt-account-settings .model-catalog-list strong { overflow-wrap:anywhere; }
+.chatgpt-profile-list { list-style:none; margin:0; padding:0; }
+.chatgpt-profile-list > li { display:flex; align-items:center; justify-content:space-between; gap:12px; min-width:0; padding:10px 0; border-top:1px solid var(--board-border); }
+.chatgpt-profile-info { display:flex; flex:1 1 auto; align-items:center; flex-wrap:wrap; gap:6px 8px; min-width:0; }
+.chatgpt-profile-info strong { font-size:13px; font-weight:600; overflow-wrap:anywhere; min-width:0; }
+.chatgpt-profile-models { font-size:12px; opacity:.72; white-space:nowrap; }
+.chatgpt-profile-list .chatgpt-profile-actions { flex:0 0 auto; gap:6px; margin:0; padding:0; }
+.chatgpt-profile-actions .board-button { min-height:30px; padding:4px 10px; font-size:12px; }
+.chatgpt-account-settings .chatgpt-account-notice { font-size:12px; opacity:.75; margin:0; }
+@media(max-width:600px){.chatgpt-profile-list > li { align-items:flex-start; flex-direction:column; gap:8px; } .chatgpt-profile-actions { max-width:100%; }}
 .chatgpt-proxy-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px; border-top:1px solid var(--board-border); padding-top:12px; }
 .chatgpt-proxy-row input { width:100%; min-width:0; background:var(--board-surface); }
 @media(max-width:600px){.chatgpt-account-header { align-items:flex-start; } .chatgpt-proxy-row { grid-template-columns:minmax(0,1fr) auto; } .chatgpt-proxy-row label { grid-column:1/-1; } }
