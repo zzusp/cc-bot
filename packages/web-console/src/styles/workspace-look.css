@@ -39,7 +39,7 @@
   font-weight:650; font-variant-numeric:tabular-nums; line-height:1;
 }
 .workspace-shell .sidebar-label { align-items:center; }
-.workspace-shell .primary-nav a[aria-current="page"] .nav-count { background:#dce6f5; color:#28446d; }
+.workspace-shell .primary-nav a[aria-current="page"] .nav-count { background:#dce6f5; color:#1677d2; }
 :root[data-theme="dark"] .workspace-shell .primary-nav a[aria-current="page"] .nav-count {
   background:var(--board-info-soft); color:var(--board-info);
 }
