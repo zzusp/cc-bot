@@ -366,7 +366,7 @@ const externalAssistanceGuide = assistanceContentGuide + " Choose the person res
 const replyJudgment = "Read the current message, cited context and prior outcomes together. Answer a direct question, request, needed confirmation or undelivered result. A new request or material change needs handling; a follow-on with nothing new generally needs no reply.";
 const dispatchGuide = [
   replyJudgment, focusedReplyGuide, userAuthorizationGuide,
-  "Own your outward reply: outline the supported relevant fields, then compose the final text and return your decision directly. Forward Lead’s reviewed wording unchanged.",
+  "Own your outward reply. In the StructuredOutput call for every fresh reply, including a one-sentence reply, explicitly output outline before text. Put the supported conclusion and other relevant fields in outline; omit only inapplicable keys, not the outline object. Then compose text from those fields and return the final decision directly. Example: {\"action\":\"reply\",\"outline\":{\"conclusion\":\"Two of three checks passed\"},\"text\":\"三项检查已通过两项。\"} Forward Lead’s reviewed wording unchanged.",
   "Use the current message, authorized conversation history, task records, relevant memory, verified contacts and receipts as needed. Distinguish a new request, a continuation and a progress question from context. Reuse what is already known; ask only for a decision-changing fact you cannot obtain.",
   "Choose one owner per message. Answer directly when the available facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign one new Lead for a genuinely new task. Pass the original request, relevant facts and authorized scope, not directions on how to do the work. An optional acknowledgment is not the answer.",
   "Deliver the approved Lead draft unchanged to its authorized destination. Distinguish assignment delivery, receipt of a draft, and confirmed outward delivery. A rejected handoff was not sent; a missing receipt alone does not establish channel submission. If something fails or is uncertain, check the first missing confirmation. Keep the original task and authorized recipient; do not resend blindly, switch channels or repeat completed work.",
@@ -462,7 +462,7 @@ const batchObjective =
 
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
 type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
-type NativeAssistanceHandoff = { disposition: Decision; text: string; candidate: string; evidence?: string; reviewSession?: string; reason?: string };
+type NativeAssistanceHandoff = { destinationRoute: string; disposition: Decision; text: string; candidate: string; evidence?: string; reviewSession?: string; reason?: string };
 type NativeDispatch = {operation:string; processed:Promise<void | "route-unavailable">};
 type NativeReport = { route: string; text: string; final?: true; artifact?: WorkArtifact };
 type InTurnReview = {
@@ -3015,8 +3015,20 @@ export class CCApplication {
     return channelId ? { channelId, conversationId, privateConversation, ...(coordinator && { coordinator }) } : undefined;
   }
 
-  async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance): Promise<(Omit<AssistanceRecipient, "recipientId"> & {recipientId?: string}) | undefined> {
+  async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance, destinationRoute?: string): Promise<(Omit<AssistanceRecipient, "recipientId"> & {recipientId?: string}) | undefined> {
     if (request.accountHolderAuthorization) return this.#accountHolderRoute(task);
+    // Explicit conversation routes are the same selection for replies and assistance.
+    // The "assist" address leaves recipient/fallback resolution to the existing assistance request.
+    if (destinationRoute && destinationRoute !== "assist") {
+      const destination = this.#leadDestination(task,destinationRoute)?.source;
+      if (!destination) return;
+      const {channel,conversationId} = destination;
+      if (request.recipientRef || request.recipientName || request.privateOnly) {
+        const recipient = await this.#resolveAssistanceRecipient(task,source,{...request,channelId:channel});
+        return recipient?.conversationId===conversationId ? recipient : undefined;
+      }
+      return {channel,conversationId};
+    }
     const store = this.channels.store;
     const selected = request.channelId?.trim();
     if (selected && !this.channels.outboundChannelIds().includes(selected)) return;
@@ -3232,10 +3244,10 @@ export class CCApplication {
   }
 
   async #assist(task: Task, source: SourceRef, request: Assistance, operation: string, traceId?: string, renewedFrom?: SourceRef, handoff?: AuthorizationHandoff, fromLead = false,
-    replacing?: Extract<DueNotice,{kind:"follow-up"}>, approvedAsk?: string) {
+    replacing?: Extract<DueNotice,{kind:"follow-up"}>, approvedAsk?: string, destinationRoute?: string) {
     const { ownerRef, text, replyTo, nextStep, checkAt } = request;
     const deadlineExpired = request.accountHolderAuthorization && !(Date.parse(checkAt) > Date.now());
-    const target = deadlineExpired ? undefined : await this.#resolveAssistanceRecipient(task, source, request);
+    const target = deadlineExpired ? undefined : await this.#resolveAssistanceRecipient(task, source, request, destinationRoute);
     if (request.accountHolderAuthorization && !target) {
       const blocker = deadlineExpired ? "这次登录确认已过期。需要重新登录时告诉我，我再发起。"
         : "我找不到能单独把登录确认发给你的会话。你可以从已接入的私聊发一条消息，我再接着处理。";
@@ -3817,7 +3829,7 @@ export class CCApplication {
             const request=approval.disposition.assistance;
             if (!request) return;
             const result=await this.#assist(latest, latest.source, request, operation, traceId,
-              undefined, undefined, true, undefined, approval.text);
+              undefined, undefined, true, undefined, approval.text, approval.destinationRoute);
             if(result==="route-unavailable") unavailableAssistance.add(operation);
             return result;
           });
@@ -5122,7 +5134,7 @@ export class CCApplication {
               if (reply.disposition?.action==="assist" || route==="assist") {
                 if (!approved?.assistance)
                   return {decision:"block",reason:"Assistance was not sent: no reviewed assistance for this handoff."};
-                approval={disposition:approved.assistance,text,candidate:approved.candidate,evidence:approved.evidence,
+                approval={destinationRoute:route,disposition:approved.assistance,text,candidate:approved.candidate,evidence:approved.evidence,
                   reason:approved.reason,reviewSession:team.reviewSession};
                 payload={...payload,disposition:approved.assistance};
               } else {

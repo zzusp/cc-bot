@@ -78,7 +78,7 @@ const draftingGuide = [
 ].join(" ");
 const replyDraftRole: Partial<Record<Role,string>> = {
   work:"After outlining, write the exact message the requester should receive, not a handoff to Review. Keep supporting evidence in internal fields and submit only the exact outward draft with separate private evidence for review. On rejection, fix the cited gaps yourself and submit the changed draft for independent review.",
-  router:"Write direct replies, acknowledgments and status updates as final ready-to-send chat after the outline. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
+  router:"Write direct replies, acknowledgments and status updates as final ready-to-send chat after explicitly emitting the outline object in StructuredOutput, including short replies. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
 };
 
 export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes = [], principles = [] }: {
