@@ -584,6 +584,7 @@ export class CCApplication {
   readonly #workObservations = new Map<string, WorkObservation>();
   readonly #liveWork = new Map<string, { waiting?:boolean; advance:(inputId:string,waitId?:string)=>void; name: string; runner: ReturnType<typeof openRoleRunner>; onSupplement?: (entry: InboxEntry) => void }>();
   readonly #inquiryReviewers = new Map<string,InquiryReviewSlot>();
+  readonly #finishingRouterReviews = new Map<AbortController, Promise<unknown>>();
   #routerIntakes = new Map<string, RouterIntake>();
   #residentRelay?: ResidentRelay;
   #residentPublication?: RouterPublication;
@@ -1829,6 +1830,10 @@ export class CCApplication {
   async close() {
     this.#closed = true;
     await this.waitForControl();
+    await Promise.all([...this.#finishingRouterReviews].map(([abort, review]) => {
+      abort.abort();
+      return review;
+    }));
     await Promise.all([...this.#inquiryReviewers].map(([name,slot])=>this.#discardInquiryReviewer(name,slot)));
     await this.#router?.close();
   }
@@ -4810,8 +4815,15 @@ export class CCApplication {
           (verdict.noReplyNeeded !== undefined && typeof verdict.noReplyNeeded !== "boolean") ||
           Object.keys(verdict).some(key=>!["accepted","reason","noReplyNeeded"].includes(key)))
         throw new RoleRunError("invalid-review-verdict");
+      // The author can act on the verdict while Review finishes its native turn.
+      this.#finishingRouterReviews.set(abort, review);
+      void review.finally(() => this.#finishingRouterReviews.delete(abort));
       return verdict;
-    } finally { abort.abort(); await review; }
+    } catch (error) {
+      abort.abort();
+      await review;
+      throw error;
+    }
   }
 
   async #reviewOutgoing(task: Task | undefined, source: SourceRef, body: ReplyBody,

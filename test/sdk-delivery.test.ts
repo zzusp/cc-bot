@@ -563,6 +563,9 @@ test("native Lead result points to the same transcript entry used by the task UI
 
 test("direct Router reply is reviewed by a separate native SDK session", {timeout:30000}, async t => {
   let corrected=false;
+  const finishReview=Promise.withResolvers<void>();
+  t.signal.addEventListener("abort", () => finishReview.resolve(), {once:true});
+  const delivered=Promise.withResolvers<void>();
   const f=await fixture(t,request=>{
     const last=JSON.stringify(request.messages.at(-1));
     if (last.includes("Structured output provided successfully")) return {type:"text",text:"Router draft returned."};
@@ -571,7 +574,7 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
       return {type:"tool_use",id:"toolu_direct",name:"StructuredOutput",input:{action:"reply",outline:{recipient:"requester",conclusion:"Confirmed answer"},text:"Confirmed answer"}};
     }
     return {type:"tool_use",id:"toolu_no_outline",name:"StructuredOutput",input:{action:"reply",text:"Unplanned answer"}};
-  });
+  },{routerReviewFinish:finishReview.promise});
   const { CCApplication }=await import("../src/application.ts");
   const { ChannelGateway,ChannelStore }=await import("../src/channels/index.ts");
   const { TaskLedger }=await import("../src/ledger/index.ts");
@@ -579,13 +582,29 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
   const replies:string[]=[];
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent) {
     replies.push(intent.text);
+    delivered.resolve();
     return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"reviewed-direct"};
   }}]});
   const app=new CCApplication({...f,channels,ledger});
   try {
     channels.receive({channel:"fixture",conversationId:"direct-room",messageId:"direct-question",kind:"message",
       revision:"1",senderId:"requester",occurredAt:Date.now(),text:"What is the confirmed answer?"});
-    await app.poll();
+    const poll=app.poll();
+    try {
+      await Promise.race([delivered.promise, poll]);
+      assert.deepEqual(replies,["Confirmed answer"],"approved delivery does not wait for Review to finish");
+      assert.ok(!app.snapshot().events?.some(event=>event.role==="review" && event.kind==="role.complete"),
+        "Router did not cancel the Review that just sent its verdict");
+    } finally {
+      finishReview.resolve();
+      await poll;
+    }
+    let completed;
+    for (let i=0; i<100 && !completed; i++) {
+      completed=app.snapshot().events?.find(event=>event.role==="review" && event.kind==="role.complete");
+      if (!completed) await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal(completed?.state,"completed","Review records its own SDK result after sending the verdict");
     assert.ok(corrected,"SDK requires the author to outline before sending anything to Review");
     assert.deepEqual(replies,["Confirmed answer"]);
     assert.equal(ledger.tasks().length,0);
@@ -598,6 +617,7 @@ test("direct Router reply is reviewed by a separate native SDK session", {timeou
     assert.match(JSON.stringify(reviewer.system),/Do not write a replacement, execute the task, or decide task completion/);
     assert.ok(!reviewer.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.text);
   } finally {
+    finishReview.resolve();
     await app.close();
     store.close();
     ledger.close();
