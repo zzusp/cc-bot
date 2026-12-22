@@ -476,6 +476,7 @@ type InTurnReview = {
   verdictSent?: Promise<void>;
   releaseReviewWait?: () => void;
   handedOffAssistance?: NativeAssistanceHandoff;
+  handedOffFinal?: NonNullable<ReturnType<typeof reviewedWorkDraft>>;
   revise?: () => Promise<void>;
   receiver:string; lead:string; request:string; response:string; candidate?:string; received?:string; returned?:boolean; peerVerdict?:string; candidateRevised?:boolean; approvedRoute?:string; replyOnly?:boolean; requireHandoff?:boolean; savedCandidate?:string; savedReviewReply?:{to:string;reference:string;requirements:string[]}; reviewSession?:string; requestToolId?:string; workReviewReply?:{to:string;firstLine:string;requirements:string[]}; submitted?:boolean; reminded?:boolean; dispatchReminded?:boolean; ready?:Promise<void>; inquiryReview?:{lead:string; verdict:string; question:string; history:Turn["history"]; facts:Turn["currentFacts"]; citations:Turn["citations"]; attachments:Turn["attachments"]; verification:boolean} };
 type InquiryReviewSlot = {
@@ -518,7 +519,7 @@ function reviewedWorkDraft(team:InTurnReview|undefined) {
     if(draft?.candidate!==team.candidate || !text || !assistance && !report && verdict.finalApproved!==true) return;
     const artifact:WorkArtifact|undefined=typeof draft.artifact?.name==="string" &&
       (draft.artifact.kind==="file" || draft.artifact.kind==="image") ? {name:draft.artifact.name,kind:draft.artifact.kind} : undefined;
-    return {candidate:team.candidate,text,assistance,route,report,artifact,approvedArtifact:approvedArtifact(artifact,verdict.artifact),evidence:typeof draft.evidence==="string"?draft.evidence:undefined,
+    return {candidate:team.candidate,text,assistance,route,report,finalApproved:!assistance && verdict.finalApproved===true,artifact,approvedArtifact:approvedArtifact(artifact,verdict.artifact),evidence:typeof draft.evidence==="string"?draft.evidence:undefined,
       reason:typeof verdict.reason==="string"?verdict.reason:undefined};
   } catch {return;}
 }
@@ -3534,7 +3535,8 @@ export class CCApplication {
   #closeQuietly(task:Task) {
     const s=task.settlement;
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
-        task.interruption || task.followUp && task.followUp.eventId===s.waitEventId || this.ledger.receipt(s.roundId+":assistance") ||
+        task.interruption || task.followUp && task.followUp.eventId===s.waitEventId ||
+        !task.review?.finalApproved && this.ledger.receipt(s.roundId+":assistance") ||
         this.ledger.finalReceiptsForWork(s.roundId).length) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
@@ -3771,7 +3773,7 @@ export class CCApplication {
         if (active?.phase !== "running" || active.candidateEventId && active.candidateEventId !== workEventId) return;
         this.ledger.record(task.id, {kind:"link-session",role:"work",sessionId:result.sessionId});
         const {rawOperation,roundMemory:_roundMemory,replySelection,leadDisposition:_leadDisposition,...candidate}=workCompletion(result.text, verified && !current.operationGoal);
-        const handedOff=verified && result.dispatchIntentSubmitted && (peerReview?.handedOffAssistance ?? (peerReview?.approvedRoute && reviewedWorkDraft(peerReview)));
+        const handedOff=verified && result.dispatchIntentSubmitted && (peerReview?.handedOffFinal ?? peerReview?.handedOffAssistance ?? (peerReview?.approvedRoute && reviewedWorkDraft(peerReview)));
         // After a matching native handoff the reviewed Lead draft, not the closing
         // assistant note, is the task result. Keep the exact route the Lead selected.
         if (active.settlement?.decision && result.output) {
@@ -3794,7 +3796,7 @@ export class CCApplication {
         // StructuredOutput 可能替代末尾文本。文件仍必须与同一份审核原稿和审核结论逐项匹配。
         const reviewed=reviewedWorkDraft(peerReview);
         if (reviewed && reviewed.candidate===candidate.result.trim()) candidate.artifact??=reviewed.artifact;
-        const route = peerReview?.handedOffAssistance ? undefined : peerReview?.approvedRoute ?? (peerReview?.received ? outwardDraft(peerReview.received.slice(peerReview.request.length+1))?.route : replySelection);
+        const route = peerReview?.handedOffFinal?.route ?? (peerReview?.handedOffAssistance ? undefined : peerReview?.approvedRoute ?? (peerReview?.received ? outwardDraft(peerReview.received.slice(peerReview.request.length+1))?.route : replySelection));
         const resultRequest = route ? (peerReview?.approvedRoute ? this.#leadDestination(active,route) : this.#destination(active,route)) : undefined;
         completed = this.ledger.record(task.id, {id:workEventId, kind:"work-complete", sessionId:result.sessionId,
           ...candidate, ...(peerReview && {reviewOwner:"lead" as const}), operation:operationCheckpoint(rawOperation,result.toolReceipts ?? []), instruction, memoryEvidence:result.memoryEvidence,
@@ -4032,7 +4034,7 @@ export class CCApplication {
               : "Native supplement consumption was not confirmed; the original Work result is preserved." });
           return;
         }
-        const sentAssistance=dispatchIntent?.received() && peerReview?.handedOffAssistance;
+        const sentAssistance=!peerReview?.handedOffFinal && dispatchIntent?.received() && peerReview?.handedOffAssistance;
         if (sentAssistance && (assistanceRouteUnavailable || this.ledger.receipt(workEventId+":assistance"))) {
           // 汇报已按独立回执处理。这里只保存求助及其等待，不能用最后一份汇报覆盖它。
           if (sentAssistance.reviewSession && recorded.requirementEventId===current.requirementEventId) {
@@ -5081,6 +5083,7 @@ export class CCApplication {
       let nativeThreadSent = false;
       let relayRejected = false, nativeRelayAccepted = false;
       let dispatchToolUseId: string | undefined, dispatchIntentSubmitted = false;
+      let finalDraft: InTurnReview["handedOffFinal"];
       const askedRouter = new Set<string>();
       let leadRunner: ReturnType<typeof openRoleRunner> | undefined;
       let reviewRunner: ReturnType<typeof openRoleRunner> | undefined;
@@ -5205,13 +5208,14 @@ export class CCApplication {
                 payload={...payload,disposition:approved.assistance};
               } else {
                 // The Lead owns the reply. A review record is not a second copy for Router to match.
-                approval={text,route,...(!approved?.report && !team.handedOffAssistance && {final:true as const}),
+                approval={text,route,...((approved?.finalApproved || !approved?.report && !team.handedOffAssistance) && {final:true as const}),
                   artifact:approved?.approvedArtifact};
                 team.approvedRoute=route;
               }
             }
             const message=nativeIntent.reference+"\n"+JSON.stringify(payload);
             if (!nativeIntent.observePacket(message,approval)) return {decision:"block",reason:"This reviewed message was already handed off."};
+            finalDraft=approval && "route" in approval && approved?.finalApproved ? {...approved,route} : undefined;
             dispatchToolUseId=event.tool_use_id;
             return message===requested.message ? {} : {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{...event.tool_input as object,message}}};
           }
@@ -5502,7 +5506,10 @@ export class CCApplication {
         if (dispatchToolUseId && event.type === "user" && Array.isArray(event.message.content) &&
             event.message.content.some(block=>block.type==="tool_result" && block.tool_use_id===dispatchToolUseId && !block.is_error) &&
             typeof event.tool_use_result === "object" && event.tool_use_result !== null &&
-            "success" in event.tool_use_result && event.tool_use_result.success === true) dispatchIntentSubmitted = true;
+            "success" in event.tool_use_result && event.tool_use_result.success === true) {
+          dispatchIntentSubmitted = true;
+          if (input.inTurnReview && finalDraft) input.inTurnReview.handedOffFinal=finalDraft;
+        }
         const relay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
         const toolUseId = relay?.toolUseId ?? relayToolUseId;
         if (toolUseId && event.type === "user" && Array.isArray(event.message.content) &&
