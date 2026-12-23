@@ -99,6 +99,8 @@ test("Lead checks external dependencies and expiry before waiting, including rea
     assert.match(work,/recipient needs a conversion, the time zone is ambiguous, or the recipient asks for it/);
     assert.doesNotMatch(work,/realistic deadline with timezone/);
     assert.match(work,/future checkAt with timezone/);
+    assert.match(work,/Choose the appropriate audience and communication route for what needs to be conveyed/);
+    assert.match(work,/When no suitable or usable route remains, address the configured fallback conversation directly; choose content appropriate for that audience/);
   }
   assert.doesNotMatch(formatRoleGuidance({role:"review"}),/Lead follow-up checklist/);
 });

@@ -9,7 +9,7 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend, pendingReviewOutput } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-explicit-origin","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-explicit-origin","help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
@@ -17,7 +17,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const platformFinal=scenario==="help-platform-final", finalAfterHelp=platformFinal || scenario==="help-final";
   const paired=finalAfterHelp || scenario.startsWith("help-report") || scenario==="report-help";
   const explicitOrigin=scenario==="help-explicit-origin";
-  const explicitDisposition=scenario==="help-explicit-disposition" || explicitOrigin;
+  const explicitPrivateAddress=scenario==="help-explicit-private-address";
+  const explicitDisposition=scenario==="help-explicit-disposition" || explicitOrigin || explicitPrivateAddress;
   const help=explicitDisposition||paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const deniedReport=scenario==="blocked-denied-route", crossReport=scenario==="blocked-cross-route" || deniedReport;
   const blockedReport=scenario==="blocked" || crossReport, reportRoute=crossReport?"selected-room":"room";
@@ -178,7 +179,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     function waitForHelper(){
       const receiptId=sys.match(/Current assistance receiptId: ([a-f0-9-]+:assistance)/)?.[1];
       assert.ok(receiptId);
-      return {type:"tool_use",id:"toolu_wait_for_help",name:"StructuredOutput",wait:unresolved?undefined:routerSentHelp.promise,
+      return {type:"tool_use",id:"toolu_wait_for_help",name:"StructuredOutput",wait:unresolved||explicitPrivateAddress?undefined:routerSentHelp.promise,
         input:{decision:{kind:"blocked",reason:"Missing timestamp"},update:{action:"follow_up",plan:{
           kind:"person",assignee:explicitOrigin?"room":groupFallback?"helper-room":"alice",receiptId,
           checkAt:assistance.assistance.checkAt,nextStep:assistance.assistance.nextStep}}}};
@@ -295,7 +296,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(help && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
         assert.ok(helpFlow?.deliver);
-        return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:explicitOrigin?"room":explicitDisposition?"helper-room":"assist",...(explicitDisposition&&{disposition:assistance})}),summary:"Hand off the reviewed question"}};
+        return {type:"tool_use",id:"toolu_help_handoff",name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:explicitOrigin?"room":explicitPrivateAddress?"alice-private":explicitDisposition?"helper-room":"assist",...(explicitDisposition&&{disposition:assistance})}),summary:"Hand off the reviewed question"}};
       }
       if (blockedReport && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
@@ -322,7 +323,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         writeFileSync(path,"green");
       }
       requested=true;
-      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:explicitOrigin?"room":explicitDisposition?"helper-room":reportRoute,evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
+      return {type:"tool_use",id:"toolu_owned_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,artifact:file,route:explicitOrigin?"room":explicitPrivateAddress?"alice-private":explicitDisposition?"helper-room":reportRoute,evidence:"Signed fixture status output.",...(help && {disposition:assistance})}),summary:"Review signed fixture status"}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:"))return {type:"tool_use",id:"toolu_owned_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     const prepared=preparedRouterSend(request,"toolu_owned_assign");
@@ -358,9 +359,9 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     assert.equal(ref.messageId,"owned"); imageDownloads++; return png;
   },async send(i){
     assert.ok(!localOnly,"Router must not call the provider for a local copy");
-    if (explicitOrigin && i.text===candidate) {
-      assert.equal(i.conversationId,"room");
-      assert.equal(i.mentions,undefined);
+    if ((explicitOrigin || explicitPrivateAddress) && i.text===candidate) {
+      assert.equal(i.conversationId,explicitPrivateAddress?"alice-private":"room");
+      assert.deepEqual(i.mentions,explicitPrivateAddress?["alice"]:undefined);
       helpSends.push(i.text); routerSentHelp.resolve();
       return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent",messageId:"help-confirmed"};
     }
@@ -448,7 +449,11 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(!groupFallback) store.receive({channel:"helper",conversationId:"helper-room",messageId:"helper-member",senderId:"alice",senderName:"Alice",text:"I handle schedules.",kind:"message",revision:"1",occurredAt:Date.now()});
       if(!groupFallback) channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
     }
-    channels.receive({channel:"fixture",conversationId:"room",messageId:"owned",senderId:"owner",kind:"message",revision:"1",occurredAt:Date.now(),text:"Verify the signed status.",
+    if(explicitPrivateAddress){
+      store.receive({channel:"fixture",conversationId:"alice-private",messageId:"alice-history",senderId:"alice",senderName:"Alice",privateConversation:true,text:"Private conversation is available.",kind:"message",revision:"1",occurredAt:Date.now()});
+      channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
+    }
+    channels.receive({channel:"fixture",conversationId:"room",messageId:"owned",senderId:explicitPrivateAddress?"alice":"owner",...(explicitPrivateAddress&&{senderName:"Alice"}),kind:"message",revision:"1",occurredAt:Date.now(),text:"Verify the signed status.",
       ...(hasImage && {attachments:[{id:"signed-image",name:"signed.png",mediaType:"image/png",kind:"image"}]})});
     if(scenario==="deadline"||scenario==="assist"||deadlineClose){
       const source={channel:"fixture",conversationId:"room",messageId:"owned"};
@@ -595,7 +600,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if (!pending) assert.equal(task.followUp?.plan.receiptId,receipt?.id);
       if (explicitDisposition) {
         assert.equal(receipt?.purpose,"assistance");
-        if(explicitOrigin) { assert.equal(receipt?.assistance?.channel,"fixture"); assert.equal(receipt?.assistance?.conversationId,"room"); }
+        if(explicitOrigin || explicitPrivateAddress) { assert.equal(receipt?.assistance?.channel,"fixture"); assert.equal(receipt?.assistance?.conversationId,explicitPrivateAddress?"alice-private":"room"); }
         assert.equal(receipt?.messageId,"help-confirmed");
         assert.equal(ledger.receipt(task.work!.eventId+":round-outcome"),undefined);
         assert.equal(await app.patrol(new Date().toISOString()),undefined,"the confirmed request is waiting until its check time");

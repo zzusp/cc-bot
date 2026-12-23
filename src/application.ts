@@ -247,7 +247,7 @@ function singleRouterDecision(output: unknown): Decision | undefined {
   return isRouterDecision(output) ? output : undefined;
 }
 
-const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. When no suitable person or route is known, send the concrete request directly to the configured fallback conversation without recipientRef, recipientName or an @mention. A request for private contact must not go to a group. Do not use time for human action. Only a confirmed channel message counts.";
+const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. Choose the appropriate audience and route based on what needs communicating. When no suitable or usable communication route remains, address the configured fallback conversation directly without recipientRef, recipientName or an @mention; choose content appropriate for that audience. A request for private contact must not go to a group. Do not use time for human action. Only a confirmed channel message counts.";
 function reviewedDisposition(decision:Decision, ledger:TaskLedger) {
   if (decision.action==="close") return true;
   if (decision.action==="assist") {
@@ -3064,11 +3064,22 @@ export class CCApplication {
       const destination = this.#leadDestination(task,destinationRoute)?.source;
       if (!destination) return;
       const {channel,conversationId} = destination;
-      if (request.recipientRef || request.recipientName || request.privateOnly) {
-        const recipient = await this.#resolveAssistanceRecipient(task,source,{...request,channelId:channel});
-        return recipient?.conversationId===conversationId ? recipient : undefined;
-      }
-      return {channel,conversationId};
+      if (!request.recipientRef && !request.recipientName && !request.privateOnly) return {channel,conversationId};
+      // The conversation is already selected by Lead. Resolve only the recipient
+      // within that conversation, not another route in the source task.
+      const ref = request.recipientRef;
+      const observed = ref && this.#observedRecipient(ref);
+      const name = (request.recipientName ?? observed?.senderName)?.normalize("NFKC").trim();
+      const peerId = ref?.channel === channel ? observed?.senderId : undefined;
+      const people = new Set(this.channels.store.conversationMessages(channel,conversationId,0,100).items
+        .filter(({message,disposition}) => !disposition && !message.own && !message.fromChannelAccount && message.senderId?.trim() &&
+          (peerId ? message.senderId === peerId : name && message.senderName?.normalize("NFKC").trim() === name))
+        .map(({message}) => message.senderId!));
+      const recipientId = people.size === 1 ? people.values().next().value : undefined;
+      if (recipientId && !request.privateOnly) return {channel,conversationId,recipientId};
+      const recipient = (recipientId ? this.channels.privateRecipient(channel,recipientId,conversationId) : undefined) ??
+        (name ? await this.channels.resolveDirectAssistanceRecipient(channel,name,recipientId ?? peerId).catch(() => undefined) : undefined);
+      return recipient?.conversationId === conversationId ? recipient : undefined;
     }
     const store = this.channels.store;
     const selected = request.channelId?.trim();
