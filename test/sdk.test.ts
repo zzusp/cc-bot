@@ -10,13 +10,13 @@ import { reviewAgents } from "../src/review/roles.ts";
 import { openConversation } from "../src/conversation.ts";
 import { fixture } from "./sdk-fixture.ts";
 
-test("all four roles use native SDK bypass without widening their tool lists", () => {
+test("all four roles use native SDK bypass and Router can query its runtime data", () => {
   const workspace = tmpdir();
   for (const role of ["router", "control", "review", "work"] as const) {
     const options = buildSessionOptions({ role, workspace, dataDir: workspace, env: {} });
     assert.equal(options.permissionMode, "bypassPermissions");
     assert.equal(options.allowDangerouslySkipPermissions, true);
-    assert.equal(Array.isArray(options.tools) && options.tools.includes("Bash"), role === "work");
+    assert.equal(Array.isArray(options.tools) && options.tools.includes("Bash"), role === "work" || role === "router");
   }
 });
 
@@ -813,4 +813,51 @@ test("two native peers can send while the Router is busy and both bodies are rec
     await router.run({objective:"Next user message",message:"New user message"});
     assert.deepEqual(seen.filter(x=>x.startsWith("batch-native-")).sort(),["batch-native-A","batch-native-B"]);
   } finally {release.resolve();await Promise.all([router.close(),a.close(),b.close()]);}
+});
+
+
+test("Router native Bash can query the original SQLite record from a compact task index", {timeout:30000}, async t=>{
+  let called=false, originalResult="", lookupCommand="";
+  const marker="ORIGINAL_RECORD_FOUND";
+  const f=await fixture(t,body=>{
+    const last=JSON.stringify(body.messages.at(-1));
+    if(last.includes('"tool_use_id":"toolu_router_sqlite_lookup"')){
+      originalResult=last;
+      called=last.includes(marker);
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_router_sqlite_answer",input:{
+        action:"reply",outline:{conclusion:called?"Found the original record.":"Could not read the record."},text:called?"Found the original record.":"Could not read the record."
+      }};
+    }
+    if(last.includes("What was recorded for Fixture lookup?")){
+      assert.ok(body.tools?.some((tool:{name:string})=>tool.name==="Bash"));
+      assert.ok(last.includes("indexed-task"),"the actual Router receives the compact ID");
+      assert.ok(!last.includes(marker),"the detailed past result is not auto-injected");
+      return {type:"tool_use",name:"Bash",id:"toolu_router_sqlite_lookup",input:{command:lookupCommand,description:"Read the indexed task record"}};
+    }
+    return {type:"text",text:"Recorded."};
+  });
+  const {CCApplication}=await import("../src/application.ts");
+  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
+  const {TaskLedger}=await import("../src/ledger/index.ts");
+  const dbPath=join(f.dataDir,"tasks.sqlite");
+  lookupCommand=`node -e "const {DatabaseSync}=require('node:sqlite'); const p=Buffer.from('${Buffer.from(dbPath).toString("hex")}','hex').toString(); const db=new DatabaseSync(p,{readOnly:true});console.log(db.prepare('SELECT body FROM tasks WHERE id=?').get('indexed-task').body);db.close()"`;
+  const ledger=new TaskLedger(dbPath),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const source={channel:"fixture",conversationId:"lookup-room",messageId:"original"};
+  ledger.createTask({id:"indexed-task",title:"Fixture lookup",source});
+  ledger.record("indexed-task",{kind:"start"});
+  ledger.record("indexed-task",{kind:"work-complete",sessionId:"lead",result:marker});
+  ledger.record("indexed-task",{kind:"close",reason:"Previous work finished"});
+  const replies:string[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){
+    replies.push(intent.text);
+    return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"lookup-answer"};
+  }}]});
+  const app=new CCApplication({...f,channels,ledger});
+  try{
+    channels.receive({...source,messageId:"ask-original",senderId:"requester",revision:"1",kind:"message",occurredAt:Date.now(),text:"What was recorded for Fixture lookup?"});
+    await app.poll();
+    assert.ok(called,"real SQLite read returned the missing detail: "+originalResult);
+    assert.deepEqual(replies,["Found the original record."]);
+    assert.equal(ledger.task("indexed-task")?.work?.result,marker);
+  }finally{await app.close();store.close();ledger.close();}
 });

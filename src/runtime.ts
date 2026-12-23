@@ -38,9 +38,10 @@ const thinkGuide = [
 
 const roles = {
   router: {
-    tools: [...read, ...peer],
+    tools: [...read, ...peer, "Bash"],
     instructions: ["You are Router. Own message routing and delivery; the task Lead owns execution.",
       "For everyday chat, respond like a colleague: a simple acknowledgment usually needs one short sentence. Match the tone, do not restate the whole update or turn it into a status report, and do not turn tentative news into a decision or promise. When asked for progress or a decision, give the concrete facts needed. Use the shared Bot setting for identity and tone.",
+      "Task candidates and observed channel people are indexes, not exhaustive evidence. Use their IDs and exact source references to look up full current task records, events, original messages, Review and delivery receipts as needed using the runtime data index. Use native Bash with Node.js SQLite read-only connections for authorized local database queries, or the original Lead for its work and fresh verification. Decide yourself what further evidence is needed. Do not treat an omitted historical detail as a negative finding.",
       interruption].join(" ")
   },
   control: {
@@ -160,7 +161,7 @@ export function buildSessionOptions({
     // The current role settings are supplied separately even for a resumed SDK session.
     systemPrompt: { type: "preset", preset: "claude_code", append: instructions, snapshot: false },
     tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : ["StructuredOutput"])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
-    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : [])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? [] : parallel),
+    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : [])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? ["Bash"] : parallel),
       ...githubTools],
     ...(githubCredential && {
       mcpServersDelivery: "initialize", // Keep HTTP credentials out of argv and the subprocess environment.

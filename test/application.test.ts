@@ -3132,3 +3132,71 @@ test("引用求助的回复先于回执，保留同一入站并在确认后只�
   assert.equal(f.ledger.tasks().length,1);
   assert.equal(f.ledger.task("help")?.followUp,undefined);
 });
+
+
+test("Router projects compact candidates and route-distinct recipient indexes for single and batch inputs", async t => {
+  const captured: import("../src/turn.ts").Turn[] = [];
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "router") captured.push(turn);
+    const batch = readBatch(turn);
+    return result("router", "", batch ? ignoreBatch(batch) : {action:"ignore"});
+  });
+  const historical = [
+    {...message("old-a1","Earlier A"),senderId:"person-a",senderName:"Same Name"},
+    {...message("old-a2","Earlier A again"),senderId:"person-a",senderName:"Same Name"},
+    {...message("old-b","Earlier B"),senderId:"person-b",senderName:"Same Name"},
+    {...message("old-direct","Earlier A private"),conversationId:"private-room",senderId:"person-a",senderName:"Same Name",privateConversation:true}
+  ];
+  for (const input of historical) f.channels.receive(input);
+  while(f.channels.store.pendingCount()) await f.app.poll();
+  const source = (m:InboundMessage)=>({channel:m.channel,conversationId:m.conversationId,messageId:m.messageId});
+  const taskId="index-task";
+  f.ledger.createTask({id:taskId,title:"Fixture task",source:source(historical[0]!)});
+  for (const input of historical.slice(1)) f.ledger.record(taskId,{kind:"add-source",source:source(input)});
+  f.ledger.record(taskId,{kind:"start"});
+  const longResult="HISTORICAL_RESULT_"+"x".repeat(2200),reviewReason="HISTORICAL_REVIEW_"+"y".repeat(1500);
+  f.ledger.record(taskId,{id:"result-id",kind:"work-complete",sessionId:"original-lead",result:longResult});
+  f.ledger.record(taskId,{kind:"review",sessionId:"review",accepted:true,reason:reviewReason});
+  f.ledger.recordReceipt({id:"historical-receipt",taskId,source:source(historical[0]!),outcome:"sent",purpose:"reply",final:false,fileAttached:false,messageId:"hist-sent"});
+  f.ledger.record(taskId,{kind:"close",reason:"HISTORICAL_CLOSURE_"+"z".repeat(1500)});
+  captured.length=0;
+  f.channels.receive({...message("current","Can you check this?","old-a1"),senderId:"person-a",senderName:"Same Name"});
+  await f.app.poll();
+  const single=captured.find(turn=>turn.message==="Can you check this?")!;
+  assert.ok(single, JSON.stringify(captured.map(t=>({message:t.message,objective:t.objective,event:t.event}))));
+  const indexes=(turn:import("../src/turn.ts").Turn)=>turn.evidence?.flatMap(line=>{
+    if (!line.startsWith("{")) return [];
+    const item=JSON.parse(line);
+    return item.id===taskId?[item]:[];
+  })??[];
+  const recipients=(turn:import("../src/turn.ts").Turn)=>turn.evidence?.filter(line=>line.startsWith("Observed channel person: ")).map(line=>JSON.parse(line.slice("Observed channel person: ".length)))??[];
+  const assertNoHistory=(turn:import("../src/turn.ts").Turn)=>{
+    const content=JSON.stringify(turn.evidence);
+    assert.ok(!content.includes("HISTORICAL_RESULT_"));
+    assert.ok(!content.includes("HISTORICAL_REVIEW_"));
+    assert.ok(!content.includes("HISTORICAL_CLOSURE_"));
+    assert.ok(!content.includes("historical-receipt"));
+    assert.ok(!content.includes("recentReceipts"));
+    assert.ok(!content.includes("recordedWork"));
+  };
+  assertNoHistory(single);
+  assert.equal(indexes(single).length,1);
+  assert.equal(indexes(single)[0].matchedBy,"quoted-message-or-sent-receipt");
+  assert.equal(indexes(single)[0].title,"Fixture task");
+  assert.equal(recipients(single).length,3);
+  assert.ok(recipients(single).some(x=>x.senderId==="person-a"&&x.recipientRef.messageId==="current"));
+  assert.ok(recipients(single).some(x=>x.senderId==="person-b"&&x.recipientRef.conversationId==="test-room"));
+  assert.ok(recipients(single).some(x=>x.senderId==="person-a"&&x.recipientRef.conversationId==="private-room"));
+  captured.length=0;
+  f.channels.receive({...message("batch-1","Update on this?","old-a1"),senderId:"person-a",senderName:"Same Name"});
+  f.channels.receive({...message("batch-2","Other question"),senderId:"person-b",senderName:"Same Name"});
+  await f.app.poll();
+  const batch=captured.find(turn=>turn.event==="channel-batch")!;
+  assert.ok(batch);
+  assertNoHistory(batch);
+  assert.equal(indexes(batch).length,1);
+  assert.deepEqual(indexes(batch)[0].matches.map((x:{position:number;matchedBy:string})=>[x.position,x.matchedBy]),[[1,"quoted-message-or-sent-receipt"],[2,"current-conversation-candidate"]]);
+  assert.equal(recipients(batch).length,3);
+  assert.equal(f.ledger.task(taskId)?.work?.result,longResult,"original detailed result is retained");
+  assert.equal(f.ledger.task(taskId)?.review?.reason,reviewReason,"original independent review is retained");
+});
