@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, delivery, lead, other]
+        group: [core, delivery, lead, application, other]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -83,7 +83,7 @@ jobs:
             printf '### CC Bot CI\n\n'
             printf '| Lane | Result | Coverage |\n| --- | --- | --- |\n'
             printf '| Linux | %s | Type-check, build, full suite: channels, inbox/recovery, ledger, native SDK |\n' "$LINUX"
-            printf '| Windows | %s | Type-check, build, full suite across four parallel test groups |\n' "$WINDOWS"
+            printf '| Windows | %s | Type-check, build, full suite across five parallel test groups |\n' "$WINDOWS"
             printf '| Container | %s | Image build, fresh service, isolated native SDK smoke |\n' "$CONTAINER"
           } >> "$GITHUB_STEP_SUMMARY"
           [[ "$LINUX" == success && "$WINDOWS" == success && "$CONTAINER" == success ]]
