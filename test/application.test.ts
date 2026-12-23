@@ -1894,6 +1894,8 @@ test("Lead selects verification scope and keeps its direct check out of the outw
   const final = "已更新并回读确认。";
   const f = await fixture(t, async (options, turn) => {
     calls.push(options.role);
+    assert.match(options.guidance ?? "", /part of an ongoing conversation, not a standalone work report/);
+    assert.match(options.guidance ?? "", /names, background and full task descriptions only when they help the recipient understand or act/);
     if (options.role === "router") return result("router","",{action:"work",title:"更新测试条目",instruction:"Update the requested item."});
     assert.equal(options.role,"work");
     assert.match(options.guidance ?? "",/own the task.*verified outcome.*subagents.*independent Claude sessions as team members.*form or adjust a team/);
