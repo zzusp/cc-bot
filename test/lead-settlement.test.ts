@@ -132,9 +132,10 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
           await until(()=>!!row()?.followUp);
         }else if(mode==="timeout"){
           await until(()=>{app.dispatchPatrol(due);return published>0;});
-          const later=new Date(Date.parse(due!)+31000).toISOString();
-          await until(()=>{app.dispatchPatrol(later);return sends.length===2;});
-          app.dispatchPatrol(later);
+          // The publisher actually ended without a send. Report that outcome;
+          // advancing a clock is not evidence of failure.
+          await until(()=>sends.length===2);
+          app.dispatchPatrol(new Date(Date.parse(due!)+31000).toISOString());
           assert.equal(row()?.followUp?.eventId,initial.followUp?.eventId);
           assert.equal(received,0);
           assert.equal(published,1);

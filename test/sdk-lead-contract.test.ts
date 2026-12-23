@@ -7,7 +7,7 @@ import test from "node:test";
 import { startSession } from "../src/runtime.ts";
 
 
-import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
+import { fixture, preparedRouterSend, pendingReviewOutput } from "./sdk-fixture.ts";
 
 for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-explicit-origin","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
@@ -153,7 +153,9 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       return {type:"tool_use",id:"toolu_router_clarifies",name:"SendMessage",input:{to:nativeLeadAddress,message:"router-supplement:"+clarificationReference+"\nThe exact approval date is 2026-12-15.",summary:"Answer only the input Lead asked for"}};
     }
     if(last.includes("toolu_router_clarifies")) return {type:"text",text:"I supplied the missing date."};
-    if(last.includes("Structured output provided successfully"))return {type:"text",text:"Verdict recorded."};
+    // The SDK may attach the native verdict to the same user message as a
+    // StructuredOutput receipt. Give the new peer input precedence.
+    if(last.includes("Structured output provided successfully") && !last.includes("<cross-session-message"))return {type:"text",text:"Verdict recorded."};
     if(resumedTask && sys.includes("You are the independent Thread reviewer")){
       if(last.includes("toolu_resumed_verdict"))return {type:"text",text:"Verdict sent."};
       const v=resumedFlow!;
@@ -284,7 +286,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
           verdictReceived=true;
           return {type:"tool_use",id:"toolu_handoff_"+n,name:"SendMessage",input:{to:helpFlow.deliver.to,message:helpFlow.deliver.firstLine+"\n"+JSON.stringify({text,route:report?"room":"assist"}),summary:"Deliver this approved message"}};
         }
-        if(last.includes("toolu_paired_review_"))return {type:"text",text:"Awaiting verdict."};
+        if(last.includes("toolu_paired_review_"))return pendingReviewOutput("toolu_paired_wait_"+n);
         requested=true;
         return {type:"tool_use",id:"toolu_paired_review_"+n,name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:text},candidate:text,evidence:"Checked status",...(report?{route:"room"}:{disposition:assistance})}),summary:"Review this message"}};
       }

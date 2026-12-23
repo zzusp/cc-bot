@@ -2010,7 +2010,7 @@ export class CCApplication {
     ]);
     let workReply:WorkReplyWorkflow|undefined, context:Turn|undefined;
     const packet={action:decision.action,taskId:task?.id??decision.taskId,question:entry.message.text,source,
-      ...(decision.action==="work"&&decision.instruction&&decision.instruction!==entry.message.text&&{goal:decision.instruction}),
+      ...(!task&&decision.action==="work"&&decision.title&&{goal:decision.title}),
       get workReply(){return workReply;},
       clarification:this.#handoffClarification(reference),
       ...(attachments.length && {attachmentInputs:attachments}),
@@ -2165,7 +2165,7 @@ export class CCApplication {
     ]);
     let workReply:WorkReplyWorkflow|undefined, context:Turn|undefined;
     const instruction=decision.instruction?.trim()||task.title;
-    const packet={action:"work",taskId:task.id,scheduleId:notice.id,title:task.title,question:question ?? (notice.kind==="schedule" ? notice.instruction : undefined),goal:instruction,
+    const packet={action:"work",taskId:task.id,scheduleId:notice.id,title:task.title,question:question ?? (notice.kind==="schedule" ? notice.instruction : undefined),
       get workReply(){return workReply;},
       clarification:this.#handoffClarification(reference),
       ...(attachments.length && {attachmentInputs:attachments}),
@@ -3647,9 +3647,11 @@ export class CCApplication {
       };
       void this.#role("control",{objective:"Ledger notice",message},{
         taskId:task.id,traceId:ref,relay:{to:live.name,message,summary:"Ledger notice"},relayCurrent:current
-      }).catch(()=>{
+      }).catch(error=>{
         reservation.releaseUnsent();
         this.#event("patrol.failed","Live reminder delivery unconfirmed","work",task.id,undefined,{state:"failed",traceId:ref});
+        if(current() && error instanceof RoleRunError && (error.code==="peer-not-sent" || error.code==="peer-send-failed"))
+          void this.#reportTaskBlockage(task,ref,"原会话跟进提醒未发送");
       });
     }
   }
@@ -3971,7 +3973,7 @@ export class CCApplication {
           (current.operationGoal && (continuation || discussesAuthorization(message)) ? operationReportGuide + " " : "") +
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. Read its question and current task facts, and use TASK.md and the runtime data index for original records as needed. "  : "") +
           (peerReview ? " Your Thread Review is available at " + peerReview.receiver + ". Use native SendMessage with " + peerReview.request +
-            " on the first line, then JSON with outline first, then candidate, destination conversationId in route, and evidence. The Review verdict comes directly to you in this turn. Decide whether this message is a reply or a request for help. If it asks someone to supply information, grant access or do something the task needs, include disposition {action:\"assist\",assistance:{...}} in that draft. Send a progress reply and a request for assistance as two distinct drafts if both are useful. A progress reply does not replace an assistance wait. Return the settlement separately. " + planGuide() + " Only evidence or decisions from authorized sources should change the task." : "") +
+            " on the first line, then JSON with outline first, then candidate, destination conversationId in route, and evidence. The Review verdict comes directly through native messaging. You may continue independent work while it is pending; if nothing else can advance, use the existing internal wait decision and let the SDK resume you on its reply. Do not poll or resubmit the draft just to keep a model turn open. Decide whether this message is a reply or a request for help. If it asks someone to supply information, grant access or do something the task needs, include disposition {action:\"assist\",assistance:{...}} in that draft. Send a progress reply and a request for assistance as two distinct drafts if both are useful. A progress reply does not replace an assistance wait. Return the settlement separately. " + planGuide() + " Only evidence or decisions from authorized sources should change the task." : "") +
           (localOnly ? " The originating channel keeps local copies only. Send the full reviewed current task status, progress or result to Router for this conversation using the supplied native handoff. A local copy is not platform delivery. Use the configured Bot setting and installed skills for external actions and verify those at their source. When external final delivery is confirmed, close without a second platform send (quiet_close)." : "") +
           (receiveOnly ? " The originating channel only receives. The configured Bot setting defines how to work and respond in the external platform. Review the draft before sending; verify delivery on the platform and report a non-sensitive reference or precise status. After confirmed final delivery use quiet_close, which does not send another message. When waiting on a confirmed external dependency, record the next check time. Do not claim completion if delivery is unconfirmed." : "") +
           (nativeIntent ? (localOnly ? " For local channel reporting, use native SendMessage to " : " To hand off the independently reviewed outward message to Router, use native SendMessage to ") +
@@ -5104,7 +5106,13 @@ export class CCApplication {
                 if (team.revise) dispatchToolUseId=undefined;
                 team.candidate=candidate;
                 team.requestToolId=event.tool_use_id;
-                const wait=(leadRunner ?? this.#liveWork.get(input.taskId!)?.runner)?.reserveSupplement(team.response,()=>{team.returned=true;});
+                const reviewReference=team.response;
+                const wait=(leadRunner ?? this.#liveWork.get(input.taskId!)?.runner)?.reserveSupplement(reviewReference,()=>{
+                  team.returned=true;
+                  // A real native verdict is new input to the original Lead. Its
+                  // later decision replaces any interim wait for this result.
+                  if(round)advance("review:"+reviewReference);
+                });
                 if (wait?.beginSend()) team.releaseReviewWait=wait.releaseUnsent;
                 if (team.inquiryReview || privateMemory || staleDraftRoute || team.savedCandidate!==undefined || team.workReviewReply) {
                   const message=team.request+"\n"+(team.inquiryReview

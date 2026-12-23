@@ -8,7 +8,7 @@ import test, { describe } from "node:test";
 import { startSession } from "../src/runtime.ts";
 import { reviewAgents } from "../src/review/roles.ts";
 
-import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
+import { fixture, preparedRouterSend, pendingReviewOutput } from "./sdk-fixture.ts";
 
 describe("Native SDK scenarios", { concurrency: 2 }, () => {
 describe("Four-role delivery, foreground compaction and review rework", () => {
@@ -115,7 +115,8 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       }
       if (all.includes("toolu_work_review")) {
         continuedBeforeVerdict=true;leadAdvanced.resolve();
-        return {type:"text",text:"Draft sent; waiting for the independent verdict."};
+        if(current.includes("toolu_wait_review"))return {type:"text",text:"Draft sent; waiting for the independent verdict."};
+        return pendingReviewOutput("toolu_wait_review");
       }
       const to=(system+all).match(/Your Thread Review is available at (cc-review-[a-f0-9]+)/)?.[1],
         ref=(system+all).match(/(review-request:[a-f0-9-]+) on the first line/)?.[1];
@@ -428,7 +429,10 @@ test("the SDK reuses this task Lead and Review, and a busy Router does not block
         return {type:"tool_use",id:"toolu_busy_dispatch",name:"SendMessage",input:{to:flow.deliver.to,
           message:flow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"work-room"}),summary:"Deliver verified result"}};
       }
-      if(history.includes("toolu_busy_review_"+round))return {type:"text",text:candidate};
+      if(history.includes("toolu_busy_review_"+round)){
+        if(last.includes("toolu_busy_wait_"+round))return {type:"text",text:"Awaiting the native verdict."};
+        return pendingReviewOutput("toolu_busy_wait_"+round);
+      }
       assert.match(history+last,/Complete the original task/);
       assert.doesNotMatch(last,/Unlinked unrelated text/);
       if(taskId){

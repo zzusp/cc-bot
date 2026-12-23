@@ -6,6 +6,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// The mock model follows the same existing Lead output format when a native
+// reviewer is working; it does not repeatedly submit the draft to keep a turn open.
+export function pendingReviewOutput(id:string) {
+  return {type:"tool_use",name:"StructuredOutput",id,input:{decision:{kind:"wait",reason:"Independent Review is pending"},
+    update:{action:"follow_up",plan:{kind:"time",trigger:"automatic",condition:"Native Review reply",assignee:"Lead",nextStep:"Read the independent verdict",checkAt:"2090-01-01T00:00:00Z"}}}};
+}
+
 export async function fixture(t: import("node:test").TestContext, response: (body: any, index: number) => Record<string, any>, options?: { skipThreadPublisher?: boolean; alterThreadDraft?: boolean; customReplyReview?: boolean }) {
   const dataDir = await mkdtemp(join(await realpath(tmpdir()), "cc-bot-sdk-"));
   const workspace = join(dataDir, "work");
