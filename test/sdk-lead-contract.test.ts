@@ -155,7 +155,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if(last.includes("toolu_router_clarifies")) return {type:"text",text:"I supplied the missing date."};
     // The SDK may attach the native verdict to the same user message as a
     // StructuredOutput receipt. Give the new peer input precedence.
-    if(last.includes("Structured output provided successfully") && !last.includes("<cross-session-message"))return {type:"text",text:"Verdict recorded."};
+    if(last.includes("Structured output provided successfully") && !last.includes("<cross-session-message") && !last.includes("<turn>"))return {type:"text",text:"Verdict recorded."};
     if(resumedTask && sys.includes("You are the independent Thread reviewer")){
       if(last.includes("toolu_resumed_verdict"))return {type:"text",text:"Verdict sent."};
       const v=resumedFlow!;
@@ -169,11 +169,11 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(last.includes("Current continuation evidence agrees.") && last.includes(v.review.waitFor)){
         return {type:"tool_use",id:"toolu_resumed_dispatch",name:"SendMessage",input:{to:v.deliver.to,message:v.deliver.firstLine+"\n"+JSON.stringify({text:resumedCandidate,route:"room"}),summary:"Send the approved continuation result"}};
       }
-      if(all.includes("toolu_resumed_review"))return {type:"text",text:"已提交审核。"};
+      if(all.includes("toolu_resumed_review"))return pendingReviewOutput("toolu_resumed_wait");
       assert.ok(last.includes(v.review.firstLine)&&last.includes(v.deliver.firstLine),"the resumed Lead receives the new contract with the actual native request: "+last.slice(0,3200)+" expected "+JSON.stringify(v));
       return {type:"tool_use",id:"toolu_resumed_review",name:"SendMessage",input:{to:v.review.to,message:v.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:resumedCandidate},candidate:resumedCandidate,route:"room",evidence:"Latest signed continuation fixture."}),summary:"Review current result"}};
     }
-    if(resumedTask && last.includes(supplement) && !last.includes("<cross-session-message"))
+    if(resumedTask && sys.includes("You are Router") && last.includes(supplement))
       return {type:"tool_use",id:"toolu_resumed_plan",name:"StructuredOutput",input:{action:"work",taskId:resumedTask,instruction:"Record the updated signed observation."}};
     function waitForHelper(){
       const receiptId=sys.match(/Current assistance receiptId: ([a-f0-9-]+:assistance)/)?.[1];
@@ -255,17 +255,18 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       const reference=(sys+all).match(/(review-request:[0-9a-f-]+) on the first line/)?.[1];
       assert.ok(route&&reference,"The original user assignment advertises a peer address, not a second assignment");
       if(changedAfterReview&&last.includes("Independent review accepted the current draft. Router handoff was not attempted."))return {type:"text",text:"A new, unreviewed result."};
-      if(closingNote&&(last.includes("Independent review accepted the current draft. Router handoff was not attempted.") ||
-          nativeArtifact&&last.includes("Accepted: scope and evidence match."))){
-        if(nativeArtifact) verdictReceived=true;
+      if((closingNote||scenario==="revision")&&(last.includes("Independent review accepted the current draft. Router handoff was not attempted.") ||
+          last.includes("Accepted: scope and evidence match."))){
+        verdictReceived=true;
         const [,address,ref]=/native SendMessage to (cc-[a-f0-9]{12}) with (lead-dispatch:[a-f0-9-]+)/i.exec(sys) ?? [];
         assert.ok(address&&ref);
         normalHandoff=true;
         return {type:"tool_use",name:"SendMessage",id:"toolu_normal_approved_handoff",input:{to:address,message:ref+"\n"+
           JSON.stringify({text:finalReply,route:"room"}),summary:"Deliver the reviewed result to Router"}};
       }
-      if(closingNote&&last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:localOnly||quietFinal?"quiet_close":"complete",reason:"复核通过。"}}};
+      if((closingNote||scenario==="revision")&&last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:localOnly||quietFinal?"quiet_close":"complete",reason:"复核通过。"}}};
       if(scenario==="revision" && !all.includes("toolu_initial_request")) return {type:"tool_use",id:"toolu_initial_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:"Unclear status."},candidate:"Unclear status.",evidence:"Fixture"}),summary:"First review"}};
+      if(scenario==="revision" && all.includes("toolu_initial_request") && !all.includes("Specify the exact status."))return pendingReviewOutput("toolu_initial_wait");
       if (paired) {
         assert.ok(helpFlow?.deliver);
         const second=all.includes("toolu_handoff_1");
@@ -309,7 +310,10 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         return {type:"tool_use",id:"toolu_timer",name:"StructuredOutput",input:{decision:{kind:"wait",reason:plan.condition},update:{action:"follow_up",plan}}};
       }
       if(last.includes("Accepted: scope and evidence match.")){verdictReceived=true;return {type:"text",text:file?candidate+"\n<work-artifact>"+JSON.stringify(file)+"</work-artifact>":closingNote?"复核通过。":changedAfterReview ? "A new, unreviewed result." : blocked ? candidate+"\n<lead-disposition>"+JSON.stringify({action:"close",instruction:"No independent status record available."})+"</lead-disposition>" : candidate};}
-      if(all.includes("toolu_owned_request"))return {type:"text",text:candidate};
+      if(all.includes("toolu_owned_request")){
+        if(!all.includes("Accepted: scope and evidence match."))return pendingReviewOutput("toolu_owned_wait");
+        return {type:"text",text:candidate};
+      }
       if(leadSelfCheck && !all.includes("No native review request was received for this result.")) return {type:"text",text:candidate+"\n<lead-verified>Direct fixture check.</lead-verified>"};
       if(file){
         const root=join(f.workspace,"tasks");
@@ -609,7 +613,11 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.equal(sent.filter(text=>text===candidate).length,0);
       assert.equal(task.followUp?.plan.kind,"time");
       assert.equal(task.interruption,undefined);
-      assert.equal(ledger.events(task.id).filter(e=>e.kind==="follow-up").length,1);
+      const plans=ledger.events(task.id).filter(e=>e.kind==="follow-up");
+      assert.equal(plans.at(-1)?.id,task.followUp?.eventId);
+      assert.equal(plans.filter(e=>e.plan && e.plan.condition==="Scheduled status publication").length,1,
+        "the business check is recorded only once; a preceding native Review wait is replaced by the actual reply");
+      assert.ok(plans.slice(0,-1).every(e=>!e.plan || e.plan.condition==="Native Review reply"));
       assert.equal(task.settlement?.state,"passed");
       return;
     }
@@ -842,7 +850,7 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
     function decision(id:string,input:object){return {type:"tool_use",id,name:"StructuredOutput",input};}
     if(sys.includes("You are Work")){
       assert.ok(handoff);
-      if(last.includes("Structured output provided successfully")) return {type:"text",text:"Recorded my decision."};
+      if(last.includes("Structured output provided successfully") && !last.includes("<cross-session-message")) return {type:"text",text:"Recorded my decision."};
       // Read exactly what was returned for each native send; never infer from successful handoff alone.
       if(last.includes("toolu_two_handoff_0")||last.includes("toolu_two_handoff_1")){
         const n=last.includes("toolu_two_handoff_1")?1:0;
@@ -863,6 +871,7 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
         return {type:"tool_use",id:"toolu_two_handoff_"+n,name:"SendMessage",input:{to:handoff.deliver.to,
           message:handoff.deliver.firstLine+"\n"+JSON.stringify({text:texts[n],route:"assist",disposition:{action:"assist"}}),summary:"Send the approved assistance"}};
       }
+      if(all.includes("toolu_two_review_"+n))return pendingReviewOutput("toolu_two_wait_"+n);
       return {type:"tool_use",id:"toolu_two_review_"+n,name:"SendMessage",input:{to:handoff.review.to,
         message:handoff.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:texts[n]},candidate:texts[n],route:"assist",evidence:"The missing fixture data is task-scoped.",disposition:{action:"assist",assistance:{
           text:texts[n],recipientName:n && !reachable?"Unknown fixture person":names[n],privateOnly:true,channelId:"helper",nextStep:"Confirm the timestamp",checkAt,

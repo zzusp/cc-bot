@@ -429,6 +429,9 @@ test("the SDK reuses this task Lead and Review, and a busy Router does not block
         return {type:"tool_use",id:"toolu_busy_dispatch",name:"SendMessage",input:{to:flow.deliver.to,
           message:flow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"work-room"}),summary:"Deliver verified result"}};
       }
+      if(last.includes("Verify the missing criterion.") && !last.includes("router-inquiry:"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_busy_rejected",input:{
+        decision:{kind:"wait",reason:"Verify the missing criterion."},update:{action:"follow_up",plan:{kind:"time",trigger:"automatic",condition:"Missing criterion",assignee:"Lead",nextStep:"Verify the missing criterion",checkAt:"2090-01-01T00:00:00Z"}}
+      }};
       if(history.includes("toolu_busy_review_"+round)){
         if(last.includes("toolu_busy_wait_"+round))return {type:"text",text:"Awaiting the native verdict."};
         return pendingReviewOutput("toolu_busy_wait_"+round);

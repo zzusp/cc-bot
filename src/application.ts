@@ -4053,7 +4053,7 @@ export class CCApplication {
         if (!hasLaterWork() && (!recorded.followUp || recorded.settlement)) {
           let receivedCandidate: unknown;
           try { if(peerReview?.received) receivedCandidate=JSON.parse(peerReview.received.slice(peerReview.request.length+1))?.candidate; } catch {}
-          if (!usedNativeDraft && !peerReview?.candidateRevised && peerReview?.candidate && peerReview.candidate === receivedCandidate && peerReview.returned && recorded.work?.result.trim() === peerReview.candidate.trim() &&
+          if (!peerReview?.candidateRevised && peerReview?.candidate && peerReview.candidate === receivedCandidate && peerReview.returned && recorded.work?.result.trim() === peerReview.candidate.trim() &&
               recorded.requirementEventId === current.requirementEventId) {
             const reviewSession = peerReview.reviewSession;
             let verdict: ({accepted?:boolean; reason?:string; finalApproved?:boolean; requesterReply?:string; artifact?:WorkArtifact; verifiedOperation?:{receiptId:string;nextStep:string}}) | undefined;
