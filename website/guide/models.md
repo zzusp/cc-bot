@@ -18,12 +18,10 @@ npm run probe -- "Reply with CC Bot ready."
 
 使用 OpenAI Chat Completions 一类端点时，不要把地址直接填到 Claude Messages 客户端。[项目 README 的模型桥接说明](https://github.com/zzusp/cc-bot#openai-chat-completions-through-a-local-gateway)说明了私有兼容网关的配置。
 
-## ChatGPT 订阅
+## Codex OAuth 与 ChatGPT 订阅
 
-支持官方 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)：符合条件的 ChatGPT 账号可以授权使用订阅额度，不必配置 API Key。
+在「模型与 API」选择 Codex OAuth 登录，远程自托管可使用设备码登录。完成后读取账号的 Codex 模型列表，在「模型分工」为 Router、Lead、Review 选择需要的模型、推理档位，保存并按提示重启。
 
-本机部署时，在「模型与 API」选择 Continue with ChatGPT，打开浏览器完成授权。连接后读取账号可用模型，在「模型分工」为 Router、Lead、Review 各自选择需要的模型。用量由 [ChatGPT 设置](https://chatgpt.com/settings/usage) 管理。
+原有 ChatGPT 登录（官方 Sign in with ChatGPT）继续可用。两种授权使用不同接口，账号和路由独立，不混用凭据。
 
-云端自托管需要在本机完成授权后安全迁移凭据；运行实例保留自己的 host ID。详见 [部署指引](https://github.com/zzusp/cc-bot/blob/main/docs/chatgpt-subscription.md)。原有 Claude 和 API Key 路由继续可用。
-
-在 ChatGPT 订阅区域可独立设置 HTTP、HTTPS 或 SOCKS5 网络代理。账号授权换取和刷新凭据、模型列表、推理和 token 统计统一使用此代理；其他模型和渠道不受影响。留空直连，浏览器登录仍沿用浏览器的网络设置。
+支持独立 HTTP、HTTPS、SOCKS5 网络代理，授权后端、模型发现与推理共用。留空直连，浏览器登录沿用浏览器自己的网络设置。原有 Claude 与 API Key 路由不受影响。详见[部署指引](https://github.com/zzusp/cc-bot/blob/main/docs/chatgpt-subscription.md)。

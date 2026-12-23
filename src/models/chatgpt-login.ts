@@ -11,13 +11,14 @@ try {
   else if(action==="list")console.log(JSON.stringify(auth.profiles(),null,2));
   else if(action==="models"&&profile)console.log(JSON.stringify(await auth.discover(profile),null,2));
   else if(action==="logout"&&profile)console.log(await auth.signOut(profile));
-  else if(action==="login"){
-    const {url}=await auth.begin(profile);
-    console.log("Open this official authorization page in your browser:\n"+url);
+  else if(action==="login"||action==="codex"||action==="codex-device"){
+    const authorization=action==="login"?await auth.begin(profile):await auth.beginCodex(profile,action==="codex-device"?"device_code":"browser");
+    console.log("Open this official authorization page in your browser:\n"+authorization.url);
+    if("deviceCode" in authorization&&authorization.deviceCode)console.log("Device code: "+authorization.deviceCode);
     while(auth.status().pending)await delay(1000);
     const status=auth.status();
     console.log(JSON.stringify({profiles:status.profiles,error:status.error},null,2));
     if(status.error)process.exitCode=1;
-  } else {console.error("Usage: npm run chatgpt:login -- [login [profile-id] | host | proxy [url] | list | models <profile-id> | logout <profile-id>]");process.exitCode=2;}
+  } else {console.error("Usage: npm run chatgpt:login -- [login [profile-id] | codex [profile-id] | codex-device [profile-id] | host | proxy [url] | list | models <profile-id> | logout <profile-id>]");process.exitCode=2;}
 } catch {console.error("ChatGPT connection operation failed.");process.exitCode=1;}
 finally{auth.close();}

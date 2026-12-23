@@ -8,7 +8,7 @@ const labels = {router:'Router',review:'Reviewer',task:'Lead'};
 const responsibilities = {router:'收消息、判断要直接回还是交办，负责对外发送。Router 发起的查证会话沿用这里的模型。',task:'负责把任务推进到完成，决定下一步并协调团队。',review:'审核任务结果和对外回复（含 Router 直回），也用于后台记忆提炼。'};
 const effortLabels:Record<string,string> = {'model-default':'模型默认',off:'关闭',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'};
 const sourceLabels:Record<string,string> = {process:'进程环境', 'project-env':'安装环境文件', 'user-env':'用户环境文件',environment:'启动环境'};
-const describe = (selection:RoleModelSelection,catalog:RoleModelCatalog[]) => `${selection.provider.startsWith("chatgpt-")?(catalog.find(row=>row.provider===selection.provider)?.name??"ChatGPT 订阅"):selection.provider} / ${selection.model||'SDK 默认'} · ${effortLabels[selection.reasoningEffort??'model-default']??selection.reasoningEffort}`;
+const describe = (selection:RoleModelSelection,catalog:RoleModelCatalog[]) => `${(selection.provider.startsWith("chatgpt-")||selection.provider.startsWith("codex-"))?(catalog.find(row=>row.provider===selection.provider)?.name??"ChatGPT 订阅"):selection.provider} / ${selection.model||'SDK 默认'} · ${effortLabels[selection.reasoningEffort??'model-default']??selection.reasoningEffort}`;
 const same = (a:RoleModelSelection,b:RoleModelSelection) => a.provider===b.provider&&a.model===b.model&&a.reasoningEffort===b.reasoningEffort;
 
 export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloading,onStateChange}:{state:RoleModelState;catalog:RoleModelCatalog[];version:string;onSaved:()=>void;onReload:()=>void;reloading:boolean;onStateChange:(role:string,dirty:boolean,busy:boolean,locked?:boolean)=>void}) {
@@ -55,7 +55,7 @@ export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloadin
    <div className="settings-role-fields"><div className="settings-field"><label htmlFor={`${prefix}-provider`}>{label}模型路由</label>
    <BoardSelect id={`${prefix}-provider`} value={draft.provider} disabled={disabled} aria-describedby={error ? `${prefix}-error` : undefined} onChange={event=>{const next=catalog.find(row=>row.provider===event.target.value);change({provider:event.target.value,model:next?.models[0]?.id??''})}}>
     {!provider&&<option value={draft.provider} disabled>{draft.provider}（不可用）</option>}
-    {catalog.map(row=><option key={row.provider} value={row.provider} disabled={!row.models.length}>{row.provider.startsWith("chatgpt-")||row.name===row.provider?row.name:`${row.name} (${row.provider})`}{!row.models.length?'（无可用模型）':''}</option>)}
+    {catalog.map(row=><option key={row.provider} value={row.provider} disabled={!row.models.length}>{(row.provider.startsWith("chatgpt-")||row.provider.startsWith("codex-"))||row.name===row.provider?row.name:`${row.name} (${row.provider})`}{!row.models.length?'（无可用模型）':''}</option>)}
    </BoardSelect>
    </div><div className="settings-field"><label htmlFor={`${prefix}-model`}>{label}模型</label>
    <BoardSelect id={`${prefix}-model`} value={draft.model} disabled={disabled||!provider?.models.length} aria-invalid={!!error&&invalid} aria-describedby={error ? `${prefix}-error` : undefined} onChange={event=>change({provider:draft.provider,model:event.target.value})}>

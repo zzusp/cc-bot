@@ -1,4 +1,16 @@
-# ChatGPT 订阅模型接入
+# Codex OAuth 与 ChatGPT 订阅模型接入
+
+## Codex OAuth（独立路由）
+
+CC Bot 自己实现 Codex OAuth 登录（PKCE/设备码）、自动刷新和 Codex Responses 模型通信，不依赖 Pi 或 Codex CLI 运行 Agent。与下文的官方 Sign in with ChatGPT 使用不同授权和模型请求入口，凭据不混用。
+
+- 本机：在「模型与 API」点击 Codex OAuth 登录并完成浏览器授权，回调仅监听本机。
+- 自托管服务器：选择设备码登录，使用本人账号在 OpenAI 提供的页面确认；也可在数据目录执行 `npm run chatgpt:login -- codex-device`。
+- 「获取模型」读取当前账号的 Codex 模型目录。各角色在「模型分工」独立选择路由、模型、推理档位及上下文窗口，按现有流程保存重启。
+- 授权交换、刷新、模型列表、HTTP SSE 推理均使用相同的可选独立代理，不更改系统或浏览器网络。Codex token 计数接口由本地估算，实际输入输出及缓存使用量以响应返回为准。
+- 退出 Codex 登录清除本机凭据，未确认服务端撤销时如实提示。登录资格和实际模型访问以提供方为准。仅登录自己的授权账号，遵循服务地区和使用规则。
+
+## 原有官方 Sign in with ChatGPT 路由
 
 ## 适用范围
 

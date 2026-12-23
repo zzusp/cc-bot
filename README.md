@@ -145,12 +145,12 @@ Set these variables on CC Bot and restart:
 
 The model catalog shows the upstream URL for the deployment-managed `openai-chat` route. Add model IDs there and select them per role. The original `claude` route remains selectable. To disable the bridge, first move any roles explicitly assigned to `openai-chat` to another route. Remove the three bridge variables and restart. Unassigned roles use the original Claude default. The inactive route disappears from the catalog and is omitted on the next settings save. Verify streaming and tool use before switching models. The CLI probe uses the Work role settings.
 
-### ChatGPT 订阅（OAuth）
+### Codex OAuth / ChatGPT 订阅
 
-CC Bot 支持 OpenAI 官方 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) 的订阅用量接入。符合条件的 ChatGPT 账号可授权 CC Bot 使用订阅额度，无需 API Key。它是独立的模型路由，不取代 Claude Agent SDK 或原有 API Key 路由。
+CC Bot 直接支持 Codex OAuth 登录，以及独立的 OpenAI 官方 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) 订阅授权。两条路由分别使用 Codex Responses 和公开 Responses API，不需要另行填写 API Key；Claude Agent SDK 和现有 API Key 路由保持不变。
 
-- 本机启动 CC Bot 后，在「系统设置 → 模型与 API → ChatGPT 订阅」点击 Continue with ChatGPT，打开授权页并完成登录。「获取模型」读取账号当前可见模型；在「模型分工」选择对应的 ChatGPT 路由及模型，按现有设置方式重启生效。
-- ChatGPT 订阅区域可选独立 HTTP、HTTPS 或 SOCKS5 代理，OAuth 后端、模型发现、推理和 token 统计共用，其他模型和渠道不受影响。
-- 任意角色都可以单独使用订阅路由。推理档位、上下文窗口和输入能力仍在模型配置中设置；模型是否可用、额度和实际请求结果以 OpenAI 返回为准。用量在 [ChatGPT 设置](https://chatgpt.com/settings/usage) 管理。
-- 本机也可使用 `npm run chatgpt:login` 完成授权。自定义数据目录请沿用 `CC_BOT_DATA_DIR`。命令支持 `list`、`login <profile-id>`（重新授权）、`models <profile-id>`、`logout <profile-id>`，不输出 OAuth tokens。
-- 云端自托管参见[部署指引](docs/chatgpt-subscription.md)，不要将授权回调暴露到公网。模型运行在原生 Claude SDK 内，模型请求由本机桥接器转换为官方 Responses API；不使用 Codex 的客户端身份、私有端点或共享访问令牌。
+- 「系统设置 → 模型与 API」选择 Codex OAuth 登录（本机浏览器）或设备码登录（远程自托管），完成授权后获取账号的 Codex 模型列表；在「模型分工」为各角色选择对应路由、模型与推理档位，保存并重启生效。
+- 兼容原有 ChatGPT 登录和已有路由；两种 OAuth 凭据与模型入口分开，不混用。
+- 可选独立 HTTP、HTTPS 或 SOCKS5 网络代理，换取/刷新凭据、模型发现及推理请求使用同一代理；其他渠道和模型不受影响。账号访问资格、用量、实际推理结果以服务端为准。
+- 命令行：`npm run chatgpt:login -- codex` 或 `npm run chatgpt:login -- codex-device`；原官方订阅登录仍使用 `npm run chatgpt:login`。
+- 详见[部署及使用指引](docs/chatgpt-subscription.md)。不依赖 Pi 或 Codex CLI 运行 Agent；原生 Claude SDK 的模型请求由本机适配层转换。

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { type ChatGPTAuth, ChatGPTAuthError, withChatGPTAccess } from "./chatgpt-auth.ts";
+import { codexEndpoint,codexHeaders } from "./codex-oauth.ts";
 
 // The SDK owns the agent loop and all tools. This adapter only translates its model wire protocol.
 type Json = Record<string, any>;
@@ -167,7 +168,8 @@ export async function translateResponse(upstream:ReadableStream<Uint8Array>,mode
           const x=texts.get(textKey(event));if(x)stopText(x);break;
         }
         case "response.output_item.done":itemDone(event.item,event.output_index);break;
-        case "response.completed":{
+        case "response.done":case "response.completed":{
+          if(event.response?.status==="incomplete"||event.response?.status==="failed")throw new ChatGPTAuthError(failure(event),502);
           final=event.response;
           for(const [i,item] of (final!.output??[]).entries())itemDone(item,i);
           finished=true;break;
@@ -187,12 +189,47 @@ export async function translateResponse(upstream:ReadableStream<Uint8Array>,mode
     throw e;
   }
 }
+// Claude keeps its native agent/session/tool protocol. CC Bot speaks the Codex
+// protocol; retain the existing SDK Messages translation.
+export function codexPayload(body:Json, transportBody:Json={}):Json {
+  const {instructions,tools,tool_choice,input,...rest}=body;
+  const unnamespace=(value:Json)=>{const {namespace:_namespace,...item}=value;return item;};
+  const inputs=[...(instructions?[{role:"developer",content:[{type:"input_text",text:instructions}]}]:[]),
+    ...input.map((item:Json)=>item.type==="function_call"?unnamespace(item):item)];
+  const functions=(tools??[]).flatMap((t:Json)=>t.type==="namespace"?t.tools: [t]);
+  return {...transportBody,...rest,input:inputs,store:false,stream:true,
+    include:["reasoning.encrypted_content"],...(functions.length?{tools:functions}:{}),
+    ...(tool_choice?{tool_choice:typeof tool_choice==="object"?unnamespace(tool_choice):tool_choice}:{}),
+    ...(body.reasoning?{reasoning:{...body.reasoning,summary:"auto"}}:{})};
+}
+function sdkCodexSession(original:Json,profile:string) {
+  const raw=original.metadata?.user_id;
+  try{
+    const value=typeof raw==="string"?JSON.parse(raw):raw;
+    if(typeof value?.session_id==="string"&&value.session_id)
+      return createHash("sha256").update(profile+":"+value.session_id+":"+original.model).digest("hex");
+  }catch{}
+  return undefined;
+}
+export function estimateCodexInput(body:Json){
+  // Codex provider does not expose the public Responses input_tokens route.
+  // Estimate locally rather than send this OAuth token to a different API.
+  const compact=JSON.stringify(codexPayload(body),(key,value)=>{
+    if(key==="image_url"||key==="file_data")return "[attached media]";
+    if(key==="encrypted_content")return undefined;
+    return value;
+  });
+  const images=(JSON.stringify(body.input).match(/"type":"input_image"/g)??[]).length;
+  // Approximate local count (not provider usage); actual response usage remains authoritative.
+  const nonAscii=[...compact].filter(c=>c.charCodeAt(0)>127).length;
+  return Math.max(1,Math.ceil((compact.length-nonAscii)/3.5+nonAscii)+images*1400);
+}
 async function readJson(req:IncomingMessage) {
   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
   return JSON.parse(Buffer.concat(chunks).toString()) as Json;
 }
 function json(res:ServerResponse,status:number,body:unknown) { res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"}).end(JSON.stringify(body)); }
-export async function startChatGPTBridge(auth:Pick<ChatGPTAuth,"access"> & {requestAPI?:typeof fetch},request:typeof fetch=auth.requestAPI??fetch) {
+export async function startChatGPTBridge(auth:Pick<ChatGPTAuth,"access"> & Partial<Pick<ChatGPTAuth,"providerKind">> & {requestAPI?:typeof fetch},request:typeof fetch=auth.requestAPI??fetch) {
   const token=randomUUID()+randomUUID();
   const server=createServer(async(req,res)=>{
     if(req.headers.authorization!=="Bearer "+token&&req.headers["x-api-key"]!==token){json(res,401,wireError("CHATGPT_BRIDGE_UNAUTHORIZED"));return;}
@@ -207,26 +244,34 @@ export async function startChatGPTBridge(auth:Pick<ChatGPTAuth,"access"> & {requ
       const original=await readJson(req);
       const {body,names}=toResponses(original,effort,profile);
       const count=route.endsWith("/count_tokens");
-      if(count){delete body.store;delete body.stream;}
-      const payload=JSON.stringify(body);
-      const upstream=await withChatGPTAccess(auth,profile,async access=>{
-        abort.signal.throwIfAborted();
-        const response=await request("https://api.openai.com/v1/responses"+(count?"/input_tokens":""),{
-          method:"POST",redirect:"error",signal:abort.signal,body:payload,
-          headers:{"Content-Type":"application/json",Authorization:"Bearer "+access}
-        });
-        if(response.ok)return response;
-        const error=await response.json().catch(()=>({})) as Json;
-        throw new ChatGPTAuthError(error?.error?.code??"CHATGPT_REQUEST_FAILED",response.status);
-      });
-      if(count){const result=await upstream.json() as Json;json(res,200,{input_tokens:result.input_tokens});return;}
-      if(!upstream.body)throw new ChatGPTAuthError("CHATGPT_STREAM_MISSING",502);
+      const codex=auth.providerKind?.(profile)==="codex";
+      if(codex&&count){await auth.access(profile);json(res,200,{input_tokens:estimateCodexInput(body)});return;}
       const send=(e:Json)=>{
         if(!original.stream||res.destroyed)return;
         if(!streaming){streaming=true;res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache","Connection":"keep-alive"});}
         res.write("event: "+e.type+"\ndata: "+JSON.stringify(e)+"\n\n");
       };
-      const message=await translateResponse(upstream.body,original.model,names,send,profile);
+      if(count){delete body.store;delete body.stream;}
+      const payload=JSON.stringify(body);
+      const message=await withChatGPTAccess(auth,profile,async access=>{
+        abort.signal.throwIfAborted();
+        const sessionId=codex?sdkCodexSession(original,profile):undefined;
+        const response=await request(codex?codexEndpoint+"/responses":"https://api.openai.com/v1/responses"+(count?"/input_tokens":""),{
+          method:"POST",redirect:"error",signal:abort.signal,
+          body:codex?JSON.stringify(codexPayload(body,sessionId?{prompt_cache_key:sessionId}:{})):payload,
+          headers:codex?{...codexHeaders(access),"Content-Type":"application/json",Accept:"text/event-stream",
+            "OpenAI-Beta":"responses=experimental",...(sessionId&&{"session-id":sessionId,"x-client-request-id":sessionId})}
+            :{"Content-Type":"application/json",Authorization:"Bearer "+access}
+        });
+        if(!response.ok){
+          const error=await response.json().catch(()=>({})) as Json;
+          throw new ChatGPTAuthError(error?.error?.code??"CHATGPT_REQUEST_FAILED",response.status);
+        }
+        if(count){const result=await response.json() as Json;return {input_tokens:result.input_tokens};}
+        if(!response.body)throw new ChatGPTAuthError("CHATGPT_STREAM_MISSING",502);
+        return translateResponse(response.body,original.model,names,send,profile);
+      });
+      if(count){json(res,200,message);return;}
       if(original.stream)res.end();else json(res,200,message);
     }catch(e){
       if(res.destroyed)return;

@@ -72,17 +72,18 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       throw new Error("A saved role still requires the OpenAI bridge");
     saved.providers = saved.providers.filter(p => p !== existing);
   }
-  const profileId = (p: Provider) => p.api === "openai-responses" ? p.id.slice("chatgpt-".length) : undefined;
+  const profileId = (p: Provider) => p.api === "openai-responses" ? p.id.replace(/^(chatgpt|codex)-/,"") : undefined;
   function syncChatGPT(config: Config) {
     if (!chatgpt) return;
     for (const account of chatgpt.auth.profiles()) {
-      const id = "chatgpt-" + account.id;
+      const id = (account.kind==="codex"?"codex-":"chatgpt-") + account.id;
       let p = config.providers.find(p=>p.id===id);
-      if (!p) { p={id,api:"openai-responses",endpoint:"https://api.openai.com/v1",models:[]};config.providers.push(p); }
+      if (!p) { p={id,api:"openai-responses",endpoint:account.kind==="codex"?"https://chatgpt.com/backend-api":"https://api.openai.com/v1",models:[]};config.providers.push(p); }
       // Preserve operator model metadata while using the account-specific catalog.
       const selectedIds = Object.values(config.roles).filter(s=>s?.provider===id).map(s=>s!.model);
       const prior=p.models;
-      p.models=account.models.map(m=>prior.find(x=>x.id===m.id)??{...entry(m.id),name:m.name});
+      p.models=account.models.map(m=>prior.find(x=>x.id===m.id)??{...entry(m.id),name:m.name,
+        ...(m.contextWindow&&{contextWindow:m.contextWindow}),...(m.input&&{input:m.input}),...(m.efforts&&{efforts:m.efforts})});
       // Keep previously selected models visible until the operator chooses a different one.
       p.models.push(...prior.filter(m=>selectedIds.includes(m.id)&&!p!.models.some(x=>x.id===m.id)));
     }
@@ -96,7 +97,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   const running = structuredClone(saved);
   let queue = Promise.resolve();
   const auth = (p: Provider): {name: "ANTHROPIC_API_KEY" | "ANTHROPIC_AUTH_TOKEN"; value: string; source: string} | undefined => {
-    if (p.api==="openai-responses") return chatgpt && {name:"ANTHROPIC_AUTH_TOKEN",value:chatgpt.token,source:"chatgpt-oauth"};
+    if (p.api==="openai-responses") return chatgpt && {name:"ANTHROPIC_AUTH_TOKEN",value:chatgpt.token,source:p.id.startsWith("codex-")?"codex-oauth":"chatgpt-oauth"};
     if (p.api==="openai-completions") return {name:"ANTHROPIC_AUTH_TOKEN",value:bridgeToken!,source:"environment"};
     if (p.secret === null) return;
     if (p.secret) return {name: p.id === "claude" && env.ANTHROPIC_AUTH_TOKEN ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY", value:p.secret, source:"console"};
@@ -137,7 +138,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     ...(provider==="claude"&&id===defaultModel || provider===bridgeId&&id===bridgeModel ? ["default"] : []),
     ...(Object.keys(roles) as RoleName[]).filter(role=>selection(config,role).provider===provider&&selection(config,role).model===id).map(role=>"role:"+role)
   ];
-  const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.api==="openai-responses"?"ChatGPT 订阅 · "+(chatgpt?.auth.profiles().find(a=>a.id===profileId(p))?.email||p.id):p.api?"OpenAI Chat Completions":p.id==="claude"?"Claude Agent SDK":p.id,
+  const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.api==="openai-responses"?(p.id.startsWith("codex-")?"Codex OAuth · ":"ChatGPT 订阅 · ")+(chatgpt?.auth.profiles().find(a=>a.id===profileId(p))?.email||(p.id.startsWith("codex-")?"Codex 账号":p.id)):p.api?"OpenAI Chat Completions":p.id==="claude"?"Claude Agent SDK":p.id,
     api:p.api??"anthropic-messages",useDefaultApi:p.useDefaultApi===true,baseURL:p.endpoint,baseURLConfigured:!!p.endpoint,secret:secretState(p),
     models:p.models.map(m=>({id:m.id,name:m.name??m.id,configuredName:m.name,configuredInput:m.input,input:m.input??[],
       configuredContextWindow:m.contextWindow??null,configuredReasoningEfforts:m.efforts,reasoningEfforts:Object.keys(effectiveEfforts(p,m)||{}).filter(x=>effortSet.has(x)),

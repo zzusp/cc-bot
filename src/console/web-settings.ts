@@ -35,7 +35,9 @@ export function createWebSettings({ dataDir, workspace, skillsDir, env, model, w
         const b=await body();
         try {
           if(b.action==="proxy") return {value:await settings.chatgpt.saveProxy(b.proxyUrl)};
-          if(b.action==="login") return {value:await settings.chatgpt.begin(typeof b.profile==="string"?b.profile:undefined)};
+          if(b.action==="login") return {value:b.kind==="codex"
+            ? await settings.chatgpt.beginCodex(typeof b.profile==="string"?b.profile:undefined,b.method==="device_code"?"device_code":"browser")
+            : await settings.chatgpt.begin(typeof b.profile==="string"?b.profile:undefined)};
           if(b.action==="models" && typeof b.profile==="string") {await settings.chatgpt.discover(b.profile);return {value:settings.chatgpt.status()};}
           if(b.action==="logout" && typeof b.profile==="string") return {value:await settings.chatgpt.signOut(b.profile)};
           return webError(400,"SETTINGS_INPUT_INVALID");

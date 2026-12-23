@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { Agent, ProxyAgent, fetch as undiciFetch } from "undici";
+import { createCodexBackend, type CodexBackend, type CodexCredential, type CodexMethod, type CodexLogin, type CodexAuthorization } from "./codex-oauth.ts";
 
 const issuer = "https://auth.openai.com";
 const resource = "https://api.openai.com/v1";
@@ -17,13 +18,17 @@ const random = () => randomBytes(32).toString("base64url");
 
 type Json = Record<string, unknown>;
 type Tokens = { accessToken: string; refreshToken: string; idToken?: string; expiresAt: number; scopes: string[] };
-export type CatalogModel = { id: string; name: string };
-type Profile = { id: string; clientId: string; subject: string; email: string; tokens?: Tokens; needsLogin?: boolean; models: CatalogModel[] };
+export type CatalogModel = { id: string; name: string; contextWindow?:number;input?:("text"|"image")[];efforts?:Record<string,string> };
+type Profile = { id: string; clientId: string; subject: string; email: string; tokens?: Tokens; codex?:CodexCredential; kind?:"codex"; needsLogin?: boolean; models: CatalogModel[] };
 type Storage = { profiles: Profile[]; pendingRegistration?: string; proxyUrl?: string };
 type Pending = { url: string; server: Server; timer: ReturnType<typeof setTimeout> };
 export class ChatGPTAuthError extends Error {
   readonly code:string; readonly status:number;
   constructor(code: string, status = 400) { super(code);this.code=code;this.status=status; }
+}
+function codexError(error:unknown){
+  const code=error instanceof Error?error.message:"";
+  return ["CODEX_REAUTHORIZATION_REQUIRED","CODEX_SIGN_IN_EXPIRED","unsupported_country_region_territory"].includes(code)?code:"CODEX_AUTH_FAILED";
 }
 // Only retry a rejected HTTP request. Never replay a response stream or an ambiguous failure.
 export async function withChatGPTAccess<T>(auth: Pick<ChatGPTAuth, "access">, id: string, send: (access: string) => Promise<T>) {
@@ -55,13 +60,15 @@ export function authorizationUrl(host: string, redirect: string, verifier: strin
 }
 export class ChatGPTAuth {
   private pending?: Pending;
+  private codexPending?: {flow:CodexLogin;authorization?:CodexAuthorization;timer:ReturnType<typeof setTimeout>};
   private attemptError?: string;
   private refreshes = new Map<string, Promise<string>>();
   private mutations: Promise<unknown> = Promise.resolve();
   readonly dir:string; private readonly request:typeof fetch;
   private proxy?: {url:string; agent:ProxyAgent};
   private direct?: Agent;
-  constructor(dir: string, request: typeof fetch = undiciFetch as unknown as typeof fetch) {this.dir=dir;this.request=request;}
+  private readonly codexBackend:CodexBackend;
+  constructor(dir: string, request: typeof fetch = undiciFetch as unknown as typeof fetch, codexBackend?:CodexBackend) {this.dir=dir;this.request=request;this.codexBackend=codexBackend??createCodexBackend((input,init)=>this.requestAPI(input,init));}
   private get path() { return join(this.dir, profileFile); }
   private data() { return read<Storage>(this.path, { profiles: [] }); }
   private mutate(change: (data: Storage) => void) {
@@ -75,11 +82,16 @@ export class ChatGPTAuth {
   }
   profiles() {
     return this.data().profiles.map(p => ({
-      id: p.id, email: p.email, connected: !p.needsLogin && !!p.tokens?.scopes.includes(permission) && !!p.tokens.refreshToken,
+      id: p.id, email: p.email, ...(p.kind==="codex"&&{kind:"codex" as const}),
+      connected: !p.needsLogin && (p.kind==="codex"?!!p.codex?.refresh:!!p.tokens?.scopes.includes(permission) && !!p.tokens.refreshToken),
       models: p.models.map(m => ({ ...m }))
     }));
   }
-  status() { return { profiles: this.profiles(), proxyUrl:this.data().proxyUrl??"", pending: !!this.pending, authorizationUrl: this.pending?.url??null, error: this.attemptError ?? null }; }
+  status() { return { profiles: this.profiles(), proxyUrl:this.data().proxyUrl??"", pending: !!this.pending || !!this.codexPending,
+    authorizationUrl: this.pending?.url??this.codexPending?.authorization?.url??null,
+    ...(this.codexPending?.authorization?.deviceCode && {deviceCode:this.codexPending.authorization.deviceCode}),
+    error: this.attemptError ?? null }; }
+  providerKind(id:string) {return this.profile(id).kind??"chatgpt";}
   async saveProxy(input: unknown) {
     if(typeof input!=="string")throw new ChatGPTAuthError("CHATGPT_PROXY_INVALID");
     let url="";
@@ -107,7 +119,7 @@ export class ChatGPTAuth {
     try{return await this.request(input,options);}
     catch(e){if(init?.signal?.aborted)throw e;throw new ChatGPTAuthError(url?"CHATGPT_PROXY_CONNECTION_FAILED":"CHATGPT_NETWORK_ERROR",502);}
   };
-  knownSecrets(){return this.data().profiles.flatMap(p=>p.tokens?[p.tokens.accessToken,p.tokens.refreshToken,p.tokens.idToken].filter((v):v is string=>!!v):[]);}
+  knownSecrets(){return this.data().profiles.flatMap(p=>[p.tokens?.accessToken,p.tokens?.refreshToken,p.tokens?.idToken,p.codex?.access,p.codex?.refresh].filter((v):v is string=>!!v));}
   private profile(id: string) {
     const p = this.data().profiles.find(p => p.id === id);
     if (!p) throw new ChatGPTAuthError("CHATGPT_ACCOUNT_NOT_FOUND", 404);
@@ -160,7 +172,9 @@ export class ChatGPTAuth {
   }
   async begin(profileId?: string, port = 1455) {
     if (this.pending) return { url: this.pending.url };
+    if(this.codexPending)throw new ChatGPTAuthError("CHATGPT_SIGN_IN_PENDING",409);
     const prior = profileId ? this.profile(profileId) : undefined;
+    if(prior?.kind==="codex")return this.beginCodex(profileId);
     const retryId = !profileId ? this.data().pendingRegistration : undefined;
     const registered = prior?.clientId ?? retryId;
     const host = await this.hostId(), verifier = random(), state = random(), nonce = random();
@@ -204,8 +218,67 @@ export class ChatGPTAuth {
     this.pending = { url, server, timer };
     return { url };
   }
+  async beginCodex(profileId?:string,method:CodexMethod="browser"){
+    if(this.pending)throw new ChatGPTAuthError("CHATGPT_SIGN_IN_PENDING",409);
+    if(this.codexPending){
+      if(this.codexPending.authorization)return this.codexPending.authorization;
+      throw new ChatGPTAuthError("CHATGPT_SIGN_IN_PENDING",409);
+    }
+    const prior=profileId?this.profile(profileId):undefined;
+    if(prior&&prior.kind!=="codex")throw new ChatGPTAuthError("CHATGPT_ACCOUNT_CHANGED");
+    this.attemptError=undefined;
+    const flow=this.codexBackend.login(method,this.data().proxyUrl);
+    const finish=()=>{if(this.codexPending?.flow===flow){clearTimeout(this.codexPending.timer);this.codexPending=undefined;}};
+    const timer=setTimeout(()=>{this.attemptError="CHATGPT_SIGN_IN_EXPIRED";flow.cancel();finish();},15*60_000);
+    this.codexPending={flow,timer};
+    void flow.credential.then(async credential=>{
+      if(this.codexPending?.flow!==flow)return;
+      const accountId=str(credential.accountId);
+      if(!accountId || (prior&&prior.subject!==accountId))throw new ChatGPTAuthError("CHATGPT_ACCOUNT_CHANGED");
+      let email="";
+      try{const claims=JSON.parse(Buffer.from(credential.access.split(".")[1]??"","base64url").toString());
+        email=str(claims.email)||str(claims["https://api.openai.com/profile"]?.email);
+      }catch{}
+      const profile:Profile={id:prior?.id??randomUUID(),kind:"codex",clientId:"openai-codex",subject:accountId,email:email||prior?.email||"",codex:credential,models:prior?.models??[]};
+      await this.mutate(data=>{
+        const existing=data.profiles.find(x=>x.kind==="codex"&&x.subject===profile.subject);
+        if(existing){profile.id=existing.id;Object.assign(existing,profile,{needsLogin:false});}
+        else data.profiles.push(profile);
+      });
+      try{await this.discover(profile.id);}catch{this.attemptError="CHATGPT_MODEL_DISCOVERY_FAILED";}
+    }).catch(error=>{
+      if(this.codexPending?.flow===flow)this.attemptError=error instanceof ChatGPTAuthError?error.code:codexError(error);
+    }).finally(finish);
+    try{
+      const authorization=await flow.authorization;
+      if(this.codexPending?.flow===flow)this.codexPending.authorization=authorization;
+      return authorization;
+    }catch(error){finish();throw new ChatGPTAuthError(codexError(error),502);}
+  }
+  private async codexAccess(p:Profile,rejectedToken?:string):Promise<string>{
+    if(p.needsLogin||!p.codex?.refresh)throw new ChatGPTAuthError("CODEX_REAUTHORIZATION_REQUIRED",401);
+    const running=this.refreshes.get(p.id);if(running)return running;
+    if(p.codex.access!==rejectedToken&&p.codex.expires>Date.now()+60_000)return p.codex.access;
+    const refresh=(async()=>{
+      let credential:CodexCredential;
+      try{credential=await this.codexBackend.refresh(p.codex!,this.data().proxyUrl);}
+      catch(error){
+        const code=codexError(error);
+        if(code==="CODEX_REAUTHORIZATION_REQUIRED")await this.mutate(data=>{
+          const current=data.profiles.find(x=>x.id===p.id);
+          if(current?.codex?.refresh===p.codex!.refresh)current.needsLogin=true;
+        });
+        throw new ChatGPTAuthError(code,code==="CODEX_REAUTHORIZATION_REQUIRED"?401:502);
+      }
+      if(credential.accountId!==p.subject)throw new ChatGPTAuthError("CHATGPT_ACCOUNT_CHANGED",401);
+      await this.mutate(data=>{const current=data.profiles.find(x=>x.id===p.id);if(current?.codex?.refresh===p.codex!.refresh)current.codex=credential;});
+      return credential.access;
+    })().finally(()=>{this.refreshes.delete(p.id);});
+    this.refreshes.set(p.id,refresh);return refresh;
+  }
   async access(id: string, rejectedToken?: string): Promise<string> {
     const p = this.profile(id);
+    if(p.kind==="codex")return this.codexAccess(p,rejectedToken);
     if (p.needsLogin) throw new ChatGPTAuthError("CHATGPT_REAUTHORIZATION_REQUIRED", 401);
     if (!p.tokens || !p.tokens.scopes.includes(permission)) throw new ChatGPTAuthError("CHATGPT_PLAN_NOT_AUTHORIZED", 401);
     const running = this.refreshes.get(id);
@@ -231,6 +304,11 @@ export class ChatGPTAuth {
     return refresh;
   }
   async discover(id: string) {
+    if(this.profile(id).kind==="codex"){
+      const models=await this.codexBackend.catalog(await this.access(id));
+      await this.mutate(data=>{const p=data.profiles.find(p=>p.id===id);if(p)p.models=models;});
+      return models;
+    }
     const data = await withChatGPTAccess(this, id, token =>
       this.json(resource + "/models", { headers: { Authorization: "Bearer " + token } }));
     const models = (data.models as Json[]).filter(m=>m.visibility === "list" && str(m.slug)).map(m=>({id:str(m.slug),name:str(m.display_name) || str(m.slug)}));
@@ -240,6 +318,11 @@ export class ChatGPTAuth {
   async signOut(id: string) {
     await this.refreshes.get(id)?.catch(()=>{});
     const p = this.profile(id);
+    if(p.kind==="codex"){
+      // Codex logout is local credential removal; remote revocation is not asserted.
+      await this.mutate(data=>{const current=data.profiles.find(x=>x.id===id);if(current)delete current.codex;});
+      return {revoked:false};
+    }
     let revoked = !p.tokens;
     if (p.tokens) {
       try {
@@ -254,5 +337,5 @@ export class ChatGPTAuth {
     await this.mutate(data=>{const current=data.profiles.find(x=>x.id===id);if(current)delete current.tokens;});
     return { revoked };
   }
-  close() { if(this.direct){void this.direct.close().catch(()=>{});this.direct=undefined;} if(this.proxy){void this.proxy.agent.close().catch(()=>{});this.proxy=undefined;} if (this.pending) { clearTimeout(this.pending.timer); this.pending.server.close(); this.pending=undefined; } }
+  close() { if(this.codexPending){clearTimeout(this.codexPending.timer);this.codexPending.flow.cancel();this.codexPending=undefined;} if(this.direct){void this.direct.close().catch(()=>{});this.direct=undefined;} if(this.proxy){void this.proxy.agent.close().catch(()=>{});this.proxy=undefined;} if (this.pending) { clearTimeout(this.pending.timer); this.pending.server.close(); this.pending=undefined; } }
 }
