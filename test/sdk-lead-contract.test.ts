@@ -9,7 +9,7 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend, pendingReviewOutput } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-explicit-origin","help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-explicit-origin","help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-new-requirement","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
@@ -21,7 +21,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const explicitDisposition=scenario==="help-explicit-disposition" || explicitOrigin || explicitPrivateAddress;
   const help=explicitDisposition||paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const deniedReport=scenario==="blocked-denied-route", crossReport=scenario==="blocked-cross-route" || deniedReport;
-  const blockedReport=scenario==="blocked" || crossReport, reportRoute=crossReport?"selected-room":"room";
+  const blockedReport=scenario==="blocked" || scenario==="blocked-new-requirement" || crossReport, reportRoute=crossReport?"selected-room":"room";
   const changedAfterReview=scenario==="changed", blocked=help||scenario==="plan"||blockedReport||scenario==="edited", recovery=scenario==="recovery";
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const localOnly=scenario==="local-only-report" || platformFinal;
@@ -30,7 +30,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly&&!platformFinal||quietFinal||nativeArtifact, editedBlocker=scenario==="edited";
   test("Lead chooses review in the original turn: role contract "+scenario, {timeout:75000}, async t => {
   const file=scenario==="artifact"||scenario==="mismatch"||nativeArtifact ? {name:scenario!=="mismatch"?"artifacts/status.txt":"status.txt",kind:"file"} : undefined;
-  let consulted=false, sawRequirements=false, sawContext=false, sentFile=false;
+  let consulted=false, sawRequirements=false, sawContext=false, sentFile=false, planWake=false, sawLedgerOnly=false;
   let actions:string[]=[];
   const candidate=help?"Could you send the timestamp on the signed status?":blocked?"The current status could not be verified from the available signed fixture.":miss==="structured"
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
@@ -210,6 +210,14 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       return {type:"tool_use",id:"toolu_owned_verdict",name:"SendMessage",input:{to:lead,message:(scenario==="revision"?last.match(/review-verdict:[0-9a-f-]+/)![0]:"review-verdict:"+reference)+"\n"+JSON.stringify({accepted:true,...(scenario!=="help-pending" && {finalApproved:!blocked}),reason:"Accepted: scope and evidence match.",artifact:scenario==="mismatch"?{name:"unrelated.txt",kind:"file"}:file,...(editedBlocker && {requesterReply:finalReply})}),summary:"Independent verdict"}};
     }
     if(sys.includes("You are Work") || scenario==="deadline" && all.includes("Your Thread Review is available")){
+      if(scenario==="plan"&&planWake){
+        const newest=request.messages.slice().reverse().map(m=>typeof m.content==="string"?m.content:m.content.map(b=>b.text??"").join("\n")).find(v=>v.includes("<event>ledger-notice</event>"));
+        assert.ok(newest,"scheduled continuation is a new ledger notice");
+        assert.match(newest,/<message>Ledger notice<\/message>/);
+        sawLedgerOnly=true;
+        if(last.includes("Structured output provided successfully"))return {type:"text",text:"Waiting."};
+        return {type:"tool_use",id:"toolu_timer_resumed",name:"StructuredOutput",input:{decision:{kind:"wait",reason:"Still waiting on publication"},update:{action:"follow_up",plan:{kind:"time",trigger:"automatic",condition:"Next publication",assignee:"Lead",nextStep:"Check again",checkAt:new Date(Date.now()+7200000).toISOString()}}}};
+      }
       sawContext=/Conversation facts:.*conversationId.*room.*senderId.*owner/.test(sys+all);
       if (needsClarification && !all.includes("toolu_lead_asks")) {
         const raw=request.messages.at(-1)?.content;
@@ -300,6 +308,10 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       }
       if (blockedReport && last.includes("Accepted: scope and evidence match.")) {
         verdictReceived=true;
+        if(scenario==="blocked-new-requirement"){
+          const task=ledger.tasks()[0]!;
+          ledger.record(task.id,{id:"new-requirement-during-work",kind:"add-source",source:{...task.source!,messageId:"new-requirement"},requirement:true});
+        }
         const [,to,ref]=/native SendMessage to (cc-[a-f0-9]{12}) with (lead-dispatch:[a-f0-9-]+)/i.exec(sys) ?? [];
         assert.ok(to&&ref);
         return {type:"tool_use",id:"toolu_report_only",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:candidate,route:reportRoute}),summary:"Report the blocker"}};
@@ -511,6 +523,12 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if (needsClarification) { assert.equal(routerSupplements,1); assert.ok(leadSawSupplement); }
     if (recall) assert.ok(routerSawHint && leadReadMemory && (sawStopReminder || durableRetry), "the missed native dispatch is recovered before the Lead recalls an earlier lesson");
     const task=ledger.tasks()[0]!;
+    if(scenario==="blocked-new-requirement"){
+      assert.equal(task.requirementEventId,"new-requirement-during-work");
+      assert.deepEqual(sent.filter(text=>text===candidate),[candidate],"the explicitly submitted reviewed Lead progress must send despite a newer requirement");
+      assert.ok(app.snapshot().events?.some(e=>e.kind==="channel.reply"&&e.state==="completed"&&e.taskId===task.id));
+      return;
+    }
     assert.equal(task.work?.reviewOwner,"lead");
     if(recovery)assert.equal(task.id,"saved-study");
     if(editedBlocker) {
@@ -633,6 +651,11 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         "the business check is recorded only once; a preceding native Review wait is replaced by the actual reply");
       assert.ok(plans.slice(0,-1).every(e=>!e.plan || e.plan.condition==="Native Review reply"));
       assert.equal(task.settlement?.state,"passed");
+      planWake=true;
+      await app.patrol(task.followUp!.plan.checkAt);
+      await app.waitForWork();
+      assert.ok(sawLedgerOnly,"a timed resume sends only a ledger notice, not another original inbound message");
+      assert.equal(ledger.task(task.id)?.sessions.work,task.sessions.work);
       return;
     }
     if(localOnly){

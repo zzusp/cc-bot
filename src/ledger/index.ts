@@ -29,7 +29,7 @@ const untrackedCandidateFilter = `
 `;
 export const untrackedQueuedDetail = "Ledger audit: the queued task has no active dispatch, pending source, or schedule.";
 export const untrackedRunningDetail = "Ledger audit: the task was running without a live owner. Verify the prior operation's result; do not replay an unconfirmed operation.";
-export type EstimateDue = { id: string; taskId: string; expectedAt: string; promiseReceiptId: string };
+export type EstimateDue = { id: string; taskId: string; expectedAt: string; promiseReceiptId: string; kind?: "expectedAt" | "checkInAt" };
 const bodyOf = <T>(row: BodyRow | undefined): T | undefined =>
   row ? JSON.parse(row.body) as T : undefined;
 const timestamp = (at?: string) => at === undefined ? new Date().toISOString() : new Date(at).toISOString();
@@ -372,7 +372,6 @@ export class TaskLedger {
     if (previous) return previous;
     const task: Task = {
       id, title: input.title, phase: "queued", source: input.source,
-      checkInAt: new Date(Date.parse(at) + 5 * 60_000).toISOString(),
       sources: input.source ? [input.source] : [], sessions: {}, createdAt: at, updatedAt: at
     };
     this.#db.prepare("INSERT INTO tasks (id,body) VALUES (?,?)").run(id, JSON.stringify(task));
@@ -709,6 +708,7 @@ export class TaskLedger {
       }
       if (next.purpose === "reply") {
         if (current?.promisedAt) next.promisedAt = current.promisedAt;
+        if (current?.commitments) next.commitments = current.commitments;
         const workEventId = current?.workEventId ?? next.workEventId;
         next.final = current?.final ?? next.final;
         if (current?.fileAttached !== undefined) next.fileAttached = current.fileAttached;
@@ -727,6 +727,10 @@ export class TaskLedger {
       if (current && isDeepStrictEqual({ ...next, at: current.at }, current)) return current;
       this.#db.prepare(`INSERT INTO receipts (id,body) VALUES (?,?)
         ON CONFLICT(id) DO UPDATE SET body=excluded.body`).run(next.id, JSON.stringify(next));
+      if (next.purpose === "reply" && next.commitments && next.outcome === "sent" && next.messageId &&
+          (current?.outcome !== "sent" || !current.messageId) && !isTerminal(task)) {
+        this.#record(task, { id: "commitments:" + next.id, at: next.at, kind: "commitments", commitments: next.commitments });
+      }
       if (next.purpose === "reply" && next.final && next.outcome === "failed" &&
         task.phase === "running" && task.candidateEventId === next.workEventId && task.work?.eventId === next.workEventId && task.review?.accepted === true &&
         !task.interruption && task.sources.some(source => sameSource(source, next.source))) {
@@ -800,13 +804,15 @@ export class TaskLedger {
     if (this.modelAvailability() !== "available") return;
     const rows = this.#db.prepare(`
       WITH promises AS (
-        SELECT t.id taskId, coalesce(json_extract(t.body, '$.expectedAt'),json_extract(t.body, '$.checkInAt')) expectedAt, r.id promiseReceiptId,
-               'estimate:' || t.id || ':' || coalesce(json_extract(t.body, '$.expectedAt'),json_extract(t.body, '$.checkInAt')) id
-        FROM tasks t JOIN receipts r ON json_extract(r.body, '$.taskId')=t.id
+        SELECT t.id taskId, p.value expectedAt, p.key kind, r.id promiseReceiptId,
+               'estimate:' || t.id || ':' || p.value id
+        FROM tasks t, json_each(json_object('expectedAt',json_extract(t.body,'$.expectedAt'),'checkInAt',json_extract(t.body,'$.checkInAt'))) p
+        JOIN receipts r ON json_extract(r.body, '$.taskId')=t.id
         WHERE json_extract(t.body, '$.phase') NOT IN ('closed','delivered')
           AND json_extract(t.body, '$.sessions.work') IS NOT NULL
-          AND coalesce(json_extract(t.body, '$.expectedAt'),json_extract(t.body, '$.checkInAt')) <= ?
-          AND json_extract(r.body, '$.promisedAt')=coalesce(json_extract(t.body, '$.expectedAt'),json_extract(t.body, '$.checkInAt'))
+          AND p.value <= ?
+          AND (json_extract(r.body, '$.commitments.' || p.key)=p.value OR
+               (json_extract(r.body,'$.commitments') IS NULL AND json_extract(r.body,'$.promisedAt')=p.value))
           AND json_extract(r.body, '$.outcome')='sent'
           AND json_extract(r.body, '$.messageId') IS NOT NULL
         ORDER BY expectedAt, r.rowid DESC
@@ -824,14 +830,14 @@ export class TaskLedger {
     if (this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=?").get(notice.id)) return;
     const task = this.task(notice.taskId), promise = this.receipt(notice.promiseReceiptId);
     if (!task || isTerminal(task) ||
-        (task.expectedAt ?? task.checkInAt) !== notice.expectedAt || promise?.taskId !== task.id ||
-        promise.promisedAt !== notice.expectedAt || promise.outcome !== "sent" || !promise.messageId) return;
-    // Older task snapshots may still have a deadline from before the last resume or confirmed person wait.
+        (notice.kind ? task[notice.kind] : task.expectedAt ?? task.checkInAt) !== notice.expectedAt || promise?.taskId !== task.id ||
+        (notice.kind && promise.commitments ? promise.commitments[notice.kind] : promise.promisedAt) !== notice.expectedAt ||
+        promise.outcome !== "sent" || !promise.messageId) return;
+    // A reopened task must not inherit a previous closed task's promise.
     const last = this.#db.prepare(`SELECT json_extract(body, '$.kind') kind FROM task_events
-      WHERE task_id=? AND (json_extract(body, '$.kind') IN ('estimate','resume') OR
-        (json_extract(body, '$.kind')='follow-up' AND json_extract(body, '$.plan.kind')='person'))
+      WHERE task_id=? AND json_extract(body, '$.kind') IN ('estimate','commitments','resume')
       ORDER BY seq DESC LIMIT 1`).get(task.id);
-    if (last ? last.kind !== "estimate" : task.followUp?.plan.kind === "person") return;
+    if (last?.kind === "resume") return;
     return {task, promise};
   }
 
@@ -912,7 +918,7 @@ export class TaskLedger {
       .run(notice.id, reason, timestamp());
   }
 
-  acknowledgeDue(notice: DueNotice, at?: string): void {
+  acknowledgeDue(notice: DueNotice | EstimateDue, at?: string): void {
     this.#acknowledgeDue(notice.id, timestamp(at));
   }
 
@@ -953,9 +959,12 @@ export class TaskLedger {
         return;
       case "estimate":
         if (event.progressOnly) task.checkInAt = timestamp(event.expectedAt);
-        else {
-          task.expectedAt = timestamp(event.expectedAt);
-          delete task.checkInAt;
+        else task.expectedAt = timestamp(event.expectedAt);
+        return;
+      case "commitments":
+        for (const key of ["expectedAt","checkInAt"] as const) {
+          if (event.commitments[key] === null) delete task[key];
+          else if (event.commitments[key] !== undefined) task[key] = timestamp(event.commitments[key]!);
         }
         return;
       case "operation-goal":
@@ -1106,8 +1115,6 @@ export class TaskLedger {
           if (!assistanceDeadline(receipt.assistance?.checkAt)) throw new Error("Assistance requires a recorded deadline");
           // 首次等待沿用发送期限。原 Lead 根据后续回复决定的复核时间独立保留。
           if (!task.settlement && receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);
-          delete task.expectedAt;
-          delete task.checkInAt;
           if (task.interruption?.reason === "assistance-failed" || task.interruption?.eventId === assistanceBreakpointId(plan.receiptId)) task.interruption = undefined;
         }
         if (plan.kind === "prerequisite") {

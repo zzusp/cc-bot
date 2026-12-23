@@ -124,7 +124,14 @@ export function buildSessionOptions({
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
   }
-  const { CC_BOT_OPENAI_BRIDGE_TOKEN: _bridgeToken, CC_BOT_GITHUB_READ_TOKEN_FILE: githubReadTokenFile, ...sessionEnv } = env;
+  const { CC_BOT_OPENAI_BRIDGE_TOKEN: _bridgeToken, CC_BOT_GITHUB_READ_TOKEN_FILE: githubReadTokenFile, CLAUDE_CODE_AUTO_COMPACT_WINDOW:configuredAutoWindow, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:_ignoredCompactPercent, ...sessionEnv } = env;
+  // The pinned SDK's native compact window reserves 33k tokens. Set its
+  // supported --autocompact window so the reported trigger is 80% of the
+  // configured model window; preserve the model context limit independently.
+  const configuredLimits=[configuredAutoWindow,sessionEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS].map(Number).filter(n=>Number.isSafeInteger(n)&&n>0);
+  const configuredWindow=configuredLimits.length ? Math.min(...configuredLimits) : 200000;
+  const compactWindow=Number.isSafeInteger(configuredWindow)&&configuredWindow>0
+    ? Math.min(configuredWindow,Math.floor(configuredWindow*0.8)+33000) : undefined;
   const memoryOnly=reviewScope==="memory";
   const outwardOnly = replyReview || reviewScope === "outward";
   const githubCredential = !memoryOnly && role !== "router" && !relayOnly && (liveVerification || outwardOnly || readTaskEvidence || !readOnlyProgress && !reviewScope)
@@ -152,7 +159,7 @@ export function buildSessionOptions({
     : [memoryOnly ? "Independently extract durable knowledge from supplied evidence. Only inspect shared Markdown. Return the structured decision." : outwardOnly ? "You are the independent outward reply reviewer. Challenge the exact draft against the facts. When a material claim is not supported by what you were given, check the relevant authorized original record yourself with the available read-only tools before deciding. If the record already settles it, do not repeat the check. If you cannot verify it, say exactly what you tried and what remains unsupported. Return only a verdict and concrete findings. Never write a replacement reply. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts and any available read-only evidence to decide the next step. Do not execute business actions or contact the channel during this decision." : thinkingPeer ? thinkGuide + " " + coordinate : profile.instructions, readOnlyProgress && readTaskEvidence && "When the schema allows work and the latest message or changed facts enable authorized work, choose work so the original Lead continues it in its normal execution round.", factJudgment, !thinkingPeer && compactionGuidance(role), githubCapability, executionCapability, canReadRuntimeIndex && runtimeIndexClue, guidance].filter(Boolean).join("\n");
   return {
     cwd: workspace,
-    env: { ...sessionEnv, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
+    env: { ...sessionEnv, ...(configuredAutoWindow && {CLAUDE_CODE_MAX_CONTEXT_TOKENS:String(configuredWindow)}), CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
     settingSources: [],
     settings: { autoMemoryEnabled:false,idleCompaction: false, switchModelsOnFlag: false, permissions: { deny: [
       ...secretReadRules,
@@ -191,7 +198,7 @@ export function buildSessionOptions({
     ...(model && { model }),
     ...(effort && { effort }),
     ...(resume && { resume, ...(forkSession && {forkSession:true}) }),
-    extraArgs: { "replay-user-messages": null, ...(sessionName && { name: sessionName }) },
+    extraArgs: { "replay-user-messages": null, ...(compactWindow && {autocompact:String(compactWindow)}), ...(sessionName && { name: sessionName }) },
     ...(abortController && { abortController }),
     ...(maxTurns !== undefined && { maxTurns })
   };

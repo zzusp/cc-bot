@@ -19,6 +19,7 @@ type Detail = {
 };
 type NativeRow = {
   uuid?: string; type?: string; sessionId?: string; timestamp?: string; isSidechain?: boolean;
+  operation?:string; reason?:string; content?:string; deliveryId?:string;
   origin?: {kind?:string; body?:string; members?:readonly {body?:string;name?:string;from?:string}[]; verifiedLocal?:boolean};
   message?: { stop_reason?: string; content?: string | {type: string; text?: string; id?: string; name?: string; tool_use_id?: string; is_error?: boolean; input?: unknown; content?: unknown}[] };
 };
@@ -243,8 +244,31 @@ const reviewedResultInput = (value: string) =>
   value.startsWith("<turn>\n<role>router</role>\n<event>reviewed-result</event>") ||
   value.startsWith("<turn>\n<role>router</role>\n<objective>The attached work passed temporary review");
 
+/** Native mid-turn steer is persisted as a consumed queue command, not a
+ * user row. Project the original channel message at actual receipt time. */
+function nativeLeadInputs(row:NativeRow,secrets:readonly string[]):Detail[] {
+  const bodies=row.type==="queue-operation" && row.operation==="remove" && row.reason==="absorbed_mid_turn" && row.content
+    ? [row.content] : row.type==="user" && row.origin?.kind==="peer" ? nativePeerBodies(row.origin) : [];
+  return bodies.flatMap(body=>{
+    if(!body)return [];
+    const text=body.replace(/^<cross-session-message[^>]*>\r?\n/,"").split("\n</cross-session-message>",1)[0]!;
+    const first=text.indexOf("\n");
+    if(first<0||!text.startsWith("router-inquiry:"))return [];
+    try{
+      const value=JSON.parse(text.slice(first+1));
+      const source=value?.source;
+      if(typeof value?.question!=="string"||typeof source?.channel!=="string"||typeof source?.conversationId!=="string"||typeof source?.messageId!=="string")return [];
+      let requested=safeText(value.question);
+      for(const secret of secrets)if(secret.length>=8)requested=requested.replaceAll(secret,"[redacted]");
+      const id="lead-source:"+createHash("sha256").update(JSON.stringify([row.sessionId,source.channel,source.conversationId,source.messageId])).digest("hex");
+      return requested?[{id,role:"user" as const,text:requested,createdAt:row.timestamp,nativeSessionId:row.sessionId}]:[];
+    }catch{return [];}
+  });
+}
+
 function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls: Map<string, {name: string; protected: boolean}>, secrets: readonly string[], resolveOrigin?: (value: RouterOrigin) => string): Detail[] {
   const createdAt = row.timestamp;
+  if(role==="work"){const inputs=nativeLeadInputs(row,secrets);if(inputs.length)return inputs;}
   const originLabel = (value?: RouterOrigin) => role === "router" && resolveOrigin
     ? { originLabel: value ? resolveOrigin(value) : "来源未记录" } : {};
   if (!row.uuid || row.isSidechain || !row.message) return [];
@@ -355,9 +379,9 @@ export async function nativeSessionPage({ dataDir, sessionId, query, active, rol
       if (!line) continue;
       try {
         const row = JSON.parse(line) as NativeRow;
-        if (row.sessionId !== sessionId || (row.type !== "user" && row.type !== "assistant")) continue;
+        if (row.sessionId !== sessionId || (row.type !== "user" && row.type !== "assistant" && !(role==="work"&&row.type==="queue-operation"))) continue;
         const values = project(row, role, toolCalls, secrets, resolveOrigin).filter(value => {
-          if (!value.id.startsWith("notice:")) return true;
+          if (!value.id.startsWith("notice:")&&!value.id.startsWith("lead-source:")) return true;
           if (seenNotices.has(value.id)) return false;
           seenNotices.add(value.id);
           return true;

@@ -15,6 +15,7 @@ test("all four roles use native SDK bypass and Router can query its runtime data
   for (const role of ["router", "control", "review", "work"] as const) {
     const options = buildSessionOptions({ role, workspace, dataDir: workspace, env: {} });
     assert.equal(options.permissionMode, "bypassPermissions");
+    assert.equal(options.extraArgs?.autocompact,"193000");
     assert.equal(options.allowDangerouslySkipPermissions, true);
     assert.equal(Array.isArray(options.tools) && options.tools.includes("Bash"), role === "work" || role === "router");
   }
@@ -860,4 +861,23 @@ test("Router native Bash can query the original SQLite record from a compact tas
     assert.deepEqual(replies,["Found the original record."]);
     assert.equal(ledger.task("indexed-task")?.work?.result,marker);
   }finally{await app.close();store.close();ledger.close();}
+});
+
+
+for(const configured of [200000,272000]) test("native SDK applies 80 percent auto-compaction to the configured context window: "+configured, {timeout:30000}, async t=>{
+  const f=await fixture(t,()=>({type:"text",text:"OK"}));
+  const env={...f.env,CLAUDE_CODE_AUTO_COMPACT_WINDOW:String(configured),CLAUDE_CODE_MAX_CONTEXT_TOKENS:String(configured)};
+  const opt=buildSessionOptions({...f,role:"router",model:"local-fixture-model",env});
+  assert.equal(opt.extraArgs?.autocompact,String(Math.floor(configured*0.8)+33000));
+  const q=query({prompt:"Respond briefly",options:opt});
+  try{
+    for await(const event of q){
+      if(event.type==="system"&&event.subtype==="init"){
+        const usage=await q.getContextUsage({detail:"summary"});
+        assert.equal(usage.autoCompactThreshold,Math.floor(configured*0.8),JSON.stringify({max:usage.maxTokens,threshold:usage.autoCompactThreshold,raw:usage.rawMaxTokens}));
+        return;
+      }
+    }
+    assert.fail("SDK did not initialize");
+  }finally{q.close();}
 });

@@ -301,3 +301,20 @@ test("execution history keeps narration outside tool groups in record order", as
     {id:"tools",count:1,closed:true},{id:"last"}
   ]);
 });
+
+test("a native mid-turn steer is displayed at its actual consumed time, not the queued time",async t=>{
+  const dataDir=await mkdtemp(join(tmpdir(),"cc-native-steer-ui-"));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  const sessionId="23bbf8a1-3919-4563-b939-1e72f2fa678c",dir=join(dataDir,"claude","projects","fixture");await mkdir(dir,{recursive:true});
+  const question="Please also show the reminder in notifications";
+  const packet="router-inquiry:fixture\n"+JSON.stringify({action:"work",question,source:{channel:"dingtalk",conversationId:"room",messageId:"src"}});
+  const content="<cross-session-message from-name=\"router\">\n"+packet+"\n</cross-session-message>";
+  const at="2026-12-23T09:23:57.443Z",queued="2026-12-23T09:23:53.159Z";
+  await writeFile(join(dir,sessionId+".jsonl"),[
+    {type:"queue-operation",operation:"enqueue",sessionId,timestamp:queued,content},
+    {type:"queue-operation",operation:"remove",reason:"absorbed_mid_turn",sessionId,timestamp:at,content},
+    {type:"attachment",sessionId,uuid:"attachment",timestamp:queued,attachment:{type:"queued_command",prompt:content}},
+    {type:"queue-operation",operation:"remove",reason:"cancelled",sessionId,timestamp:"2026-12-23T09:24:00Z",content}
+  ].map(x=>JSON.stringify(x)).join("\n")+"\n");
+  const page=await nativeSessionPage({dataDir,sessionId,query:new URLSearchParams(),active:true,role:"work"});
+  assert.deepEqual(page?.items.map(x=>[x.role,x.text,x.createdAt]),[["user",question,at]]);
+});

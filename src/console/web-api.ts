@@ -107,6 +107,8 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
     responsiblePerson: task.responsiblePerson?.name,
     responsibilityOwners: task.responsibilityOwners?.map(({scope,name})=>({scope,name})),
     pendingFollowUp: !!waiting,
+    expectedAt: status !== "closed" && status !== "delivered" ? task.expectedAt : undefined,
+    checkInAt: status !== "closed" && status !== "delivered" ? task.checkInAt : undefined,
     recoveryCheckAt: status !== "closed" && status !== "delivered" ? task.expectedAt ?? task.checkInAt : undefined,
     followUpPlan: waiting && { action: waiting.nextStep, owner: assistance?.recipientName ?? waiting.assignee, expectedAt: waiting.checkAt,
       ...(typeof condition==="string" && condition.trim() && {waitingFor:condition.trim()}),

@@ -304,7 +304,7 @@ test("ordinary wake is consumed only by its durable start; stale waits cannot ap
   } finally { ledger.close(); }
 });
 
-test("old estimates cannot fire after resume or a confirmed wait, including retained snapshots", async t => {
+test("old estimates cannot fire after reopening a closed task, including retained snapshots", async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-stale-estimate-"));
   const path=join(dir,"ledger.sqlite");
   const ledger=new TaskLedger(path);
@@ -329,7 +329,7 @@ test("old estimates cannot fire after resume or a confirmed wait, including reta
   ledger.recordReceipt({...assistance,outcome:"unknown",at:at(5)});
   assert.equal(ledger.task(task.id)?.followUp,undefined);
   ledger.recordReceipt({...assistance,outcome:"sent",messageId:"help-sent",at:at(6)});
-  assert.equal(ledger.task(task.id)?.expectedAt,undefined);
+  assert.equal(ledger.task(task.id)?.expectedAt,at(2));
   keepObsoleteField();
   assert.equal(ledger.nextEstimateDue(at(12)),undefined);
   assert.equal(ledger.nextDue(at(12))?.kind,"follow-up");
@@ -559,4 +559,35 @@ test("confirmed final receipt does not replace a later explicit Lead wait", t=>{
   assert.ok(ledger.task("waiting")?.followUp);
   assert.equal(ledger.finalReceiptsForWork("waiting-round")[0]?.messageId,"already-sent");
   assert.deepEqual(ledger.pendingDeliveries(),[],"confirmed receipt is evidence, not authority to replace a wait");
+});
+
+test("public completion and report commitments are independent of external wait and only change on confirmed send", async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cc-public-promises-"));
+  const ledger=new TaskLedger(join(dir,"ledger.sqlite"));t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true});});
+  const task=ledger.createTask({id:"public-promises",title:"Fixture",source,at:at(0)});
+  ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"lead",at:at(0)});
+  assert.equal(ledger.task(task.id)?.checkInAt,undefined,"no invented acceptance deadline");
+  const receipt={id:"promise",taskId:task.id,source,commitments:{expectedAt:at(20),checkInAt:at(10)}};
+  ledger.recordReceipt({...receipt,outcome:"unknown",at:at(0)});
+  assert.equal(ledger.task(task.id)?.expectedAt,undefined);
+  ledger.recordReceipt({...receipt,outcome:"sent",messageId:"sent-commitment",at:at(1)});
+  assert.equal(ledger.task(task.id)?.expectedAt,at(20));
+  assert.equal(ledger.task(task.id)?.checkInAt,at(10));
+  ledger.recordReceipt({id:"assist",taskId:task.id,source,purpose:"assistance",outcome:"sent",messageId:"assist-sent",recipientId:"helper",
+    assistance:{channel:source.channel,conversationId:source.conversationId,nextStep:"Check the response",requestedAt:at(2),checkAt:at(30)},at:at(2)});
+  assert.equal(ledger.task(task.id)?.followUp?.plan.checkAt,at(30));
+  assert.equal(ledger.task(task.id)?.expectedAt,at(20));
+  assert.equal(ledger.task(task.id)?.checkInAt,at(10));
+  const first=ledger.nextEstimateDue(at(10))!;assert.equal(first.kind,"checkInAt");
+  ledger.acknowledgeDue(first);
+  assert.equal(ledger.nextEstimateDue(at(20))?.kind,"expectedAt");
+  const revised={id:"revised",taskId:task.id,source,commitments:{expectedAt:null,checkInAt:at(40)}};
+  ledger.recordReceipt({...revised,outcome:"failed",at:at(21)});
+  assert.equal(ledger.task(task.id)?.expectedAt,at(20));
+  ledger.recordReceipt({...revised,id:"revised-success",outcome:"sent",messageId:"revised-sent",at:at(23)});
+  assert.equal(ledger.task(task.id)?.expectedAt,undefined);
+  assert.equal(ledger.task(task.id)?.checkInAt,at(40));
+  assert.equal(ledger.task(task.id)?.followUp?.plan.checkAt,at(30));
+  assert.equal(ledger.nextEstimateDue(at(39)),undefined);
+  assert.equal(ledger.nextEstimateDue(at(40))?.promiseReceiptId,"revised-success");
 });
