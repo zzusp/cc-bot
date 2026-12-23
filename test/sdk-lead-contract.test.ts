@@ -646,6 +646,10 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.equal(task.settlement?.state,"open");
       assert.equal(sent.filter(text=>text===finalReply).length,1,"Router starts the exact approved send without waiting for task settlement");
       assert.equal(store.receipt(task.work!.eventId+":delivery")?.state,"unknown");
+      const reserved=ledger.receipt(task.work!.eventId+":delivery");
+      assert.equal(reserved?.final,true,"native final intent is bound before provider confirmation");
+      assert.equal(reserved?.workEventId,task.work!.eventId);
+      assert.equal(reserved?.outcome,"unknown");
       providerRelease.resolve();
       const id=await providerDone.promise;
       const expected=scenario==="quiet-close-final"||scenario==="quiet-close-lead-draft"||operation||nativeArtifact?"sent":scenario==="quiet-close-failed"?"failed":scenario==="quiet-close-pending"?"pending":"unknown";
@@ -653,6 +657,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
           expected==="sent" && ledger.task(task.id)?.phase!=="closed");n++)
         await new Promise(resolve=>setTimeout(resolve,10));
       assert.equal(store.receipt(id)?.state,expected);
+      await app.reconcileDeliveries();
       await app.reconcileReplies();
       const after=ledger.task(task.id);
       const confirmed=expected==="sent" || expected==="pending";
@@ -660,6 +665,11 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(confirmed) {
         assert.equal(after?.closure?.reportReceiptId,id);
         assert.equal(after?.settlement?.state,"passed");
+        assert.equal(ledger.receipt(id)?.final,true,"confirmed native final receipt retains the final identity");
+        assert.equal(ledger.receipt(id)?.workEventId,task.work!.eventId);
+        assert.deepEqual(ledger.receipt(id)?.source,task.source);
+        assert.equal(ledger.receipt(id)?.messageId,store.receipt(id)?.messageId);
+        assert.equal(ledger.finalReceiptsForWork(task.work!.eventId).length,1);
       }
       assert.equal(sent.filter(text=>text===finalReply).length,1,"do not send the accepted draft twice");
       return;

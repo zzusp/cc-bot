@@ -526,3 +526,37 @@ test("Lead 自选本任务的求助回执，跨轮次、有新求助或原期限
     assert.equal(db.checkLead("t","next",1)?.state,"passed");
   } finally { db.close(); }
 });
+
+
+test("native final receipt can precede work persistence while keeping its actual send time", t => {
+  const ledger=new TaskLedger(":memory:");
+  t.after(()=>ledger.close());
+  ledger.createTask({id:"native",title:"Verify result",source,at:at(0)});
+  ledger.record("native",{kind:"start",roundId:"round",at:at(1)});
+  ledger.recordReceipt({id:"round:delivery",taskId:"native",source,final:true,workEventId:"round",outcome:"unknown",at:at(2)});
+  const sent=ledger.recordReceipt({id:"round:delivery",taskId:"native",source,outcome:"sent",messageId:"actual-message",at:at(3)},true);
+  ledger.record("native",{kind:"work-complete",id:"round",sessionId:"lead",result:"Result",at:at(4)});
+  ledger.record("native",{kind:"review",sessionId:"review",workEventId:"round",accepted:true,finalApproved:true,at:at(5)});
+  ledger.record("native",{kind:"delivered",receiptId:sent.id,at:at(6)});
+  assert.equal(ledger.task("native")?.delivery?.receiptId,sent.id);
+  assert.equal(ledger.receipt(sent.id)?.at,at(3),"retain the real channel confirmation time");
+  assert.equal(ledger.receipt(sent.id)?.workEventId,"round");
+});
+
+
+test("confirmed final receipt does not replace a later explicit Lead wait", t=>{
+  const ledger=new TaskLedger(":memory:");
+  t.after(()=>ledger.close());
+  ledger.createTask({id:"waiting",title:"Wait for future evidence",source});
+  ledger.record("waiting",{kind:"start",roundId:"waiting-round"});
+  ledger.record("waiting",{kind:"link-session",role:"work",sessionId:"lead"});
+  ledger.recordReceipt({id:"waiting-round:delivery",taskId:"waiting",source,final:true,workEventId:"waiting-round",outcome:"sent",messageId:"already-sent"},true);
+  const plan={kind:"time",trigger:"automatic",condition:"New evidence becomes available",assignee:"Lead",nextStep:"Read new evidence",checkAt:"2090-01-01T00:00:00Z"};
+  assert.ok(ledger.leadResult("waiting","waiting-round",0,"wait",{decision:{kind:"wait",reason:"Future evidence"},update:{action:"follow_up",plan}}));
+  ledger.record("waiting",{kind:"work-complete",id:"waiting-round",sessionId:"lead",result:"Current report"});
+  ledger.record("waiting",{kind:"review",sessionId:"review",workEventId:"waiting-round",accepted:true,finalApproved:true});
+  assert.equal(ledger.task("waiting")?.phase,"running");
+  assert.ok(ledger.task("waiting")?.followUp);
+  assert.equal(ledger.finalReceiptsForWork("waiting-round")[0]?.messageId,"already-sent");
+  assert.deepEqual(ledger.pendingDeliveries(),[],"confirmed receipt is evidence, not authority to replace a wait");
+});

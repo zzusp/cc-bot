@@ -1769,7 +1769,13 @@ export class CCApplication {
       }
       this.#observedReceipt(receipt.id, "delivery", "sent", receipt.taskId);
       const task = this.ledger.task(receipt.taskId);
-      if (task?.phase === "running" && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true &&
+      // A final send belongs to its original round even when the Lead explicitly
+      // settles that round with quiet_close or a follow-up rather than delivery.
+      if (task?.settlement?.roundId === receipt.workEventId && task?.settlement?.decision?.kind === "quiet_close") {
+        this.#settleConfirmedReply(receipt.taskId,receipt.id);
+        continue;
+      }
+      if (task?.phase === "running" && (!task.settlement || task.settlement.decision?.kind === "complete") && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true &&
           deliveryFulfillsRequest(task, receipt)) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
       }
@@ -2859,7 +2865,7 @@ export class CCApplication {
     const channelState = this.channels.store.receipt(receipt.id)?.state;
     const outcome = channelState === "unknown" || channelState === "recall-unknown" ? "unknown"
       : receipt.outcome === "unknown" ? channelState ?? "not-confirmed" : receipt.outcome;
-    return { id: receipt.id, purpose: receipt.purpose, outcome, at: receipt.at, final: receipt.final,
+    return { id: receipt.id, purpose: receipt.purpose, source:receipt.source, outcome, at: receipt.at, final: receipt.final,
       messageId: receipt.messageId, workEventId: receipt.workEventId, fileAttached: receipt.fileAttached, channelState };
   }
 
@@ -3572,8 +3578,7 @@ export class CCApplication {
     const s=task.settlement;
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId ||
-        !task.review?.finalApproved && this.ledger.receipt(s.roundId+":assistance") ||
-        this.ledger.finalReceiptsForWork(s.roundId).length) return;
+        !task.review?.finalApproved && this.ledger.receipt(s.roundId+":assistance")) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
     const receipt=final ?? report;
@@ -3863,7 +3868,7 @@ export class CCApplication {
                 const file=approval.artifact && await this.#artifact(task.id,approval.artifact);
                 if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
                 await this.#reply(target.source,approval.text,operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
-                  !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.final);
+                  !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.final ? workEventId : undefined);
               }
               return;
             }
@@ -4879,7 +4884,7 @@ export class CCApplication {
   }
 
   async #reply(source: SourceRef, body: ReplyBody, operation: string, task?: Task, delivery = false,
-    file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false, nativeFinal = false) {
+    file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false, nativeFinalWork?: string) {
     if (this.channels.isReceiveOnly(source.channel))
       return {id:operation,channel:source.channel,conversationId:source.conversationId,state:"failed" as const,reason:"channel-receive-only"};
     let text = typeof body === "string" ? body : body.text;
@@ -4907,26 +4912,26 @@ export class CCApplication {
       }
       file = {...file, ...target};
     }
+    const finalWork = nativeFinalWork ?? (delivery ? task?.work?.eventId : undefined);
+    const finalReceipt = finalWork ? { final:true as const, workEventId:finalWork, fileAttached:file !== undefined } : {};
     if (task) this.ledger.recordReceipt({
-      id: operation, taskId: task.id, source, outcome: "unknown", ...(promisedAt && {promisedAt}),
-      ...(nativeFinal && file && {fileAttached:true}),
-      ...(delivery && { final: true, workEventId: task.work?.eventId, fileAttached: file !== undefined })
+      id: operation, taskId: task.id, source, outcome: "unknown", ...(promisedAt && {promisedAt}), ...finalReceipt
     });
     this.#event("channel.send", "Channel send requested", "router", task?.id, undefined,
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
-      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || nativeFinal || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
+      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || nativeFinalWork || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
     });
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
     if (task) this.ledger.recordReceipt({
       id: receipt.id, taskId: task.id, source,
       outcome: state === "sent" ? "sent" : state === "failed" ? "failed" : "unknown",
-      messageId: receipt.messageId, ...(delivery && { final: true, workEventId: task.work?.eventId, fileAttached: file !== undefined })
+      messageId: receipt.messageId, ...finalReceipt
     }, true);
     const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
-    this.#observedReceipt(receipt.id, delivery || nativeFinal ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
+    this.#observedReceipt(receipt.id, delivery || nativeFinalWork ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
     if (task && !delivery && observed==="sent") this.#settleConfirmedReply(task.id,receipt.id);
     return receipt;
   }

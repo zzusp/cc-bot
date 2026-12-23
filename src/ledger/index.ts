@@ -148,6 +148,7 @@ export class TaskLedger {
         json_extract(r.body, '$.outcome')='unknown' OR (
           json_extract(r.body, '$.outcome')='sent'
           AND json_extract(t.body, '$.phase')='running'
+          AND (json_extract(t.body, '$.settlement') IS NULL OR json_extract(t.body, '$.settlement.decision.kind') IN ('complete','quiet_close'))
           AND json_extract(t.body, '$.candidateEventId')=json_extract(r.body, '$.workEventId')
           AND json_extract(t.body, '$.work.eventId')=json_extract(r.body, '$.workEventId')
           AND (json_extract(t.body, '$.resultDelivery.kind') IS NULL OR
@@ -1068,7 +1069,9 @@ export class TaskLedger {
         }
         if (!receipt.final || !receipt.workEventId) throw new Error("No confirmed delivery for this work result");
         if (!deliveryFulfillsRequest(task, receipt)) throw new Error("Receipt does not match the requested delivery mode");
-        if (receipt.at < task.work.at || receipt.workEventId !== task.work.eventId) {
+        // The native sender can receive a channel receipt before the Lead records work.
+        // Its explicit workEventId, not the later persistence timestamp, identifies the round.
+        if (receipt.workEventId !== task.work.eventId) {
           throw new Error("Receipt belongs to an earlier work result");
         }
         if (task.review?.accepted !== true) throw new Error("There is no approved review for this work result");
