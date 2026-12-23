@@ -155,7 +155,7 @@ test("a reviewed blocker without a named contact reports to the original request
   const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,guidance},turn)=>{
     if(role==="work")return {...decision(undefined),sessionId:"work",text:"Read-only checks done; cannot identify the helper."};
     if(role==="review")return {...decision({accepted:true,reason:"Verified partial findings"}),sessionId:"review"};
-    assert.match(guidance??"",/send the concrete request directly to the configured fallback conversation/);
+    assert.match(guidance??"",/When no suitable or usable communication route remains, address the configured fallback conversation directly/);
     if (turn.objective.includes("passed temporary review")) {
       assert.match(turn.objective,/choose close with blockedSummary/);
       return decision({action:"close",blockedReport:report,instruction:"No confirmed external contact"});
