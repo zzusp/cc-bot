@@ -79,12 +79,13 @@ test("legacy blocked closures show the current linked receipt, not the old send 
   assert.match(task.closure.reason,/未确认送达/u, "historical closure event is not mutated");
 });
 
-test("task list exposes the recorded check time for running tasks without a wait plan", async () => {
+test("task list exposes separate public commitments while keeping the legacy compatibility field", async () => {
   const at = "2026-12-17T10:50:00.000Z";
   const base = {title:"Example",createdAt:at,updatedAt:at,sessions:{},sources:[]};
   const tasks = [
     {...base,id:"active",phase:"running",expectedAt:at,expectedAtIsCheck:true},
     {...base,id:"legacy",phase:"running",checkInAt:at},
+    {...base,id:"both",phase:"running",expectedAt:at,checkInAt:"2026-12-17T10:30:00.000Z",followUp:{eventId:"follow",plan:{kind:"time",assignee:"Lead",nextStep:"check",checkAt:"2026-12-17T10:10:00.000Z",condition:"test"}}},
     {...base,id:"done",phase:"delivered",expectedAt:at}
   ];
   const {api} = createWebAPI({
@@ -92,10 +93,16 @@ test("task list exposes the recorded check time for running tasks without a wait
     ledger:{tasks:()=>tasks}
   } as unknown as Parameters<typeof createWebAPI>[0]);
   const out = await api({path:"/tasks",query:new URLSearchParams(),method:"GET",base:"http://127.0.0.1",sessionId:"test",body:async()=>({})});
-  const {items} = out?.value as {items:{taskId:string; pendingFollowUp:boolean; recoveryCheckAt?:string}[]};
+  const {items} = out?.value as {items:{taskId:string; pendingFollowUp:boolean; recoveryCheckAt?:string; expectedAt?:string; checkInAt?:string; followUpPlan?:{expectedAt?:string}}[]};
   const byId = new Map(items.map(row => [row.taskId, row]));
   assert.equal(byId.get("active")?.pendingFollowUp,false);
   assert.equal(byId.get("active")?.recoveryCheckAt,at);
   assert.equal(byId.get("legacy")?.recoveryCheckAt,at);
   assert.equal(byId.get("done")?.recoveryCheckAt,undefined);
+  assert.equal(byId.get("active")?.expectedAt,at);
+  assert.equal(byId.get("legacy")?.checkInAt,at);
+  assert.equal(byId.get("both")?.expectedAt,at);
+  assert.equal(byId.get("both")?.checkInAt,"2026-12-17T10:30:00.000Z");
+  assert.equal(byId.get("both")?.followUpPlan?.expectedAt,"2026-12-17T10:10:00.000Z");
+  assert.equal(byId.get("done")?.expectedAt,undefined);
 });

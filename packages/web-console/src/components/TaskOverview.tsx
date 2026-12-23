@@ -22,7 +22,7 @@ export function TaskFollowUpTime({ plan, compact = false }: { plan?: TaskFollowU
 /** Read-only inspector: duration values are supplied by the task API. */
 export function TaskInformationCard({ task }: { task: Task }) {
   const presentation = taskPresentation(task);
-  const { followUp } = presentation;
+  const checkPlan = task.pendingFollowUp ? task.followUpPlan : undefined;
   const notice=task.milestone;
   const waiting=notice?.waitForDelivery && notice.state!=='delivered' && notice.state!=='not-reached' && task.controlState==='active';
   return <section className="detail-section task-summary-card" aria-label="任务信息">
@@ -36,7 +36,9 @@ export function TaskInformationCard({ task }: { task: Task }) {
       {task.work && <div><dt>协作角色</dt><dd>{workRoleLabels[task.work.role]}{task.work.reportsFinal ? ' · 汇报最终结果' : ''}</dd></div>}
       <div><dt>创建时间</dt><dd><time dateTime={task.createdAt}>{dateTime(task.createdAt)}</time></dd></div>
       <div><dt>最近更新</dt><dd><time dateTime={task.updatedAt}>{dateTime(task.updatedAt)}</time></dd></div>
-      <div><dt>检查时间</dt><dd><TaskFollowUpTime plan={followUp ?? (task.recoveryCheckAt ? {expectedAt:task.recoveryCheckAt} : undefined)} compact /></dd></div>
+      <div><dt>预计完成</dt><dd><time dateTime={task.expectedAt}>{dateTime(task.expectedAt)}</time></dd></div>
+      <div><dt>下次汇报</dt><dd><time dateTime={task.checkInAt}>{dateTime(task.checkInAt)}</time></dd></div>
+      <div><dt>检查时间</dt><dd><TaskFollowUpTime plan={checkPlan} compact /></dd></div>
       {notice && <div><dt>阶段通知</dt><dd>{waiting ? '等待通知送达' : notice.state === 'delivered' ? '已送达' : notice.state === 'not-reached' ? '未触发' : notice.state === 'failed' ? '发送失败' : notice.state === 'superseded' ? '通知已失效' : '送达未确认'}</dd></div>}
       {notice?.text && notice.state !== 'delivered' && <div><dt>阶段结果</dt><dd>{notice.text}</dd></div>}
       {waiting && <div><dt>后续步骤</dt><dd>通知送达后继续</dd></div>}

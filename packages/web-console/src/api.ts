@@ -27,6 +27,8 @@ export interface Task {
   work?: {role:WorkRole; reportsFinal:boolean};
   pendingFollowUp?: boolean;
   followUpPlan?: TaskFollowUpPlan;
+  expectedAt?: string;
+  checkInAt?: string;
   recoveryCheckAt?: string;
   durations?: { total: TaskDuration; execution: TaskDuration; observedAt: string };
   session?: { sessionId?: string; role?: string; status?: string };
