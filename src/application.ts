@@ -376,7 +376,7 @@ const dispatchGuide = [
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
   "When asked to stop existing work, close the matching tasks without claiming delivery. For correction or recall use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
   "For a new task or assistance request, decide from the conversation whether acknowledging it would help. Consider the likely wait, prior replies and the requester’s preference. Include one short natural sentence in text if useful, otherwise omit text and proceed silently. The service adds the estimated completion time or, if unknown, the next progress check to every acceptance. Supply any supported completion estimate in expectedAt or estimateMinutes, not as prose in text; the service adds the local time. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
-  "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record durable user corrections even without a remember request. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
+  "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record explicitly established durable preferences, decisions and verified factual corrections even without a remember request. Resolve material conflicts between messages and memory against the relevant original evidence before changing a factual record; if unresolved, preserve the record and distinguish the uncertainty in your reply. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
@@ -5259,7 +5259,7 @@ export class CCApplication {
             resume:thinkSession,
             context:{...turn,history:thinkSession?(thinkSource?this.#sourceHistory(thinkSource):[]):turn.history,
               currentFacts:[...turn.currentFacts ?? [],"Recorded task objective: "+turn.objective]},
-            guidance:[resources?.botProfile, ...resources?.indexes ?? []].filter(Boolean).join("\n"),
+            guidance:[resources?.botProfile === undefined ? undefined : "Operator Bot setting:\n" + resources.botProfile, ...resources?.indexes ?? []].filter(Boolean).join("\n"),
             onSession:(sessionId:string)=>{
               if(this.ledger.task(workTaskId)?.sessions.think!==sessionId)
                 this.ledger.record(workTaskId,{kind:"link-session",role:"think",sessionId});

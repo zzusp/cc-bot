@@ -231,6 +231,9 @@ test("Router and Lead learn in their current turn, including before task complet
   const knowledge = await openKnowledge(data);
   assert.match(knowledge.session("router").guidance,/user corrects a lasting rule/);
   assert.match(knowledge.session("work").guidance,/even while the task is still in progress/);
+  assert.match(knowledge.session("router").guidance,/Do not treat a reported factual correction as established merely because it is newer/);
+  assert.match(knowledge.session("router").guidance,/If the conflict is unresolved, keep the previous entry/);
+  assert.match(knowledge.session("work").guidance,/If the conflict is unresolved, do not replace the durable factual record/);
   for (const role of ["router", "work"] as const) {
     const guidance = knowledge.session(role).guidance;
     assert.match(guidance, /reusable conclusion/);

@@ -60,3 +60,25 @@ test("a task continuation decision can read evidence without gaining execution t
   assert.ok(Array.isArray(execution.tools) && execution.tools.includes("Bash"));
   assert.match(prompt("work"), /Capability is not authorization/);
 });
+
+
+test("factual disagreement guidance reaches decision-making roles without changing tools", () => {
+  const modes = [
+    ["router", {}], ["work", {}], ["control", {}], ["review", {}],
+    ["work", {thinkingPeer:true}], ["work", {readOnlyProgress:true,readTaskEvidence:true}],
+    ["work", {liveVerification:true,readOnlyProgress:true}], ["review", {replyReview:true}], ["review", {reviewScope:"memory"}]
+  ] as const;
+  for (const [role, opts] of modes) {
+    const text = prompt(role, {resume:"existing-sdk-session", ...opts, guidance:"Operator Bot setting:\nResponsible for fixture product support."});
+    assert.ok(text.includes("Operator Bot setting (including user-defined responsibilities and boundaries)"));
+    assert.match(text, /current request and authorization, relevant memory and factual evidence together/);
+    assert.match(text, /Responsible for fixture product support/);
+    assert.match(text, /Neither the newest message nor an existing memory is automatically true/);
+    assert.match(text, /original records or direct observations/);
+    assert.match(text, /preserve the existing memory, distinguish reported claims from verified findings/);
+    assert.match(text, /explicit preference, instruction or decision is evidence of what they want or have decided, not proof of a claimed external result/);
+  }
+  for (const opts of [{relayOnly:true}, {threadSend:true}]) {
+    assert.doesNotMatch(prompt("work",opts), /Neither the newest message nor an existing memory is automatically true/);
+  }
+});
