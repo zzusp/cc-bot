@@ -19,7 +19,7 @@ function tokenize(text: string): string[] {
 export default defineConfig({
   lang: 'zh-CN',
   title: 'CC Bot',
-  description: '基于 Claude Agent SDK、可自己部署的任务助手。把任务交出去，也能随时回来接着跟进。',
+  description: '基于 Claude Agent SDK 的开源数字同事。自主思考、团队协作、主动推进，支持本地和云端部署。',
   base: '/cc-bot/',
   head: [['link', {rel: 'icon', href: '/cc-bot/cc-bot.svg', type: 'image/svg+xml'}]],
   lastUpdated: true,

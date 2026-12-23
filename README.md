@@ -1,156 +1,128 @@
-# CC Bot
+<p align="center">
+  <img src="website/public/cc-bot.svg" alt="CC Bot" width="88" />
+</p>
 
-**照常办公，多一位数字同事。**
+<h1 align="center">CC Bot</h1>
 
-CC Bot 是基于 Claude Agent SDK 的开源、自托管数字同事。接入公司的钉钉或飞书后，同事照常在群里交代、私聊补材料，不用换软件，也不用学新的操作流程。遇到阻塞时，它主动向负责人询问，后续沿原任务继续。Web 控制台可用于部署与配置、查看任务记录，也可以直接在 Web 交代工作。
+<p align="center"><strong>照常办公，多一位数字同事。</strong></p>
 
-[官网](https://zzusp.github.io/cc-bot/) · [快速开始](https://zzusp.github.io/cc-bot/guide/getting-started.html) · [使用手册](https://zzusp.github.io/cc-bot/guide/usage.html)
+<p align="center">基于 Claude Agent SDK · 开源 · 本地或云端自托管</p>
 
-## 能做什么
+<p align="center">
+  <a href="https://zzusp.github.io/cc-bot/">官网</a> ·
+  <a href="https://zzusp.github.io/cc-bot/guide/getting-started.html">快速开始</a> ·
+  <a href="https://zzusp.github.io/cc-bot/guide/usage.html">使用手册</a> ·
+  <a href="https://zzusp.github.io/cc-bot/guide/models.html">模型配置</a>
+</p>
 
-- **从一条消息开始。** Router 接到消息，能直接答就答；需要执行，就交给 Lead。
-- **在同一个任务接着做。** 消息、工具调用和任务记录可以回看。需要等材料时留下检查时间；有新信息后继续原任务。
-- **不必守着等材料。** 需要外部协助时，Lead 先找实际负责人，经 Router 通过已授权会话求助；无人可找时按配置使用兜底。原任务按回复或检查时间继续。
-- **知道结果有没有发出去。** 对外消息由 Router 投递，区分已确认发送和回执未知。需要反复做的检查可以另设定时任务。
+CC Bot 是一个可以融入团队日常工作的 AI Agent。接入钉钉、飞书等已有沟通渠道后，同事照常在群聊或私聊中交代工作，无需切换软件或学习新的操作流程。它不只是回复消息，还能理解需求、组织协作、执行任务、主动跟进，直到有明确的结果。
 
-## 第一次部署
+## 核心能力
 
-准备 Git、Node.js 24、npm 和可用的模型凭据。先按[快速开始](https://zzusp.github.io/cc-bot/guide/getting-started.html)构建 Web、探测模型并启动本机实例，试一件不需要外发的小任务，再接业务渠道。
-
-| 想做什么 | 从这里开始 |
+| 能力 | 工作中意味着什么 |
 | --- | --- |
-| 写长期适用的工作原则 | [Bot 设定](https://zzusp.github.io/cc-bot/guide/usage.html#bot-settings) |
-| 让 Bot 知道谁负责什么 | [先认识联系人](https://zzusp.github.io/cc-bot/guide/usage.html#contacts) |
-| 接通钉钉或飞书 | [渠道配置](https://zzusp.github.io/cc-bot/guide/channels.html#channel-setup) |
-| 指定 Bot 遇到问题时去哪里求助 | [兜底渠道](https://zzusp.github.io/cc-bot/guide/channels.html#assistance-fallback) |
-| 配自己的模型和路由 | [模型与配置](https://zzusp.github.io/cc-bot/guide/models.html) |
+| 多渠道协作 | 钉钉、飞书、Web 可以组合使用。同一件事从群里开始、私聊补齐材料，再回到合适的会话交付。 |
+| 自主思考与决策 | 结合身份、工作设定、记忆、上下文和原始证据判断真实需求。对明确的要求也可以分析背后的业务原因、影响和更好的方案。 |
+| 多 Agent 协作 | Lead 按任务需要组织 Think、Review、独立团队成员、子 Agent 或 Workflow，利用并行能力完成复杂工作。 |
+| 主动推进 | 遇到阻塞会主动寻找负责人或使用配置的兜底渠道；收到新信息、检查时间到期时，继续原任务。 |
+| 持续任务与复核 | 每个事项有自己的 Thread、任务记录和工作区。Lead 组织工作并负责结果，独立 Review 检查对外草稿；实际渠道发送回执可追溯。 |
+| 灵活定时 | 支持单次、固定间隔和指定时区的 Cron，按实际需要修改、停用或恢复计划。 |
+| 记忆与 Skills | 从日常工作保留经证据核实、可长期复用的知识和经验；按需使用实例已安装的 Skills。 |
+| 可观测、自托管 | Web 控制台查看 Router、任务会话、TASK.md、定时计划、记忆与渠道，配置模型与 Bot 设定。 |
 
-官网只提供介绍和文档。任务与文件在你运行的实例中；使用在线模型时，请求会发往你配置的模型服务。[查看数据和权限](https://zzusp.github.io/cc-bot/guide/security.html)。
+## 它如何工作
 
-## 实现与本地开发
+例如，你在项目群交代：“核对新版能不能验收。”
 
-Router 负责接收、路由和对外投递，Lead 负责判断、执行和续办，独立 Review 按需复核。每个任务 Thread 还提供固定的独立思考成员 Think，由 Lead 按需通过原生 SendMessage 启动和续接：结合相关信息理解需求背后的原因、关联影响和可选方案，给 Lead 提供依据和建议。Think 与 Lead 并行工作，不代替 Lead 作决定。Router 的查证会话沿用 Router 模型，Lead 的查证助手和 Think 沿用 Lead 模型。[查看模型与配置](https://zzusp.github.io/cc-bot/guide/models.html)
+1. Router 理解这条消息与现有事项的关系，能直接回答的问题直接答；需要执行的工作交给原任务的 Lead，或创建新任务。
+2. Lead 综合现有证据，按需请 Think 分析验收目标、组织团队并行检查。缺材料时，通过合适的渠道主动找负责人。
+3. 收到补充信息后，仍由原 Lead 继续，而不是重新开始。需要对外说明进展或结果时，Lead 起草并交 Review 独立复核。
+4. Router 将确定的消息发送给目标会话，记录实际发送结果。未完成的工作保留在原任务，按需要继续跟进。
 
-<details>
-<summary>任务流、原生交接与 SDK 兼容说明</summary>
+### 一个任务，一个负责人
 
-建任务时默认在 5 分钟后检查，有预计完成时间时改用该时间。Router 根据对话决定是否简短回应接手。回应时必须带上预计完成时间，暂时估不准就说明何时反馈进展。静默接手也会记录检查时间，只有确认送达的时间承诺才触发到期反馈。无需新增部署配置。
+```mermaid
+flowchart LR
+    C["钉钉 / 飞书 / Web"] <-->|收发消息| R["Router<br/>常驻会话"]
+    R <-->|任务与回复| L["Lead<br/>原任务负责人"]
+    subgraph T["任务 Thread"]
+        L <-->|思考与建议| TH["Think"]
+        L <-->|独立审核| RV["Review"]
+        L <-->|原生跨会话通信| TM["动态 Team 成员"]
+        L -->|按需使用| SW["子 Agent / Workflow"]
+    end
+    L --- D["TASK.md · 工作区 · 任务账本"]
+    R --- K["共享记忆 · 联系人 · Skills"]
+    L --- K
+```
 
-原生交接时，Lead 随本轮消息收到任务上下文，Review 随送审稿收到原始要求与补充要求。协助到期后，Lead 可查询回复、续办或转请他人。文件只有在声明与审核通过的相对路径、类型都一致时才可交付。详见[模型请求规范](docs/MODEL-REQUEST-BODY.md)。这些变化不需要新的部署参数。
+- **Router**：负责消息理解、任务路由、直接答复及对外投递。
+- **Lead**：对完整事项的目标、推进和交付负责，决定如何分析、执行、协作或等待。
+- **Think**：按需深入理解意图背后的原因、影响、替代方案和取舍，提供证据与建议，不代替 Lead 决策。
+- **Review**：独立核对待审稿的事实、依据和受众，指出问题而不接管任务；Lead 决定如何修订。
+- **Team**：Lead 可动态创建独立 Claude 会话，通过原生 `SendMessage` 持续交流、追问和汇总结果。同一轮可沿用成员会话。子 Agent 更适合边界清晰的独立子任务，Workflow 适合多阶段并行工作。
 
-Lead 和临时审核在恢复 SDK 会话时按本轮职责重新生成系统提示，保留原会话历史。只读决策与实际执行可以在同一会话中切换。要求执行时，单独的续办指令不能作为完成证据。无需新增部署配置。
+各角色拥有明确职责，按实际需要协作，不以固定业务流程替代模型的判断。程序负责会话、输入输出、任务持久化与真实回执记录。原生会话通信是异步的；内部消息成功送交不等于外部渠道已送达。预计完成、下次汇报和内部检查时间分别记录，等待外部回复不会自动改变已向同事作出的时间承诺。
 
-Lead 直接处理简单任务。多步骤任务先在本轮内部想清目标、依赖、可并行的检查和验收证据，随即执行。续办时只调整剩余步骤，复用已有结论。检查没有新信息时，推进其他步骤、换来源或等待明确的依赖变化。需要最新状态时重新核实。
+[了解任务与团队协作](https://zzusp.github.io/cc-bot/guide/usage.html#team-collaboration) · [查看开发原则](AGENTS.md)
 
-一次性并行工作可用 Agent 或 Workflow。需要持续协作时，Lead 根据分工自定团队规模，也可以独自完成。ListAgents 只查看会话。Lead 用 SendMessage 向本轮专属前缀下的新成员首次派活时，系统按名启动独立 SDK 会话。同名追问沿用原会话，需要更多人时再按新名字派活。成员共享任务工作区，各自保留对话上下文，随本轮结束关闭。无需新增部署配置。
+## 快速开始
 
-当前锁定的 SDK 0.3.341 可能在会话改名之前返回初始化结果。接收方发布地址前，宿主会读取本实例的 `claude/sessions/<pid>.json`，核对进程、名字和通信地址。升级 SDK 时需复验该注册记录和跨会话收发。
-
-</details>
-
-## 回复起草和审核
-
-Router 负责直答，Lead 负责任务回复。两者在同一次 SDK 输出中先写内部 outline（回复对象、回复目的、核心结论、已完成事项、原因、下一步、负责人和时间），再由模型组织自然正文；按需填写，空项省略。
-
-Router 对自己的最终回复负责，直接投递，不创建独立审核会话。Lead 将待审正文和对应证据交给独立 Review；审核只指出问题，不代写。Lead 根据意见修订，审核通过后由 Router 原文发送。
-
-Router 按当前消息来源关联可用图像及引用；Lead 的审核可查授权原始证据。控制台保留历史退稿记录，未发送的旧问题仍可由原 Router 继续处理。
-
-默认测试外，可按真实模型测试配置运行 `node --test test/live/reply-critique.ts`，核对 Router 直接回复的 outline 与正文，以及 Lead 到点汇报的独立审核。会产生模型费用。
-
-## Run locally
-
-Use Node.js 24.
+准备 Git、Node.js 24、npm，以及可用的模型账号或 API 凭据。
 
 ```sh
+git clone https://github.com/zzusp/cc-bot.git
+cd cc-bot
 npm ci
-npm run check
-npm test
+npx --yes pnpm@11.25.0 --dir packages/web-console install --frozen-lockfile
+npx --yes pnpm@11.25.0 --dir packages/web-console build
+```
+
+按[模型配置](https://zzusp.github.io/cc-bot/guide/models.html)提供模型凭据，并设置独立的 `CC_BOT_CONSOLE_TOKEN`。对于已配置的 API 模型，可先运行 `npm run probe -- "Reply with CC Bot ready."` 验证连接。
+
+```sh
 npm start
 ```
 
-The console defaults to `http://127.0.0.1:8040`. For the authenticated Web console, follow the build and login steps in the quick-start guide. For remote access, set `CC_BOT_CONSOLE_HOST` and `CC_BOT_CONSOLE_TOKEN`, and put it behind HTTPS.
+打开 **http://127.0.0.1:8040**，用控制台令牌登录。先试一件不需要外发的小任务，再接业务渠道。也可以用 Docker 部署到自己的服务器；见[安装与部署](https://zzusp.github.io/cc-bot/guide/deployment.html)。
 
-Set provider credentials using the official SDK environment for your provider, outside the checkout. `CC_BOT_MODEL` selects the model. To test a connection without starting the service, use:
+### 配置自己的模型
+
+支持 Claude Messages 及兼容模型服务、通过私有网关使用 OpenAI Chat Completions，以及独立的 Codex OAuth 和官方 Sign in with ChatGPT 订阅路由。Router、Lead、Review 可分别配置模型及推理档位，Think 沿用 Lead。授权和可用模型以账号实际资格为准，模型调用仍由 Claude Agent SDK 管理。
+
+[模型与配置](https://zzusp.github.io/cc-bot/guide/models.html) · [Codex OAuth / ChatGPT 订阅](docs/chatgpt-subscription.md) · [OpenAI Chat Completions 网关](docs/openai-chat-gateway.md)
+
+### 给数字同事做个入职培训
+
+介绍公司、项目、团队分工、常用资料和日常协作方式，不用让它每次接到任务都从头了解。
+
+| 配置 | 作用 |
+| --- | --- |
+| [Bot 设定](https://zzusp.github.io/cc-bot/guide/usage.html#bot-settings) | 告知身份、职责和长期工作方式。 |
+| [先认识联系人](https://zzusp.github.io/cc-bot/guide/usage.html#contacts) | 让 Bot 知道不同工作该找谁。 |
+| [渠道配置](https://zzusp.github.io/cc-bot/guide/channels.html#channel-setup) | 接入需要的群聊、私聊和 Web。 |
+| [兜底渠道](https://zzusp.github.io/cc-bot/guide/channels.html#assistance-fallback) | 配置需要协助或报告问题时可用的目的地。 |
+| [定时、记忆与 Skills](https://zzusp.github.io/cc-bot/guide/automation.html) | 安排持续工作，查看已保存的知识和已安装技能。 |
+
+[入职培训示例](https://zzusp.github.io/cc-bot/guide/usage.html#bot-onboarding)
+
+## 开发与参考
 
 ```sh
-npm run probe -- "Reply with CC Bot ready."
+npm run check
+npm run build
+npm test
 ```
 
-`CC_BOT_DATA_DIR` defaults to `data/`. Use a separate directory per instance. `CC_BOT_WORKSPACE` defaults to that directory's `workspace/`. A working directory is not a security sandbox; run under the intended user or container. CC Bot does not load personal Claude settings by default.
+默认测试使用独立环境和本地模型、渠道测试数据，不调用付费模型，也不声称真实业务渠道通过验收。真实模型及独立验收方法见[验证手册](docs/independent-uat.md)。
 
-See [CC Bot storage layout](docs/storage-layout.md) for file ownership, task folders, and cleanup boundaries.
+- [模型请求与原生会话通信](docs/MODEL-REQUEST-BODY.md)
+- [账本、任务恢复与定时任务](docs/ledger.md) · [定时任务 CLI](docs/schedule-operator.md)
+- [渠道适配及回执](docs/channels.md) · [Web 控制台](docs/console.md)
+- [知识与复盘](docs/knowledge.md) · [存储布局](docs/storage-layout.md)
 
-## Optional channels
+任务、文件与配置由自己的实例管理；在线模型请求会发往配置的模型服务。工作目录不等于安全沙箱，运行环境和授权范围由部署者管理。详见[数据和权限](https://zzusp.github.io/cc-bot/guide/security.html)。
 
-- **DingTalk:** install the official DWS CLI and configure its account outside CC Bot. Set `CC_DINGTALK_SELF_ID`, optionally `CC_DINGTALK_BINARY` and `CC_DINGTALK_PROFILE`, and set `CC_DINGTALK_SUBSCRIPTIONS` to a JSON array. The supported shapes are shown in [Channel adapters](docs/channels.md).
-- **Feishu:** set `CC_FEISHU_APP_ID` and `CC_FEISHU_APP_SECRET`, optionally `CC_FEISHU_BOT_ID`. Subscribe to `im.message.receive_v1` in Feishu and choose one delivery method.
-  - **Long connection** for custom apps: set `CC_FEISHU_MODE=websocket`, leave `CC_FEISHU_WEBHOOK_PORT` unset and select long connection in Feishu. The official SDK connects outbound and handles reconnects. No public endpoint or verification token is needed.
-  - **Webhook** (default): set `CC_FEISHU_VERIFICATION_TOKEN`, `CC_FEISHU_WEBHOOK_PORT` and, for encrypted events, `CC_FEISHU_ENCRYPT_KEY`. Expose `POST /feishu/events` through HTTPS and configure that callback in Feishu.
-- With neither configured, the service and console start on empty data. They do not contact channels.
+## License
 
-The Dockerfile packages the runtime and console. The console listens on container loopback unless explicitly configured. Supply secrets at runtime and mount a fresh data directory writable by the container's `node` user. If using DingTalk, supply the official DWS executable separately. No other Bot's databases, credentials or logs are needed for a fresh install.
-
-Use the [independent UAT runbook](docs/independent-uat.md) for setup, acceptance, and rollback.
-
-Lead 根据上下文独立判断向谁求助、是否需要同步进展。两条消息可以同轮按任意顺序交给 Router，各自审核、投递和记录回执。汇报不代替求助，也不会把未完成的任务标为已交付。
-
-## Attachment delivery
-
-Lead decides what to send and who should receive it from the conversation history. The draft carries the destination conversationId in route. Review checks the content and audience together. Router uses the same address for text and attachments. An unavailable or ambiguous destination stops delivery. DingTalk resolves the peer from the conversation, independently of the sender of the last message. Failed or uncertain delivery never switches conversations.
-
-## What is checked
-
-The default tests use local fixtures for channel transports and model responses. They exercise the real SDK process, native peer messages, Workflow completion, ordered ingress, review and rework, and delivery receipt handling. They do not claim acceptance by a live DingTalk or Feishu tenant.
-
-### 真实模型压缩回归
-
-在独立测试环境设置 `CC_BOT_MODEL`、`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`（两种凭据任选其一），按需设置 `ANTHROPIC_BASE_URL`。用 `node --test test/live/compact.ts` 单独运行。此命令会产生真实模型费用，包含两次约 9 万输入 tokens 的长会话以及摘要和恢复请求。默认 `npm test` 和 CI 不调用付费模型。
-
-测试用合成任务和独立临时目录，不接业务渠道。Router 按事项保留来源、授权、承诺和送达状态，Lead 保留验收条件、证据、失败原因及仍有效的审核交接。两者都应省略无后续依赖的归档事项和过期地址。触发方式及验证范围见[独立验证说明](docs/independent-uat.md)。
-
-钉钉共用账号的消息先核实归属。本人手发消息可正常进入 Router，查证不可用时会延迟。详见[渠道说明](docs/channels.md)。
-
-同账号的其他 DWS Agent 仍可发来消息。与本实例待确认发送无法区分的消息会留在收件箱待查。
-
-## 主动记忆
-
-服务复用任务账本和 SDK 历史，按证据增量异步复盘。共享知识由实例目录统一维护。参见 [学习、纠正和验收](docs/knowledge.md#主动记忆) 和 [独立环境要求](docs/independent-uat.md)。
-
-## Lead 送审回信
-
-Lead 送审成功后，在 SDK 工具回调里等审核方发信或结束，最多 30 秒。只有原 Lead 收到匹配的原生回信才算消费。改稿沿用审核会话，使用新的回信标识。非最终结论需要跟进时，原 Lead 要给出类型、负责人、下一步和检查时间。
-
-Lead 在决定等待前先检查依赖和时间。新跟进计划无需依赖任务 ID。等待他人反馈需要已送达的协助回执和期限。求助正文由 Lead 写明必要的回复期限，系统不会再追加时间。到期后，原 Lead 明确选择关闭且无需外发时，账本记录原因并结束等待。需要经办人授权、提供材料或操作时，Lead 先用 assist 发起求助。责任人不明时按实例配置求助定位，不能把发起人当作经办人。等待队友、后台结果或已约定的检查点无需先对外汇报。Lead 用结构化决定提交计划，原会话实收回件或到期提醒后继续。部分回复后，由 Lead 判断继续等哪项求助并提交对应回执，不限轮次，校验失败时将具体原因交回原 Lead。求助回执晚到时计划暂存，确认发送后才生效。新轮次的收尾记录随任务保存在 SQLite，重启沿用原会话和最多两次补做的预算，旧任务不批量迁移。
-
-### Lead 外部求助兜底
-
-- `CC_ASSISTANCE_FALLBACK_CHANNEL`：可选的唯一兜底渠道 ID。必须是在 Bot 中已配置、支持核验私聊对象的外发渠道，例如 `dingtalk`。没有此项时不启用兜底。
-- `CC_ASSISTANCE_FALLBACK_RECIPIENT`：可选的明确协调人姓名，供 Lead 在实际负责人不明时选用。它不是自动代填的收件人；Lead 必须明确点名，并请对方协助找负责人。不得把渠道标识当作收件人。
-- 优先找该事项的负责人；没有合适的原渠道时，才用兜底私聊。私聊找不到不发群聊。渠道接收或结果未知不等于请求已发出；仅有实际外发回执和检查时间才进入等人回复。
-
-The channel card overflow menu can set or clear the single fallback. A subscription card binds its actual conversation; a provider card binds the provider. This override takes effect immediately and never grants outbound permission or chooses a recipient. A private-only request still cannot use a group fallback.
-
-### OpenAI Chat Completions through a local gateway
-
-The Claude Agent SDK still uses Messages for sessions and tools. To run Chat Completions models, deploy a private translator such as LiteLLM with a Messages endpoint. Configure its OpenAI upstream with the same gateway base as `ANTHROPIC_BASE_URL`, appending `/v1` once, and supply the upstream key to the translator. Keep its port private and require a separate bridge token. For example, a LiteLLM model entry can map `model_name: "*"` to `model: "openai/*"` with `api_base: os.environ/OPENAI_API_BASE` and `api_key: os.environ/OPENAI_API_KEY`.
-
-In LiteLLM, explicitly set `litellm_settings.use_chat_completions_url_for_anthropic_messages: true` to route Messages to Chat Completions. Without this setting, some versions use the Responses endpoint. Set `litellm_settings.drop_params: true` for unsupported optional parameters and `router_settings.num_retries: 0` to avoid additional proxy retries. Configure the proxy master key separately from the upstream API key.
-
-Set these variables on CC Bot and restart:
-
-- `CC_BOT_OPENAI_MODEL` sets the default model for roles without explicit selections.
-- `CC_BOT_OPENAI_BRIDGE_URL` points to the translator base, e.g. `http://cc-openai:4000` on a private Docker network.
-- `CC_BOT_OPENAI_BRIDGE_TOKEN` authenticates the SDK to that translator.
-
-The model catalog shows the upstream URL for the deployment-managed `openai-chat` route. Add model IDs there and select them per role. The original `claude` route remains selectable. To disable the bridge, first move any roles explicitly assigned to `openai-chat` to another route. Remove the three bridge variables and restart. Unassigned roles use the original Claude default. The inactive route disappears from the catalog and is omitted on the next settings save. Verify streaming and tool use before switching models. The CLI probe uses the Work role settings.
-
-### Codex OAuth / ChatGPT 订阅
-
-CC Bot 直接支持 Codex OAuth 登录，以及独立的 OpenAI 官方 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) 订阅授权。两条路由分别使用 Codex Responses 和公开 Responses API，不需要另行填写 API Key；Claude Agent SDK 和现有 API Key 路由保持不变。
-
-- 「系统设置 → 模型与 API」选择 Codex OAuth 登录（本机浏览器）或设备码登录（远程自托管），完成授权后获取账号的 Codex 模型列表；在「模型分工」为各角色选择对应路由、模型与推理档位，保存并重启生效。
-- 兼容原有 ChatGPT 登录和已有路由；两种 OAuth 凭据与模型入口分开，不混用。
-- 可选独立 HTTP、HTTPS 或 SOCKS5 网络代理，换取/刷新凭据、模型发现及推理请求使用同一代理；其他渠道和模型不受影响。账号访问资格、用量、实际推理结果以服务端为准。
-- 命令行：`npm run chatgpt:login -- codex` 或 `npm run chatgpt:login -- codex-device`；原官方订阅登录仍使用 `npm run chatgpt:login`。
-- 详见[部署及使用指引](docs/chatgpt-subscription.md)。不依赖 Pi 或 Codex CLI 运行 Agent；原生 Claude SDK 的模型请求由本机适配层转换。
+[MIT](LICENSE)

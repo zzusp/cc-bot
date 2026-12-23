@@ -4,7 +4,7 @@
 
 ## 1. 准备
 
-安装 Git、Node.js 24 和 npm。准备可用的 Claude 模型及凭据。通过启动进程的环境或你的密钥管理服务提供 `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN`，用 `CC_BOT_MODEL` 指定模型 ID。不要把凭据写到仓库、URL 或任务记录。
+安装 Git、Node.js 24 和 npm。准备可用的模型账号或 API 凭据。本节以 Claude Messages API 路由为例；使用 Codex OAuth 或 ChatGPT 订阅时，启动控制台后按[模型与配置](/guide/models#oauth)授权并选择模型。使用 API 模型时，通过启动进程的环境或你的密钥管理服务提供 `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN`，用 `CC_BOT_MODEL` 指定模型 ID。不要把凭据写到仓库、URL 或任务记录。
 
 ## 2. 获取代码并构建 Web
 
@@ -20,14 +20,19 @@ npx --yes pnpm@11.25.0 --dir packages/web-console build
 
 ## 3. 验证模型并启动
 
-在进程环境中额外设置一条独立、随机的 `CC_BOT_CONSOLE_TOKEN`，作为控制台的登录令牌。之后运行：
+在进程环境中额外设置一条独立、随机的 `CC_BOT_CONSOLE_TOKEN`，作为控制台的登录令牌。已有 API 模型时，可以先探测：
 
 ```sh
 npm run probe -- "Reply with CC Bot ready."
+```
+
+探测会调用模型，可能计费；它不会验证控制台或渠道送达。启动服务：
+
+```sh
 npm start
 ```
 
-探测会调用已配置的模型，可能计费。它不等同于控制台测试，也不会验证渠道是否送达。浏览器打开 `http://127.0.0.1:8040`，按登录提示使用上述令牌。看到旧的只读诊断页时，先确认 Web 已成功构建，再正常重启。
+若准备通过控制台授权 OAuth，先启动服务并完成模型配置，再运行上述探测命令。浏览器打开 `http://127.0.0.1:8040`，按登录提示使用上述令牌。看到旧的只读诊断页时，先确认 Web 已成功构建，再正常重启。
 
 ## 4. 试一件小事
 

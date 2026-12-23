@@ -6,10 +6,10 @@ const guide = path => withBase('/guide/' + path + '.html')
 const github = 'https://github.com/zzusp/cc-bot'
 const workGuide = guide('automation')
 const capabilities = [
-  { icon:'task', label:'任务', title:'任务', text:'有新要求就沿原任务补一句。会话、工具调用、材料和结果都能回看。', link:guide('usage'), action:'怎么跟进任务' },
+  { icon:'task', label:'任务', title:'任务', text:'同一件事由原 Lead 负责到底。补充要求、会话、工具调用和结果都可以沿原任务查看。', link:guide('usage'), action:'怎么跟进任务' },
   { icon:'channel', label:'渠道', title:'多渠道协作', text:'钉钉、飞书、Web 可以组合用。群里交代，私聊协作，同事不必换地方办公。', link:guide('channels') + '#multi-channel', action:'渠道怎么配合' },
-  { icon:'time', label:'定时', title:'定时任务', text:'到点继续检查原任务；周期性工作也可以单独安排，说明什么时候做、什么情况要回报。', link:workGuide, action:'怎么设定时任务' },
-  { icon:'memory', label:'记忆', title:'记忆', text:'留下以后还用得上的约定和已验证的经验。一次性的细节留在原任务里。', link:workGuide, action:'记忆怎么用' },
+  { icon:'time', label:'定时', title:'定时任务', text:'单次、固定间隔、指定时区的 Cron 都能安排；到点按计划推进，不必手动提醒。', link:workGuide, action:'怎么设定时任务' },
+  { icon:'memory', label:'记忆', title:'记忆', text:'结合记忆与原始证据独立判断。记录已核实、以后还能用的事实与约定。', link:workGuide, action:'记忆怎么用' },
   { icon:'skill', label:'Skills', title:'Skills', text:'按任务需要使用实例中已安装的 Skills，在「自进化」可以查看。', link:workGuide, action:'技能怎么用' },
   { icon:'evolution', label:'自进化', title:'复盘', text:'复盘有证据、下次还能用的经验。不是每个任务都硬凑一条记忆。', link:workGuide, action:'了解复盘' }
 ]
@@ -21,7 +21,7 @@ const onboarding = [
 ]
 const faq = [
   { title:'同事需要安装另一个软件吗？', text:'不需要。管理员接入并授权后，同事照常在钉钉、飞书的群聊或私聊里沟通。', link:guide('channels') + '#multi-channel', action:'查看渠道用法' },
-  { title:'能用自己的模型吗？', text:'可以。CC Bot 基于 Claude Agent SDK，使用你配置的模型和凭据。', link:guide('models'), action:'怎么配置模型' },
+  { title:'能用自己的模型吗？', text:'可以。按角色选择 Claude 或兼容模型，也支持 Codex OAuth 和官方 ChatGPT 订阅授权。', link:guide('models'), action:'怎么配置模型' },
   { title:'卡住的时候，会等我想起来再问吗？', text:'需要外部协助时，会主动通过已授权会话询问实际负责人；收到回复或到检查时间后，继续原任务。', link:guide('usage') + '#proactive', action:'看主动跟进怎么用' },
   { title:'聊天记录和文件存在哪？', text:'任务、文件和配置由自己部署的实例管理。模型请求发给你配置的服务，官网不接收消息。', link:guide('security'), action:'数据和权限说明' }
 ]
@@ -62,7 +62,7 @@ const faq = [
     <section class="nb-story" aria-labelledby="story-title">
       <div class="nb-story-copy">
         <h2 id="story-title">你照常沟通，<br>它接着推进。</h2>
-        <p>同一件事可以从群里开始，到私聊补齐材料，再回原会话交付。CC Bot 遇到阻塞会主动询问负责人，不等你来催。</p>
+        <p>同一件事可以从群里开始，到私聊补齐材料，再回原会话交付。它会理解目标、主动查证，有需要就组织协作，遇到阻塞主动找负责人。</p>
         <a class="nb-text-link" :href="guide('usage') + '#proactive'">看任务怎么继续 <HomeIcon name="external" /></a>
       </div>
       <figure class="nb-demo">
@@ -95,7 +95,10 @@ const faq = [
       <dl>
         <div><dt>日常办公不用换地方</dt><dd>接入公司现有的沟通工具后，同事照常在群里或私聊里交代工作，不需要再打开一个工作台。</dd></div>
         <div><dt>遇到问题会主动找人</dt><dd>缺资料、反馈或授权时，先找实际负责人；长期适用的业务要求写进<a class="nb-text-link" :href="guide('usage') + '#bot-settings'">工作原则</a>，让 Bot 更贴合你的业务做法。</dd></div>
-        <div><dt>做完有结果，下次还能用</dt><dd>材料、过程和产物都留在原任务。团队要反复用的资料放进<a class="nb-text-link" :href="workGuide">共享记忆</a>，走过弯路才复盘方法。</dd></div>
+        <div><dt>不只照做，也会思考</dt><dd>理解要求背后的目的，查证已有事实，分析关联影响和可选方案，再由任务负责人决定怎么做。<a class="nb-text-link" :href="guide('usage') + '#team-collaboration'">了解 Think 与 Lead</a>。</dd></div>
+        <div><dt>像团队一样一起工作</dt><dd>复杂任务由 Lead 按需组织独立团队成员、子 Agent 或 Workflow；Think 负责思考，Review 独立复核对外内容。<a class="nb-text-link" :href="guide('usage') + '#team-collaboration'">了解多 Agent 协作</a>。</dd></div>
+        <div><dt>任务进展有据可查</dt><dd>同一个任务保留对话、工作记录与实际回执，区分预计完成、下次汇报和内部检查时间。<a class="nb-text-link" :href="guide('usage') + '#task-times'">任务如何跟进</a>。</dd></div>
+        <div><dt>做完有结果，下次还能用</dt><dd>材料、过程和产物都留在原任务。从有依据的工作经验中学习，持续更新<a class="nb-text-link" :href="workGuide">共享记忆</a>。</dd></div>
       </dl>
     </section>
 
