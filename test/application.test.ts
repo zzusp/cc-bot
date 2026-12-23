@@ -3204,3 +3204,21 @@ test("Router projects compact candidates and route-distinct recipient indexes fo
   assert.equal(f.ledger.task(taskId)?.work?.result,longResult,"original detailed result is retained");
   assert.equal(f.ledger.task(taskId)?.review?.reason,reviewReason,"original independent review is retained");
 });
+
+test("recurring business schedule reaches Router on two distinct due occurrences and stays active", async t => {
+  const received:string[]=[];
+  const f=await fixture(t,async (options,turn)=>{
+    if(options.role==="router"&&turn.objective==="Check every day") received.push(turn.message);
+    return result("router","",{action:"ignore"});
+  });
+  const checkAt=new Date(Date.now()+60_000).toISOString();
+  const schedule=f.ledger.saveSchedule({id:"recurring",instruction:"Check every day",checkAt,recurrence:{kind:"interval",minutes:1440}});
+  assert.equal((await f.app.patrol(checkAt))?.id,"schedule:"+schedule.revision);
+  const next=f.ledger.schedules()[0];
+  assert.ok(next.checkAt>checkAt);
+  assert.equal(await f.app.patrol(checkAt),undefined);
+  assert.equal((await f.app.patrol(next.checkAt))?.id,"schedule:"+next.revision);
+  assert.equal(received.length,2);
+  assert.equal(f.ledger.schedules()[0].enabled,true);
+  assert.equal(f.ledger.schedules()[0].acknowledgedAt,undefined);
+});

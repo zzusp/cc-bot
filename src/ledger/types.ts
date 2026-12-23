@@ -151,16 +151,21 @@ export const deliveryFulfillsRequest = (task: Task, receipt: Receipt): boolean =
 export type RecordedReceipt = Omit<Receipt, "purpose" | "at">
   & { purpose: "reply" | "assistance"; at: string };
 
+export type ScheduleRecurrence =
+  | { kind: "interval"; minutes: number }
+  | { kind: "cron"; expression: string; timezone: string };
+
 export interface ScheduleSpec {
   id: string;
   instruction: string;
   checkAt: string;
   taskId?: string | null;
   enabled?: boolean;
+  recurrence?: ScheduleRecurrence | null;
 }
 
-export type Schedule = Omit<ScheduleSpec, "enabled" | "taskId">
-  & { taskId?: string; enabled: boolean; revision: string; updatedAt: string; acknowledgedAt?: string };
+export type Schedule = Omit<ScheduleSpec, "enabled" | "taskId" | "recurrence">
+  & { taskId?: string; recurrence?: ScheduleRecurrence; enabled: boolean; revision: string; updatedAt: string; acknowledgedAt?: string; lastTriggeredAt?: string };
 
 export type DueNotice = { id: string; dueAt: string } & (
   | ({ kind: "follow-up"; taskId: string; plan: RecordedFollowUp } & (

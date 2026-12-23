@@ -1,3 +1,4 @@
+import { scheduleSummary } from "../ledger/schedule-recurrence.ts";
 import { projectContextWindow } from "./context-window.ts";
 import { nativeToolResultId } from "./failures.ts";
 
@@ -314,7 +315,8 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const state = query.get("state");
       const rows = ledger.schedules().filter(x => !state || (x.enabled && !x.acknowledgedAt ? "active" : "inactive") === state)
         .map(x => ({ id: x.id, title: x.instruction, state: x.enabled && !x.acknowledgedAt ? "active" : "inactive",
-          kind: "once", scheduledAt: x.checkAt, scheduleSummary: "单次" }));
+          kind: x.recurrence?.kind ?? "once", scheduledAt: x.checkAt,
+          scheduleSummary: scheduleSummary(x.recurrence) }));
       return ok(page(rows, Math.min(offset, Math.floor(Math.max(rows.length - 1, 0) / limit) * limit), limit));
     }
     if (get && path === "/channels") return ok({ items: await listChannels() });

@@ -1,3 +1,4 @@
+import { nextScheduleTime } from "./schedule-recurrence.ts";
 import { parseSettlement } from "./settlement.ts";
 import type { LeadSettlement } from "./types.ts";
 import { Learning } from "../knowledge/learning.ts";
@@ -388,7 +389,7 @@ export class TaskLedger {
       const beforeStart = structuredClone(current);
       if (current.phase === "delivered" || current.phase === "closed") this.#record(current, { kind: "resume" });
       this.#record(current, { kind: "start", roundId });
-      this.#acknowledgeDue(notice.id, timestamp());
+      this.#acceptSchedule(notice, timestamp());
       return beforeStart;
     });
   }
@@ -398,7 +399,7 @@ export class TaskLedger {
     this.#transaction(() => {
       if (!notice.taskId || !this.#pendingScheduleNotice(notice)) return;
       this.#record(this.#requireTask(notice.taskId), event);
-      this.#acknowledgeDue(notice.id, timestamp());
+      this.#acceptSchedule(notice, timestamp());
     });
   }
 
@@ -781,14 +782,19 @@ export class TaskLedger {
       const current = this.#schedule(input.id);
       const taskId = input.taskId === undefined ? current?.taskId : input.taskId ?? undefined;
       if (taskId) this.#requireTask(taskId);
-      const spec = { id: input.id, instruction: input.instruction, checkAt: timestamp(input.checkAt),
-        ...(taskId === undefined ? {} : { taskId }), enabled: input.enabled ?? current?.enabled ?? true };
+      const recurrence = input.recurrence === undefined ? current?.recurrence : input.recurrence ?? undefined;
+      const checkAt = timestamp(input.checkAt);
+      if (recurrence) nextScheduleTime(recurrence, checkAt, checkAt, input.id);
+      const spec = { id: input.id, instruction: input.instruction, checkAt,
+        ...(taskId === undefined ? {} : { taskId }), ...(recurrence ? { recurrence } : {}), enabled: input.enabled ?? current?.enabled ?? true };
       if (current && isDeepStrictEqual(
         spec,
         { id: current.id, instruction: current.instruction, checkAt: current.checkAt,
-          ...(current.taskId === undefined ? {} : { taskId: current.taskId }), enabled: current.enabled }
+          ...(current.taskId === undefined ? {} : { taskId: current.taskId }),
+          ...(current.recurrence ? { recurrence: current.recurrence } : {}), enabled: current.enabled }
       )) return this.#withScheduleAcknowledgement(current);
-      const schedule: Schedule = { ...spec, revision: randomUUID(), updatedAt: timestamp(at) };
+      const schedule: Schedule = { ...spec, revision: randomUUID(), updatedAt: timestamp(at),
+        ...(current?.lastTriggeredAt ? { lastTriggeredAt: current.lastTriggeredAt } : {}) };
       this.#db.prepare(`INSERT INTO schedules (id,body) VALUES (?,?)
         ON CONFLICT(id) DO UPDATE SET body=excluded.body`).run(input.id, JSON.stringify(schedule));
       return schedule;
@@ -913,13 +919,35 @@ export class TaskLedger {
         (!eligible || eligible(notice)));
   }
 
-  suspendDue(notice: Pick<DueNotice, "id">, reason: "refused" | "invalid-request" | "no-progress"): void {
-    this.#db.prepare("INSERT OR IGNORE INTO due_suspensions (id,reason,at) VALUES (?,?,?)")
-      .run(notice.id, reason, timestamp());
+  suspendDue(notice: Pick<DueNotice, "id"> | DueNotice, reason: "refused" | "invalid-request" | "no-progress"): void {
+    this.#transaction(() => {
+      const at = timestamp();
+      this.#db.prepare("INSERT OR IGNORE INTO due_suspensions (id,reason,at) VALUES (?,?,?)").run(notice.id, reason, at);
+      if ("kind" in notice && notice.kind === "schedule") this.#advanceSchedule(notice, at);
+    });
   }
 
   acknowledgeDue(notice: DueNotice | EstimateDue, at?: string): void {
-    this.#acknowledgeDue(notice.id, timestamp(at));
+    const time = timestamp(at);
+    if (notice.kind === "schedule") this.#transaction(() => this.#acceptSchedule(notice, time));
+    else this.#acknowledgeDue(notice.id, time);
+  }
+
+  #acceptSchedule(notice: Extract<DueNotice, { kind: "schedule" }>, at: string): void {
+    if (!this.#pendingScheduleNotice(notice)) return;
+    this.#advanceSchedule(notice, at, true);
+    this.#acknowledgeDue(notice.id, at);
+  }
+
+  #advanceSchedule(notice: Extract<DueNotice, { kind: "schedule" }>, at: string, accepted = false): void {
+    const schedule = this.#schedule(notice.scheduleId);
+    if (!schedule?.recurrence || !this.#pendingScheduleNotice(notice)) return;
+    // If recovery was late, the pending occurrence runs once; resume the
+    // cadence after now rather than replaying all missed occurrences.
+    const after = schedule.checkAt > at ? schedule.checkAt : at;
+    const next: Schedule = { ...schedule, checkAt: nextScheduleTime(schedule.recurrence, after, schedule.checkAt, schedule.id),
+      revision: randomUUID(), ...(accepted ? { lastTriggeredAt: at } : {}) };
+    this.#db.prepare("UPDATE schedules SET body=? WHERE id=?").run(JSON.stringify(next), schedule.id);
   }
 
   #acknowledgeDue(id: string, at: string): void {
