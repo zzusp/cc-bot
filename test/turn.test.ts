@@ -95,6 +95,10 @@ test("Lead checks external dependencies and expiry before waiting, including rea
     assert.match(work,/identity, authority, channel and conversation/);
     assert.match(work,/partial answer.*confirmed receipt even across rounds/);
     assert.match(work,/reply deadline from your next check/);
+    assert.match(work,/Beijing local time for everyday outward messages without naming the time zone/);
+    assert.match(work,/recipient needs a conversion, the time zone is ambiguous, or the recipient asks for it/);
+    assert.doesNotMatch(work,/realistic deadline with timezone/);
+    assert.match(work,/future checkAt with timezone/);
   }
   assert.doesNotMatch(formatRoleGuidance({role:"review"}),/Lead follow-up checklist/);
 });
