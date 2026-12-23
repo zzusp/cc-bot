@@ -342,6 +342,13 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
   const sent:string[]=[], selectedSends:string[]=[];
+  // Hold the synthetic provider receipt until the Lead has persisted its work,
+  // so the receipt can arrive before the native Review record is projected.
+  const waitForBlockedWork=async()=>{
+    const deadline=Date.now()+15000;
+    while(!ledger.tasks()[0]?.work && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,10));
+    assert.ok(ledger.tasks()[0]?.work,"Lead persisted its work before the provider receipt");
+  };
   const providerRelease=Promise.withResolvers<void>(), providerDone=Promise.withResolvers<string>();
   t.after(()=>providerRelease.resolve());
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
@@ -375,6 +382,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         ? {id:i.id,state:scenario==="quiet-close-failed"?"failed":"unknown",channel:i.channel,conversationId:i.conversationId}
         : {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
     }
+    if(scenario==="blocked" && i.text===candidate) await waitForBlockedWork();
     if(i.file)sentFile=(await readFile(i.file.path,"utf8"))==="green";
     sent.push(i.text);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+i.id};
   },...(scenario==="quiet-close-pending" && {async status(receipt:import("../src/channels/types.ts").DeliveryReceipt) {
@@ -383,6 +391,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     assert.equal(i.conversationId,"selected-room");
     assert.equal(i.replyTo,undefined);
     assert.equal(i.replySourceId,undefined);
+    if(scenario==="blocked-cross-route") await waitForBlockedWork();
     selectedSends.push(i.text);
     return {id:i.id,state:"sent" as const,channel:i.channel,conversationId:i.conversationId,messageId:"selected-confirmed"};
   }}] : []),...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){

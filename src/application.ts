@@ -3587,6 +3587,14 @@ export class CCApplication {
     const task=this.ledger.task(taskId), s=task?.settlement;
     if (!task || !s || s.state!=="open" || task.work?.eventId!==s.roundId ||
         receiptId!==s.roundId+":delivery" && receiptId!==s.roundId+":round-outcome") return;
+    // A receipt can arrive after Work is persisted but before the same execution
+    // has recorded its native Review. Let that execution finish projecting the
+    // existing facts before closing; late receipts still settle directly.
+    const execution=this.#latestExecution.get(taskId);
+    if (execution) {
+      void execution.then(()=>this.#settleConfirmedReply(taskId,receiptId));
+      return;
+    }
     this.#closeQuietly(task);
     this.ledger.checkLead(taskId,s.roundId,s.inputSeq);
   }
