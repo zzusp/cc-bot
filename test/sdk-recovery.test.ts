@@ -103,14 +103,21 @@ test("resident SDK Router distinguishes task closure from provider cancellation 
   const original = "Arrange the fixture appointment.";
   const request = "Close the local task and cancel the fixture appointment.";
   const final = "The task is closed; cancellation of the appointment is not confirmed.";
+  let queryCommand="", queriedReceipt=false;
   const f = await fixture(t, (body, step) => {
     const current = JSON.stringify(body.messages.at(-1));
     assert.doesNotMatch(current,/<reply_reviewer_prefix>|router-reply-verdict:/);
     if (current.includes("Structured output provided successfully")) return {type:"text",text:"Recorded."};
-    if (current.includes(request)) {
-      for(const value of [original,"fixture-progress-receipt"]) assert.ok(current.includes(value),value);
+    if (current.includes('"tool_use_id":"toolu_fixture_receipt_lookup"')) {
+      queriedReceipt = current.includes("fixture-progress-receipt") && current.includes("fixture-progress") && current.includes("sent") && current.includes("reply");
       return {type:"tool_use",id:"toolu_fixture_close_"+step,name:"StructuredOutput",
-        input:{action:"close",taskId:"fixture-booking",outline:{conclusion:final},text:final}};
+        input:queriedReceipt?{action:"close",taskId:"fixture-booking",outline:{conclusion:final},text:final}:{action:"ignore"}};
+    }
+    if (current.includes(request)) {
+      for(const value of [original,"fixture-booking"]) assert.ok(current.includes(value),value);
+      assert.ok(!current.includes("fixture-progress-receipt"),"historical receipt is not injected into the task index");
+      assert.ok(body.tools.some((tool:{name:string})=>tool.name==="Bash"));
+      return {type:"tool_use",id:"toolu_fixture_receipt_lookup",name:"Bash",input:{command:queryCommand,description:"Read the indexed task's actual provider receipts"}};
     }
     return {type:"text",text:"No additional decision."};
   });
@@ -118,7 +125,9 @@ test("resident SDK Router distinguishes task closure from provider cancellation 
   const {ChannelStore,ChannelGateway}=await import("../src/channels/index.ts");
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
-  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const taskDbPath=join(f.dataDir,"tasks.sqlite");
+  const ledger=new TaskLedger(taskDbPath);
+  queryCommand=`node -e "const {DatabaseSync}=require('node:sqlite');const p=Buffer.from('${Buffer.from(taskDbPath).toString("hex")}','hex').toString();const db=new DatabaseSync(p,{readOnly:true});console.log(JSON.stringify(db.prepare('SELECT id,body FROM receipts WHERE json_extract(body, ?)=?').all('$.taskId','fixture-booking')));db.close()"`;
   const sent:{text:string;quote?:string}[]=[];
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent) {
     sent.push({text:intent.text,quote:intent.replyTo});
@@ -134,6 +143,7 @@ test("resident SDK Router distinguishes task closure from provider cancellation 
     ledger.recordReceipt({id:"fixture-progress-receipt",taskId:"fixture-booking",source,purpose:"reply",outcome:"sent",messageId:"fixture-progress"});
     channels.receive({...source,messageId:"request",replyTo:"original",senderId:"operator",occurredAt:Date.now(),kind:"message",revision:"1",text:request});
     await app.poll();
+    assert.ok(queriedReceipt,"Router read the historical receipt via actual SQLite");
     assert.equal(ledger.task("fixture-booking")?.phase,"closed");
     assert.ok(!f.requests.some(req=>JSON.stringify(req.system).includes("You are the independent outward reply reviewer")));
     assert.deepEqual(sent,[{text:final,quote:"request"}]);
