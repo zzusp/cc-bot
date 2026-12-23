@@ -17,6 +17,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
   const inlineVerification=(kind==="native-verification"||kind==="named-progress") && reviewAccepted;
   let inlineCalls=0, publicationTurns=0, leadYielded=false, inquiryNumber=1;
   let leadIdle=Promise.withResolvers<void>();
+  let reviewSent=Promise.withResolvers<void>();
   const deliverable=reviewAccepted && !offRoom && kind!=="wrong-task-reply" && kind!=="changed-address";
   const handoffText=kind==="changed-reply"?"Different from the approved reply.":approved;
   const lessonText="> Fixture CLI setup and verification.\n\nSummary: The fixture has a verified read-only status command.";
@@ -39,7 +40,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
     const checkId="toolu_fixture_current_status_"+inquiryNumber, sendId="toolu_outward_router_delivery_"+inquiryNumber, draftId="toolu_native_outward_draft_"+inquiryNumber;
     if(last.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
     if(sys.includes("independent outward reply reviewer")){
-      if(last.includes("toolu_native_outward_verdict"))return {type:"text",text:"Verdict sent."};
+      if(last.includes("toolu_native_outward_verdict")){reviewSent.resolve();return {type:"text",text:"Verdict sent."};}
       assert.ok(!request.tools?.some(tool=>tool.name==="StructuredOutput"),"native review must not finish via a separate output tool");
       const current=request.messages.filter(item=>JSON.stringify(item).includes("<cross-session-message")&&JSON.stringify(item).includes("reply-draft:")).at(-1) as
         {content?:string|{text?:string}[]}|undefined;
@@ -110,7 +111,11 @@ test("native outward review returns directly to the original Lead turn: " + kind
           assert.equal(sawVerdict,false);
           leadYielded=true;
           leadIdle.resolve();
-          return {type:"text",text:"Draft submitted for independent review."};
+          // On reuse, make the reviewer finish sending while the Lead is still
+          // completing the previous model response. The native receipt must be
+          // recorded for this inquiry, even before the Lead reads the verdict.
+          return {type:"text",text:"Draft submitted for independent review.",
+            ...(kind==="native-verification" && inquiryNumber===2 && {wait:reviewSent.promise.then(()=>new Promise(resolve=>setTimeout(resolve,120)))})};
         }
         return {type:"text",text:draft};
       }
@@ -265,7 +270,7 @@ test("native outward review returns directly to the original Lead turn: " + kind
         question="Verification follow-up "+number+"?";
         draft="Draft checked on request "+number+".";
         approved=draft;
-        leadIdle=Promise.withResolvers<void>();sawVerdict=false;sawFreshEvidence=false;
+        leadIdle=Promise.withResolvers<void>();reviewSent=Promise.withResolvers<void>();sawVerdict=false;sawFreshEvidence=false;
         const next=dingTalk!.message({type:"user_im_message_receive_group_all",conversation_id:"room",message_id:"progress-"+number,
           sender_open_dingtalk_id:sender,create_time:Date.now(),content:question,quoted_message:{message_id:"original-request"}});
         assert.equal(channels.receive(next!),true);

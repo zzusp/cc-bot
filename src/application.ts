@@ -477,6 +477,7 @@ type InTurnReview = {
 type InquiryReviewSlot = {
   runner: ReturnType<typeof openRoleRunner>;
   prompt?: (line:string)=>void;
+  verdict?: PassiveThreadPeer["verdict"];
   done: Promise<unknown>;
   idle?: ReturnType<typeof setTimeout>;
   closing?: Promise<void>;
@@ -5332,7 +5333,10 @@ export class CCApplication {
                 ". SendMessage success is internal handoff only. If not sent, do not wait for a channel receipt; act on the actual result."}};
             } finally { clearTimeout(timer); }
           }
-          if(verdict && packet.to===verdict.to && packet.message?.startsWith(verdict.reference+"\n")) verdict.sent();
+          // Reused SDK review sessions retain the original hook; bind its actual
+          // submission receipt to the currently assigned inquiry, not the first one.
+          const currentVerdict = input.reuseInquiryReview ? inquirySlot?.verdict : verdict;
+          if(currentVerdict && packet.to===currentVerdict.to && packet.message?.startsWith(currentVerdict.reference+"\n")) currentVerdict.sent();
           // Review replies are delivered by the SDK in the next available Lead turn.
           // Do not delay the native SendMessage tool result until the reviewer answers.
           return {};
@@ -5629,11 +5633,13 @@ export class CCApplication {
         if(!inquirySlot || this.#closed || abortController?.signal.aborted) throw new RoleRunError("session-cancelled");
         const slot=inquirySlot;
         slot.prompt=recordPeerPrompt;
+        slot.verdict=peer.verdict;
         const cancel=()=>{void this.#discardInquiryReviewer(sessionName,slot);};
         abortController?.signal.addEventListener("abort",cancel,{once:true});
         const run=slot.runner.receivePeer(peer.reference,async(_publisher,progress)=>peer.ready(progress.submitted,progress.failed),observe,peer.waitMs??0,undefined,false,peer.readyFirst);
         const settled=run.finally(()=>{
           slot.prompt=undefined;
+          slot.verdict=undefined;
           abortController?.signal.removeEventListener("abort",cancel);
         }).then(result=>{
           if(this.#closed || slot.closing || this.#inquiryReviewers.get(sessionName)!==slot) return result;
