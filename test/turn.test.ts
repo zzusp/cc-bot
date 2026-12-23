@@ -109,3 +109,22 @@ test("native turns and peer projections keep role settings and objectives out of
     assert.doesNotMatch(formatTurn({role,objective:"Role assignment",message:"Check",botProfile:""}), /bot_profile/);
   }
 });
+
+test("peer context keeps the original task data but does not repeat the envelope or role instructions", async ()=>{
+  const {peerTaskContext,peerThinkingContext}=await import("../src/turn.ts");
+  const message="原始请求：A & B < C\n保留原文";
+  const input={role:"work" as const,event:"ledger-notice" as const,route:{to:"lead",firstLine:"reference"},objective:"Internal execution direction",
+    botProfile:"Private role settings",message,task:"task-1",attachments:["Local attachment: /input/a.md","Local attachment: /input/b.md"],
+    currentFacts:["Current fact","Current fact"],history:[message,"Original task request: "+message,"Current fact","Relevant quoted evidence"],
+    citations:["message-1"],sharedMemoryIndex:"memory-index",memoryHints:["memory-pointer"]};
+  const projected=JSON.parse(JSON.stringify(peerTaskContext(input,{question:message,taskId:"task-1",attachmentInputs:["Local attachment: /input/a.md"],
+    sharedMemoryIndex:"memory-index",memoryLookupHints:["memory-pointer"]})));
+  assert.deepEqual(projected,{currentFacts:["Current fact"],attachments:["Local attachment: /input/b.md"],citations:["message-1"],history:["Relevant quoted evidence"]});
+  const delta=peerTaskContext(input,{question:message},["New quoted evidence"]);
+  assert.deepEqual(delta.history,["New quoted evidence"]);
+  const think=peerThinkingContext(input,"/task/TASK.md");
+  assert.ok(think.includes(message));
+  assert.ok(think.includes("Relevant quoted evidence"));
+  assert.ok(think.includes("/task/TASK.md"));
+  assert.doesNotMatch(think,/<turn>|Internal execution direction|Private role settings|ledger-notice/);
+});

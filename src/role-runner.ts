@@ -6,8 +6,9 @@ import type { SDKControlGetContextUsageResponse, SDKMessage, SDKUserMessage } fr
 import { openConversation } from "./conversation.ts";
 import type { SessionOptions } from "./runtime.ts";
 import type { InterruptionReason, WorkMemoryEvidence, WorkPermissionDenial, WorkToolReceipt } from "./ledger/types.ts";
-import { formatTurn } from "./turn.ts";
+import { formatTurn, peerThinkingContext } from "./turn.ts";
 import type { Turn } from "./turn.ts";
+import { nativePeerBodies, nativePeerMembers } from "./native-peer.ts";
 
 export type RoleRunOptions = Omit<SessionOptions, "input"> & {
   teamLead?: boolean;
@@ -17,7 +18,7 @@ export type RoleRunOptions = Omit<SessionOptions, "input"> & {
 };
 type Observer = (event: SDKMessage, readContext?: () => Promise<SDKControlGetContextUsageResponse>) => void;
 
-export type PeerPublisherProgress = { ready(): void; submitted(): void };
+export type PeerPublisherProgress = { ready(): void; submitted(): void; failed(error?:RoleRunError): void };
 
 export interface RoleResult {
   sessionId: string;
@@ -67,12 +68,7 @@ const providerAvailability = (error: string | undefined, status?: number | null)
     error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "overloaded") return "unavailable" as const;
 };
 
-export function nativePeerBodies(origin: {body?:string} | undefined): readonly (string | undefined)[] {
-  const grouped=(origin as ({members?:readonly {body?:string}[]} | undefined))?.members;
-  return grouped?.map(member=>member.body) ?? [origin?.body];
-}
-
-export const nativePeerWaitMs = 30_000;
+const nativeSessionReadyMs = 30_000;
 const maxStandaloneDrainMs = 15 * 60_000;
 
 type ActiveSupplement = {
@@ -91,7 +87,7 @@ interface Pending {
   nativeWakePending?: Set<string>;
   supplements?: Map<string, ActiveSupplement>;
   supplementResult?: RoleResult;
-  supplementTimer?: ReturnType<typeof setTimeout>;
+  memberResult?: RoleResult;
   supplementRefused?: true;
   peer?: { remaining: Set<string>; received: boolean; publisher: AbortController; stopOnReceipt?: symbol; receiptOnly?: boolean; sending?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
   observe?: Observer;
@@ -107,7 +103,7 @@ async function namedPeerReady(session: ReturnType<typeof openConversation>["sess
   if (!("pid" in init) || typeof init.pid !== "number" || !Number.isSafeInteger(init.pid))
     throw new RoleRunError("peer-pid-unavailable");
   const path = join(options.dataDir, "claude", "sessions", init.pid + ".json");
-  const deadline = performance.now() + nativePeerWaitMs;
+  const deadline = performance.now() + nativeSessionReadyMs;
   do {
     options.abortController?.signal.throwIfAborted();
     try {
@@ -126,16 +122,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
   const members: ReturnType<typeof openConversation>[] = [];
   const assigned = new Map<string, string>();
   const memberStarts = new Map<string, Promise<void>>();
-  const activeMembers = new Set<string>();
-  const replyTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  function expectReceipt(name: string) {
-    if (activeMembers.has(name) || replyTimers.has(name)) return;
-    replyTimers.set(name, setTimeout(() => end(new RoleRunError("team-reply-missing", undefined, sessionId)), nativePeerWaitMs));
-  }
-  function clearReceipt(name: string) {
-    clearTimeout(replyTimers.get(name));
-    replyTimers.delete(name);
-  }
+  // A member's native turn and its actual reply, not a wall-clock deadline, determine its lifecycle.
   const drains: Promise<void>[] = [];
   const lead = options.teamLead && options.sessionName;
   if (lead) {
@@ -149,18 +136,35 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       });
       members.push(member);
       drains.push((async () => {
+        const replyCalls=new Set<string>();
+        let replied=false;
         for await (const event of member.session) {
           if (event.type === "user" && event.origin?.kind === "peer") {
-            clearReceipt(sessionName);
-            activeMembers.add(sessionName);
+            replyCalls.clear();replied=false;
           }
+          if(event.type==="assistant" && !event.parent_tool_use_id)
+            for(const block of event.message.content) if(block.type==="tool_use" && block.name==="SendMessage" &&
+              (block.input as {to?:string}).to===lead) replyCalls.add(block.id);
+          if(event.type==="user" && Array.isArray(event.message.content) &&
+            (event.tool_use_result as {success?:boolean}|undefined)?.success===true)
+            for(const block of event.message.content) if(block.type==="tool_result" && !block.is_error && replyCalls.has(block.tool_use_id)) replied=true;
           if (event.type === "result") {
-            activeMembers.delete(sessionName);
             if (event.subtype !== "success" || event.is_error)
               throw new RoleRunError("team-member-failed", undefined, sessionId);
-            if ([...assigned.values()].includes(sessionName)) expectReceipt(sessionName);
+            // If the member genuinely finished without returning a message, there is
+            // no native reply to await. Preserve the Lead's result; do not invent one.
+            if(!replied) {
+              for(const [id,name] of assigned) if(name===sessionName) assigned.delete(id);
+              const turn=pending;
+              if(turn?.memberResult && !assigned.size && !turn.dependencies.size && !turn.nativeWakePending?.size && !turn.supplements?.size) {
+                take();
+                turn.resolve(turn.memberResult);
+              }
+            }
           }
         }
+        if(!closed && !abortController?.signal.aborted && [...assigned.values()].includes(sessionName))
+          end(new RoleRunError("team-member-failed", undefined, sessionId));
       })().catch(error => {
         if (!closed && !abortController?.signal.aborted) end(error instanceof RoleRunError ? error : new RoleRunError("team-member-failed", undefined, sessionId));
         member.close();
@@ -234,7 +238,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         if (!first) return {};
         // Preserve the Lead's message and attach the original task input as data.
         return {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{
-          ...event.tool_input as object, message:(packet.message ?? "") + "\n\nTask context:\n" + formatTurn(think.context)
+          ...event.tool_input as object, message:(packet.message ?? "") + "\n\nTask context:\n" +
+            peerThinkingContext(think.context,join(options.workspace,"TASK.md"))
         }}};
       }]}
     ]}};
@@ -268,7 +273,6 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
     const turn = pending;
     pending = undefined;
     clearTimeout(turn?.peer?.timer);
-    clearTimeout(turn?.supplementTimer);
     return turn;
   }
 
@@ -316,11 +320,11 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           if (Array.isArray(event.message.content)) for (const block of event.message.content)
             if (block.type === "tool_result" && (block.is_error || failed)) assigned.delete(block.tool_use_id);
           if (event.origin?.kind === "peer") for (const [id,name] of assigned)
-            if (event.origin.name === name) {
+            if (nativePeerMembers(event.origin).some(member=>member.name === name)) {
               assigned.delete(id);
+              turn.memberResult=undefined;
               options.onLeadInput?.(event.uuid ?? id);
             }
-          for (const name of replyTimers.keys()) if (![...assigned.values()].includes(name)) clearReceipt(name);
         }
         // The resident Router may still be finishing an unsolicited native Lead
         // message when the next channel input is queued. Match the SDK result to
@@ -372,10 +376,6 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
             if (!bodies.some(body => body?.includes(reference))) continue;
             turn.supplements.delete(reference);
             supplement.onReceived?.();
-          }
-          if (!turn.supplements.size) {
-            clearTimeout(turn.supplementTimer);
-            turn.supplementTimer = undefined;
           }
         }
         if (event.type === "stream_event" && event.event.type === "content_block_delta" && turn.first === undefined) {
@@ -463,10 +463,6 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         if (event.num_turns === 0 && !event.result && event.structured_output === undefined &&
           (options.resume || event.origin?.kind === "task-notification")) continue;
         options.onLeadWaiting?.(!!(assigned.size || turn.dependencies.size || turn.nativeWakePending?.size));
-        if (assigned.size) {
-          for (const name of assigned.values()) expectReceipt(name);
-          continue;
-        }
         if (turn.dependencies.size || turn.nativeWakePending?.size) continue;
         const deniedTools = new Map<string, number>();
         for (const tool of turn.permissionDenials?.values() ?? []) deniedTools.set(tool, (deniedTools.get(tool) ?? 0) + 1);
@@ -478,17 +474,13 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           durationMs: performance.now() - turn.start, firstOutputMs: turn.first,
           usage: { inputTokens: event.usage.input_tokens, outputTokens: event.usage.output_tokens }
         };
+        if (assigned.size) {
+          turn.memberResult=result;
+          continue;
+        }
         if (turn.supplements?.size) {
           turn.supplementResult = result;
-          turn.supplementTimer ??= setTimeout(() => {
-            if (pending !== turn || !turn.supplements?.size) return;
-            const unknown = [...turn.supplements.values()].some(item => item.attempted);
-            take();
-            closed = new RoleRunError("peer-not-received", undefined, sessionId);
-            handle.close();
-            const previous = turn.supplementResult!;
-            turn.resolve(unknown ? { ...previous, supplementInterruption: "unknown-effect" } : previous);
-          }, nativePeerWaitMs);
+          // A queued native message can arrive in another SDK turn. Its delay is not a send failure.
           continue;
         }
         take();
@@ -502,7 +494,6 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         options.abortController?.signal.aborted ? undefined : providerAvailability(pending?.error), sessionId
       ));
     } finally {
-      for (const name of replyTimers.keys()) clearReceipt(name);
       for (const member of members) member.close();
       await Promise.all(drains);
       clearTimeout(standaloneDrain);
@@ -542,8 +533,6 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         supplements.delete(reference);
         if (refused) turn.supplementRefused = true;
         if (!supplements.size) {
-          clearTimeout(turn.supplementTimer);
-          turn.supplementTimer = undefined;
           if (turn.supplementResult) {
             take();
             turn.resolve(turn.supplementRefused
@@ -563,7 +552,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       };
     },
     receivePeer(reference: string | readonly string[], send: (publisher: AbortController, progress: PeerPublisherProgress) => Promise<void>, observe?: Observer,
-      waitMs = nativePeerWaitMs, stopOnReceipt?: symbol, receiptOnly = false, readyFirst = false): Promise<RoleResult> {
+      waitMs = 0, stopOnReceipt?: symbol, receiptOnly = false, readyFirst = false): Promise<RoleResult> {
       if (closed) return Promise.reject(closed);
       if (pending) return Promise.reject(new Error("A role turn is still running"));
       return new Promise<RoleResult>((resolve, reject) => {
@@ -598,7 +587,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
             submitted() {
               if (stage === "receipt") return;
               stage = "receipt";
-              waitFor();
+              clearTimeout(peer.timer);
+            },
+            failed(error) {
+              fail(error ?? new RoleRunError("peer-send-failed", undefined, sessionId));
             }
           });
         });
@@ -607,6 +599,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
     },
     initialization: () => handle.session.initializationResult(),
     isClosed: () => !!closed,
+    completion: () => done,
     async close() {
       closeNow();
       await done;
@@ -657,18 +650,24 @@ export async function runRole(options: RoleRunOptions, turn: Turn, onEvent?: Obs
   return finishRoleRun(async () => {
     if (!publisher) return runner.run(turn, onEvent);
     void runner.initialization().then(publisher.ready, () => {});
-    let sendId: string | undefined;
-    return await runner.run(turn, (event, readContext) => {
-      if (!sendId && event.type === "assistant" && !event.parent_tool_use_id) {
+    const sends=new Set<string>();
+    let submitted=false;
+    const result=await runner.run(turn, (event, readContext) => {
+      if (event.type === "assistant" && !event.parent_tool_use_id) {
         for (const block of event.message.content)
-          if (block.type === "tool_use" && block.name === "SendMessage") sendId ??= block.id;
+          if (block.type === "tool_use" && block.name === "SendMessage") sends.add(block.id);
       }
-      if (sendId && event.type === "user" && !event.parent_tool_use_id && Array.isArray(event.message.content) &&
-        event.message.content.some(block => block.type === "tool_result" && block.tool_use_id === sendId && !block.is_error)) {
-        const result = event.tool_use_result;
-        if (typeof result === "object" && result !== null && "success" in result && result.success === true) publisher.submitted();
+      if (event.type === "user" && !event.parent_tool_use_id && Array.isArray(event.message.content) &&
+        event.message.content.some(block => block.type === "tool_result" && sends.has(block.tool_use_id) && !block.is_error) &&
+        (event.tool_use_result as {success?:boolean}|undefined)?.success===true) {
+        submitted=true;
+        publisher.submitted();
       }
       onEvent?.(event, readContext);
     });
+    // The model may handle a native tool failure itself within the turn.
+    // Only the finished publisher with no successful send leaves no reply to await.
+    if(!submitted) publisher.failed(new RoleRunError(sends.size?"peer-send-failed":"peer-not-sent",undefined,result.sessionId));
+    return result;
   }, () => runner.closeAfterTurn(), onResult);
 }

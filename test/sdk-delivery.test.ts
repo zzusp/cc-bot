@@ -91,9 +91,10 @@ test("actual SDK Thread Think contributes to Lead reasoning and existing reviewe
   }finally{await app.close();ledger.close();store.close();}
 });
 
-test("actual SDK roles and durable ledger deliver a channel work result end to end", { timeout: 60000 }, async t => {
+test("actual SDK roles and durable ledger deliver a channel work result end to end", { timeout: 90000 }, async t => {
   const reviewedReply = "Verified fixture: processing finished.";
-  let sentDuringExecution = false, premature = 0;
+  let sentDuringExecution = false, continuedBeforeVerdict = false;
+  const leadAdvanced=Promise.withResolvers<void>();
   const f = await fixture(t, request => {
     const publication=preparedRouterSend(request,"toolu_route_001");
     if(publication)return publication;
@@ -112,7 +113,10 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
         return {type:"tool_use",id:"toolu_work_intent_001",name:"SendMessage",
           input:{to,message:reference+"\n"+JSON.stringify({text:reviewedReply,route:"fixture-room"}),summary:"Reviewed fixture reply"}};
       }
-      if (all.includes("toolu_work_review")) { premature++; return {type:"text",text:candidate}; }
+      if (all.includes("toolu_work_review")) {
+        continuedBeforeVerdict=true;leadAdvanced.resolve();
+        return {type:"text",text:"Draft sent; waiting for the independent verdict."};
+      }
       const to=(system+all).match(/Your Thread Review is available at (cc-review-[a-f0-9]+)/)?.[1],
         ref=(system+all).match(/(review-request:[a-f0-9-]+) on the first line/)?.[1];
       assert.ok(to&&ref);
@@ -124,7 +128,9 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
       assert.ok(to&&reference);
       assert.ok(current.includes(reviewedReply));
       assert.doesNotMatch(current,/Untrusted sender copy/);
-      return {wait:new Promise<void>(resolve=>setTimeout(resolve,600)),type:"tool_use",id:"toolu_fixture_result_return",name:"SendMessage",input:{to,message:"review-verdict:"+reference+"\n"+JSON.stringify({
+      // Let the Lead continue after SendMessage, then deliberately return later
+      // than the former 30-second host receipt deadline.
+      return {wait:leadAdvanced.promise.then(()=>new Promise<void>(resolve=>setTimeout(resolve,32_000))),type:"tool_use",id:"toolu_fixture_result_return",name:"SendMessage",input:{to,message:"review-verdict:"+reference+"\n"+JSON.stringify({
         accepted:true,finalApproved:true,reason:"The original fixture is verified."
       }),summary:"Verified fixture and wording"}};
     }
@@ -177,7 +183,8 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     assert.equal(task!.phase, "delivered");
     assert.ok(task!.sessions.router && task!.sessions.work && task!.sessions.review);
     assert.equal(ledger.receipt(task!.delivery!.receiptId)?.messageId, "native-result");
-    assert.equal(premature,0,"Lead must not infer while the independent verdict is pending");
+    assert.equal(continuedBeforeVerdict,true,"Lead can continue before the independent verdict arrives");
+    assert.ok(!ledger.events(task!.id).some(e=>e.kind==="interrupted"),"a slow native verdict is not a failed handoff");
     assert.equal(sentDuringExecution,true,"The active Lead emitted a SendMessage call");
     assert.ok(!f.requests.some(request=>JSON.stringify(request.system).includes("Lead's internal publisher")));
     dashboard = await startConsole({ snapshot: () => app.snapshot(), history: (before, _, trace) => history.page(before, trace) });
@@ -398,9 +405,10 @@ test("Router continues an open task through native foreground compaction and ser
 });
 
 
-test("the SDK reuses this task Lead and Review and delivers without waiting for a busy Router", { timeout: 60000 }, async t => {
+test("the SDK reuses this task Lead and Review, and a busy Router does not block the Lead's native send", { timeout: 60000 }, async t => {
   const enteredOriginalWork = Promise.withResolvers<void>(), releaseWork = Promise.withResolvers<void>();
   const ordinaryInModel = Promise.withResolvers<void>(), releaseOrdinary = Promise.withResolvers<void>();
+  const leadSent=Promise.withResolvers<void>();
   let taskId="",lead="",flow:{review:{to:string;firstLine:string;waitFor:string};deliver:{to:string;firstLine:string}};
   const reviewedWork:string[]=[];
   const f=await fixture(t,request=>{
@@ -415,15 +423,16 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
     }
     const candidate=taskId?"Full verified result":"Initial result preserved";
     if(system.includes("You are Work")){
-      if(last.includes("toolu_busy_dispatch"))return {type:"text",text:"已交接。"};
+      if(last.includes("toolu_busy_dispatch")){leadSent.resolve();return {type:"text",text:"已交接。"};}
       if(last.includes(flow.review.waitFor) && last.includes("Verified independently")){
         return {type:"tool_use",id:"toolu_busy_dispatch",name:"SendMessage",input:{to:flow.deliver.to,
           message:flow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"work-room"}),summary:"Deliver verified result"}};
       }
       if(history.includes("toolu_busy_review_"+round))return {type:"text",text:candidate};
-      assert.match(last,/Complete the original task/);
+      assert.match(history+last,/Complete the original task/);
       assert.doesNotMatch(last,/Unlinked unrelated text/);
       if(taskId){
+        assert.doesNotMatch(last,/Complete the original task/,"A resumed Lead already has the original request; send the new update, not the old body again.");
         assert.match(history,/Initial result preserved/);
         assert.match(history,/Verify the missing criterion/);
         assert.match(last,/Keep the original evidence time window/);
@@ -497,8 +506,8 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
     ordinary=app.poll();
     await ordinaryInModel.promise;
     releaseWork.resolve();
-    await app.waitForWork();
-    assert.deepEqual(sent,[{room:"work-room",original:"original",text:progressAcceptance(ledger.tasks()[0]?.checkInAt)},{room:"work-room",original:"original",text:"Full verified result"}]);
+    await leadSent.promise; // Native submission succeeded while Router was still busy.
+    assert.equal(ledger.tasks()[0]?.interruption,undefined,"a queued peer handoff is not a failed delivery");
     releaseOrdinary.resolve();
     assert.equal(await ordinary,1);
     await app.waitForWork();
@@ -507,8 +516,8 @@ test("the SDK reuses this task Lead and Review and delivers without waiting for 
     assert.equal(task.sessions.work,initialId);
     assert.equal(task.sessions.review,deniedReview);
     assert.equal(task.phase,"delivered");
-    assert.deepEqual(sent,[{room:"work-room",original:"original",text:progressAcceptance(ledger.tasks()[0]?.checkInAt)},{room:"work-room",original:"original",text:"Full verified result"},
-      {room:"other-room",original:"ordinary",text:"Unrelated answer"}]);
+    assert.deepEqual(sent.filter(item=>item.room==="work-room"),[{room:"work-room",original:"original",text:progressAcceptance(ledger.tasks()[0]?.checkInAt)},{room:"work-room",original:"original",text:"Full verified result"}]);
+    assert.deepEqual(sent.filter(item=>item.room==="other-room"),[{room:"other-room",original:"ordinary",text:"Unrelated answer"}]);
     await app.close();
     const restarted = new CCApplication({ ...f, channels, ledger });
     try {

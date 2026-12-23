@@ -775,8 +775,10 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
       assert.ok(leadFile&&reviewFile);
       await appendFile(leadFile,JSON.stringify({sessionId:originalLead,type:"assistant",timestamp:old,message:{content:[{type:"tool_use",name:"SendMessage",input:{to:target,message:packet}}]}})+"\n");
       await appendFile(reviewFile,[
-        {sessionId:reviewSession,type:"user",timestamp:old,origin:{kind:"peer",body:packet},message:{role:"user",content:"Saved original draft"}},
-        {sessionId:reviewSession,type:"user",timestamp:old,origin:{kind:"peer",body:packet.replace(candidate,"Wrong unmatched draft")},message:{role:"user",content:"Unmatched draft"}}
+        {sessionId:reviewSession,type:"user",timestamp:old,origin:{kind:"peer",members:[
+          {name:"cc-lead-fixture",body:packet},
+          {name:"cc-lead-fixture",body:packet.replace(candidate,"Wrong unmatched draft")}
+        ]},message:{role:"user",content:"Saved original draft and unmatched draft in one native delivery"}}
       ].map(x=>JSON.stringify(x)).join("\n")+"\n");
     }
     ledger.record(task.id,{kind:"work-complete",id:workId,sessionId:originalLead,result:empty?"":candidate,reviewOwner:"lead",at:old});

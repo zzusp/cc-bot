@@ -1,4 +1,5 @@
 import { workCompletion } from "../work-result.ts";
+import { nativePeerBodies } from "../native-peer.ts";
 import { createHash } from "node:crypto";
 import { open, readdir, lstat } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ type Detail = {
 };
 type NativeRow = {
   uuid?: string; type?: string; sessionId?: string; timestamp?: string; isSidechain?: boolean;
-  origin?: {kind?:string; body?:string; verifiedLocal?:boolean};
+  origin?: {kind?:string; body?:string; members?:readonly {body?:string;name?:string;from?:string}[]; verifiedLocal?:boolean};
   message?: { stop_reason?: string; content?: string | {type: string; text?: string; id?: string; name?: string; tool_use_id?: string; is_error?: boolean; input?: unknown; content?: unknown}[] };
 };
 const entity = (s: string) => s.replace(/&(amp|lt|gt);/g, (_, key: "amp"|"lt"|"gt") => ({ amp: "&", lt: "<", gt: ">" })[key]);
@@ -119,14 +120,16 @@ export async function nativeSavedReviewDraft(dataDir:string, leadId:string, revi
         sent.add(input.message);
     }
   for(const row of review.reverse()){
-    const body=row.origin?.body;
-    if(row.type!=="user" || row.origin?.kind!=="peer" || !body?.startsWith(reference) || !sent.has(body))continue;
-    try {
-      const packet=JSON.parse(body.slice(reference.length)) as {candidate?:string;evidence?:string};
-      if(typeof packet.candidate==="string"&&packet.candidate.trim()) return {
-        candidate:packet.candidate, receiptEntry:row.uuid, ...(typeof packet.evidence==="string"&&{evidence:packet.evidence})
-      };
-    } catch {}
+    if(row.type!=="user" || row.origin?.kind!=="peer")continue;
+    for(const body of nativePeerBodies(row.origin).slice().reverse()) {
+      if(!body?.startsWith(reference) || !sent.has(body)) continue;
+      try {
+        const packet=JSON.parse(body.slice(reference.length)) as {candidate?:string;evidence?:string};
+        if(typeof packet.candidate==="string"&&packet.candidate.trim()) return {
+          candidate:packet.candidate, receiptEntry:row.uuid, ...(typeof packet.evidence==="string"&&{evidence:packet.evidence})
+        };
+      } catch {}
+    }
   }
 }
 

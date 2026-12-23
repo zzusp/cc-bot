@@ -414,6 +414,11 @@ test("native peer messaging Think investigates during Lead work and resumes the 
     if(system.includes("You are Think, the independent thinking member")){
       assert.ok(history.includes("original-request-"+phase),history.slice(-1000));
       assert.ok(history.includes("business-background-"+phase));
+      const latest=JSON.stringify(body.messages.at(-1));
+      if(latest.includes("Analyze the motivation and alternatives")) {
+        assert.ok(latest.includes("Task record location:"));
+        assert.doesNotMatch(latest,/<turn>|<current_facts>|<history>/);
+      }
       if(phase===2 && history.includes("original-request-1")) resumed=true;
       const readId="toolu_think_read_"+phase, sendId="toolu_think_result_"+phase;
       if(history.includes(sendId)) return {type:"text",text:"Advisory findings sent"};
@@ -762,4 +767,50 @@ test("resumed reviewer receives the current return address", {timeout:60000}, as
     assert.ok(system.includes(address));
     if(address==="current-review-address")assert.doesNotMatch(system,/prior-review-address/);
   }
+});
+
+test("native message observation accepts every SDK member in a grouped event", async ()=>{
+  const {nativePeerMembers,nativePeerBodies}=await import("../src/native-peer.ts");
+  const first={name:"Lead A",from:"a",body:"lead-dispatch:a\n原文 A"};
+  const second={name:"Lead B",from:"b",body:"lead-dispatch:b\n原文 B"};
+  assert.deepEqual(nativePeerMembers(first),[first]);
+  const grouped={kind:"peer",members:[first,second]};
+  assert.deepEqual(nativePeerMembers(grouped),[first,second]);
+  assert.deepEqual(nativePeerBodies(grouped),[first.body,second.body]);
+});
+
+test("two native peers can send while the Router is busy and both bodies are received", {timeout:45000}, async t=>{
+  const busy=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  const seen:string[]=[];
+  const routerName="cc-batch-router-"+process.pid;
+  const f=await fixture(t, request=>{
+    const last=JSON.stringify(request.messages.at(-1));
+    const all=JSON.stringify(request.messages);
+    if(last.includes("Send peer A") || last.includes("Send peer B")) {
+      const letter=last.includes("Send peer A")?"A":"B";
+      return {type:"tool_use",id:"toolu_peer_"+letter,name:"SendMessage",
+        input:{to:routerName,message:"batch-native-"+letter,summary:"Native peer batch"}};
+    }
+    if(last.includes("toolu_peer_A")||last.includes("toolu_peer_B"))return {type:"text",text:"Sent"};
+    if(last.includes("Keep Router busy")){busy.resolve();return {type:"text",text:"Original result",wait:release.promise};}
+    if(all.includes("batch-native-A")||all.includes("batch-native-B")) return {type:"text",text:"Received"};
+    return {type:"text",text:"Ready"};
+  },{skipThreadPublisher:true});
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const {nativePeerBodies}=await import("../src/native-peer.ts");
+  const router=openRoleRunner({...f,role:"router",sessionName:routerName},event=>{
+    if(event.origin?.kind==="peer")for(const body of nativePeerBodies(event.origin))if(body)seen.push(body);
+  });
+  const a=openRoleRunner({...f,role:"work",sessionName:"cc-batch-a-"+process.pid});
+  const b=openRoleRunner({...f,role:"work",sessionName:"cc-batch-b-"+process.pid});
+  try {
+    await router.run({objective:"Initialize Router",message:"Router ready"});
+    const original=router.run({objective:"Keep Router busy",message:"Keep Router busy"});
+    await busy.promise;
+    await Promise.all([a.run({objective:"Send peer A",message:"Send peer A"}),b.run({objective:"Send peer B",message:"Send peer B"})]);
+    release.resolve();
+    assert.equal((await original).text,"Original result");
+    await router.run({objective:"Next user message",message:"New user message"});
+    assert.deepEqual(seen.filter(x=>x.startsWith("batch-native-")).sort(),["batch-native-A","batch-native-B"]);
+  } finally {release.resolve();await Promise.all([router.close(),a.close(),b.close()]);}
 });
