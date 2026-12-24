@@ -19,8 +19,8 @@ class FeishuError extends Error {
   readonly status: number;
   readonly code?: number;
 
-  constructor(status: number, code?: number) {
-    super(`Feishu HTTP ${status}${code === undefined ? "" : ` / API ${code}`}`);
+  constructor(status: number, code?: number, detail?: string) {
+    super(`Feishu HTTP ${status}${code === undefined ? "" : ` / API ${code}`}${detail ? `: ${detail}` : ""}`);
     this.status = status;
     this.code = code;
   }
@@ -195,7 +195,7 @@ export class FeishuChannel implements ChannelAdapter {
     const response = await this.#request(path, init);
     const result = fields(await response.json());
     if (!response.ok || result.code !== 0) throw new FeishuError(response.status,
-      typeof result.code === "number" ? result.code : undefined);
+      typeof result.code === "number" ? result.code : undefined, text(result.msg, result.message));
     return fields(result.data);
   }
 
@@ -281,7 +281,11 @@ export class FeishuChannel implements ChannelAdapter {
   async receiveResource({ messageId, attachment }: ReceiveResource): Promise<Uint8Array> {
     const type = attachment.kind === "image" ? "image" : "file";
     const response = await this.#request(`/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(attachment.id)}?type=${type}`);
-    if (!response.ok || response.headers.get("content-type")?.includes("application/json")) throw new FeishuError(response.status);
+    if (!response.ok || response.headers.get("content-type")?.includes("application/json")) {
+      const result = fields(await response.json().catch(() => undefined));
+      throw new FeishuError(response.status, typeof result.code === "number" ? result.code : undefined,
+        text(result.msg, result.message));
+    }
     return new Uint8Array(await response.arrayBuffer());
   }
 }

@@ -63,3 +63,7 @@ An operator can set `CC_BOT_CHANNEL_EXTENSION` to an absolute path to a trusted,
 A receive-only extension omits `adapter.send`. Its incoming messages still reach the Router and Lead normally. The operator can describe the authorized platform workflow and installed Skills in Bot settings. The Lead handles that workflow; channel delivery receipts are not generated for direct platform actions. Receive-only channels cannot be configured as outbound assistance destinations.
 
 An ingress extension can also set `adapter.localOnly: true` to keep Router messages in its local conversation. The gateway stores these messages locally without calling a provider transport. Local receipts are distinct from task delivery and cannot be used as external assistance destinations.
+
+### Feishu message resources
+
+For images and files sent by users, CC Bot downloads the resource through Feishu's `GET /im/v1/messages/:message_id/resources/:file_key` API. The Feishu application must have a published version with a message-read scope (`im:message` or `im:message:readonly`) in addition to the event subscription scope used to receive private messages. The narrower receive-event scope alone can deliver the message while still denying resource downloads. When Feishu rejects a resource request, the stored attachment receipt preserves the HTTP/API error detail for diagnosis.

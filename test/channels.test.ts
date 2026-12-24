@@ -256,6 +256,18 @@ test("Feishu falls back only for a missing reply target, refreshes history and d
     attachment: { id: "image-a", kind: "image" } }), new Uint8Array([5, 6]));
 });
 
+test("Feishu resource failures preserve the provider error code and message", async () => {
+  const adapter = new FeishuChannel({ appId: "sample-app", appSecret: "example-app-secret",
+    fetch: (async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes("/auth/")) return Response.json({ code: 0, tenant_access_token: "example-token", expire: 7200 });
+      return Response.json({ code: 230001, msg: "permission denied for message resource" }, { status: 403 });
+    }) as typeof fetch
+  });
+  await assert.rejects(adapter.receiveResource({ channel: "feishu", conversationId: "private-chat", messageId: "message-a",
+    attachment: { id: "img-user", kind: "image" } }), /Feishu HTTP 403 \/ API 230001: permission denied/);
+});
+
 test("a quote outside the selected conversation becomes a plain send to that destination", async () => {
   const receipts: (string | undefined)[] = [];
   const store = new ChannelStore(":memory:");

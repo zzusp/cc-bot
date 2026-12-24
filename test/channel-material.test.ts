@@ -87,6 +87,7 @@ test("a failed provider download is not reported as a failed local write or a re
   const failed = await gateway.materializeResource(source, workInput);
   assert.equal(failed?.state, "download-failed");
   assert.equal(failed?.state === "download-failed" && failed.reason, "provider");
+  assert.equal(failed?.state === "download-failed" && failed.detail, "provider unavailable");
   assert.equal(failed && ("path" in failed), false);
 
   providerFails = false;

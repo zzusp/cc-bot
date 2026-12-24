@@ -315,8 +315,9 @@ export class ChannelGateway {
           channel: source.channel, conversationId: source.conversationId, messageId: source.messageId,
           attachment: base.attachment
         });
-      } catch {
-        receipt = { ...base, state: "download-failed", reason: "provider", at: Date.now() };
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? error.message.slice(0, 500) : undefined;
+        receipt = { ...base, state: "download-failed", reason: "provider", ...(detail ? { detail } : {}), at: Date.now() };
         this.store.recordResource(key, receipt);
         return receipt;
       }

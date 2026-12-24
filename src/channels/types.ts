@@ -129,7 +129,7 @@ export interface ReceivedAttachment {
 export type AttachmentReceipt = ReceivedAttachment & (
   | { state: "received" }
   | { state: "downloaded"; path: string; bytes: number; at: number }
-  | { state: "download-failed"; reason: "unavailable" | "provider"; at: number }
+  | { state: "download-failed"; reason: "unavailable" | "provider"; detail?: string; at: number }
   | { state: "store-failed"; bytes: number; at: number }
 );
 
