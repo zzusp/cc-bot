@@ -76,7 +76,7 @@ export interface MessageTiming {durationMs?: number; startedAt?: string; modelWa
 export interface Message {
   messageVersion?: number;
   transient?: boolean;
-  id: string; role: 'user' | 'assistant' | 'tool'; text: string; createdAt?: string;
+  id: string; role: 'user' | 'assistant' | 'tool'; text: string; createdAt?: string; originAt?: string; originTimeMissing?: true;
   status?: string; senderName?: string; requestId?: string; taskIds?: string[]; originLabel?: string;
   attachments?: { name: string; mediaType: string; bytes: number }[];
   failure?: {reason: string; code?: string};

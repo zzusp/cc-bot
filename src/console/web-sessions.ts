@@ -12,7 +12,7 @@ const readBytes = 2 * 1024 * 1024;
 const toolCallLookback = 64 * 1024;
 type Detail = {
   id: string; role: "user" | "assistant" | "tool"; text: string; createdAt?: string;
-  kind?: string; toolName?: string; callId?: string; isError?: boolean;
+  kind?: string; toolName?: string; callId?: string; isError?: boolean; originAt?: string; originTimeMissing?: true;
   requestId?: string; nativeTool?: true; originLabel?: string; nativeSessionId?: string; status?: "stop";
   source?: { sessionId: string; entryId: string; callId: string };
   detailState?: "not-recorded" | "empty" | "withheld";
@@ -269,21 +269,36 @@ function nativeLeadInputs(row:NativeRow,secrets:readonly string[]):Detail[] {
 /** Project a consumed Router queue message so the Router transcript reflects
  * what it actually received and processed. Enqueued commands are intentionally
  * omitted because the consumed remove record is the authoritative timestamp. */
-function nativeRouterInputs(row:NativeRow,secrets:readonly string[]):Detail[] {
+function nativeRouterInputs(row:NativeRow,secrets:readonly string[], resolveOrigin?: (value: RouterOrigin) => string):Detail[] {
   if (row.type !== "queue-operation" || row.operation !== "remove" || row.reason === "cancelled" || !row.content) return [];
   const message = /<message>([\s\S]*?)<\/message>/.exec(row.content)?.[1];
   if (!message) return [];
   let text = safeText(entity(message));
   for (const secret of secrets) if (secret.length >= 8) text = text.replaceAll(secret, "[redacted]");
   if (!text) return [];
+  let originAt: string | undefined;
+  let hasChannelSource = false;
+  let originLabel: string | undefined;
+  const reference = /<reference>Original channel request: ([\s\S]*?)<\/reference>/.exec(row.content)?.[1];
+  if (reference) {
+    try {
+      const value = JSON.parse(entity(reference)) as { source?: unknown; occurredAt?: unknown };
+      const origin = channelOrigin(value.source);
+      hasChannelSource = !!origin;
+      if (origin && resolveOrigin) originLabel = resolveOrigin(origin);
+      if (typeof value.occurredAt === "number" && Number.isFinite(value.occurredAt)) originAt = new Date(value.occurredAt).toISOString();
+    } catch {}
+  }
   const id = "router-input:" + createHash("sha256").update(JSON.stringify([row.sessionId, row.content])).digest("hex");
-  return [{ id, role: "user", kind: "router-input", text, createdAt: row.timestamp, nativeSessionId: row.sessionId }];
+  return [{ id, role: "user", kind: "router-input", text, createdAt: row.timestamp, nativeSessionId: row.sessionId,
+    ...(originLabel && { originLabel }),
+    ...(hasChannelSource && (originAt ? { originAt } : { originTimeMissing: true })) }];
 }
 
 function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls: Map<string, {name: string; protected: boolean}>, secrets: readonly string[], resolveOrigin?: (value: RouterOrigin) => string): Detail[] {
   const createdAt = row.timestamp;
   if(role==="work"){const inputs=nativeLeadInputs(row,secrets);if(inputs.length)return inputs;}
-  if(role==="router"){const inputs=nativeRouterInputs(row,secrets);if(inputs.length)return inputs;}
+  if(role==="router"){const inputs=nativeRouterInputs(row,secrets,resolveOrigin);if(inputs.length)return inputs;}
   const originLabel = (value?: RouterOrigin) => role === "router" && resolveOrigin
     ? { originLabel: value ? resolveOrigin(value) : "来源未记录" } : {};
   if (!row.uuid || row.isSidechain || !row.message) return [];
