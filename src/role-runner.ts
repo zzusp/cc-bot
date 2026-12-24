@@ -68,6 +68,16 @@ const providerAvailability = (error: string | undefined, status?: number | null)
     error === "authentication_failed" || error === "model_not_found" || error === "server_error" || error === "overloaded") return "unavailable" as const;
 };
 
+/**
+ * The SDK can surface a failed automatic compaction as a synthetic provider
+ * error instead of an ordinary HTTP 400. Keep this classification narrow and
+ * expose it to the host so a resident Router can be reopened with its ledger
+ * and transcript intact.
+ */
+export const isCompactionFailure = (error?: string, detail?: string) =>
+  /(?:automatic compaction failed|summarization produced (?:an )?empty response|prompt is too long|context\s+(?:window|length|overflow)|\binvalid_request\b)/iu
+    .test([error, detail].filter(Boolean).join(" "));
+
 const nativeSessionReadyMs = 30_000;
 const maxStandaloneDrainMs = 15 * 60_000;
 
@@ -455,7 +465,9 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           const status = event.subtype === "success" ? event.api_error_status : undefined;
           const cancelled = event.terminal_reason === "aborted_streaming" || event.terminal_reason === "aborted_tools";
           const availability = cancelled ? undefined : providerAvailability(turn.error, status);
-          const code = cancelled ? "session-cancelled" : status === 400 && !availability ? "http-400" : (status != null && (!turn.error || turn.error === "unknown") ? "http-" + status : turn.error ?? event.subtype);
+          const detail = [event.subtype, event.stop_reason, event.terminal_reason].filter(Boolean).join(" ");
+          const code = cancelled ? "session-cancelled" : isCompactionFailure(turn.error, detail) ? "compaction-failed" :
+            status === 400 && !availability ? "http-400" : (status != null && (!turn.error || turn.error === "unknown") ? "http-" + status : turn.error ?? event.subtype);
           take();
           rejectTurn(turn, new RoleRunError(code, availability, event.session_id));
           continue;

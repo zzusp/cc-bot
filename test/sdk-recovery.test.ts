@@ -6,6 +6,13 @@ import { openConversation } from "../src/conversation.ts";
 import { fixture } from "./sdk-fixture.ts";
 
 describe("Native SDK recovery", { concurrency: 2 }, () => {
+test("classifies empty automatic compaction responses as Router session failures", async () => {
+  const { isCompactionFailure } = await import("../src/role-runner.ts");
+  assert.equal(isCompactionFailure("invalid_request", "synthetic provider error"), true);
+  assert.equal(isCompactionFailure("Prompt is too long; automatic compaction failed"), true);
+  assert.equal(isCompactionFailure("authentication_failed"), false);
+});
+
 test("a cancelled native Work process resumes its existing session and committed context", { timeout: 60000 }, async (t) => {
   const fact = "committed-work-result-6v3";
   const f = await fixture(t, (_, n) => ({ type: "text", text: n === 1 ? fact : "Recovered", hold: n === 2 }));

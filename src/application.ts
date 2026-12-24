@@ -438,6 +438,8 @@ const wasRefused = (error: unknown) => error instanceof RoleRunError && error.co
 const requestRejectedCode = "http-400";
 const requestRejected = (error: unknown) => error instanceof RoleRunError && error.code === requestRejectedCode;
 const requestStopped = (error: unknown) => wasRefused(error) || requestRejected(error);
+const routerSessionFailure = (error: unknown) => requestStopped(error) || error instanceof RoleRunError && error.code === "compaction-failed";
+const compactionFailed = (error: unknown) => error instanceof RoleRunError && error.code === "compaction-failed";
 class ReplyDraftRejected extends RoleRunError {
   readonly finding: string;
   readonly draft?: string;
@@ -713,6 +715,7 @@ export class CCApplication {
       const inputs = await Promise.all(batch.map(entry => Promise.all([this.#readMissingQuote(entry), this.#routerTurnImages(entry)] as const)));
       const context = batch.length > 1 ? batch.map((entry, i) => this.#routeContext(entry, ...inputs[i]!)) : undefined;
       const planned = context ? await this.#planBatch(batch, context).catch(error => {
+        if (compactionFailed(error)) return undefined;
         if (!requestStopped(error)) throw error;
         this.#recordSourceFailure(batch, error);
         return undefined;
@@ -735,6 +738,7 @@ export class CCApplication {
           if (planned) applied.push({ entry, position: index + 1 });
         } catch (error) {
           if (error instanceof RoleRunError && error.code === "stale-reply-review") continue;
+          if (compactionFailed(error)) continue;
           if (!requestStopped(error) && !replyReviewRejected(error)) throw error;
           this.#recordSourceFailure([entry], error, "router");
           continue;
@@ -780,6 +784,12 @@ export class CCApplication {
         }
         if (requestStopped(error)) {
           this.#recordSourceFailure([entry], error, "control");
+          const reset = this.#routerTurn.then(() =>
+            intent.routerSessionId && intent.routerSessionId === this.#routerId ? this.#closeRouter(true) : undefined);
+          this.#routerTurn = reset.catch(() => {});
+          return reset;
+        }
+        if (compactionFailed(error)) {
           const reset = this.#routerTurn.then(() =>
             intent.routerSessionId && intent.routerSessionId === this.#routerId ? this.#closeRouter(true) : undefined);
           this.#routerTurn = reset.catch(() => {});
@@ -4865,6 +4875,7 @@ export class CCApplication {
       if (await this.#routeEntry(entry, undefined, undefined, context)) this.channels.acknowledge([entry.sequence]);
     } catch (error) {
       if (error instanceof RoleRunError && error.code === "stale-reply-review") return;
+      if (compactionFailed(error)) return;
       if (!replyReviewRejected(error) && !requestStopped(error)) throw error;
       this.#recordSourceFailure([entry], error, "router");
     }
@@ -5815,7 +5826,7 @@ export class CCApplication {
         ...scope, state: relayed ? "completed" : "failed",
         ...(!relayed && (code === "peer-not-sent" || code === "peer-send-failed") ? { code } : {})
       });
-      if (role === "router") await this.#closeRouter(requestStopped(error));
+      if (role === "router") await this.#closeRouter(routerSessionFailure(error));
       if (!relayed && error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
     } finally {
