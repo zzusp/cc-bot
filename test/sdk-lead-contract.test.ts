@@ -916,12 +916,12 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
       const n=all.includes("toolu_two_handoff_0")?1:0;
       if(last.includes("Reviewed assistance "+n)){
         return {type:"tool_use",id:"toolu_two_handoff_"+n,name:"SendMessage",input:{to:handoff.deliver.to,
-          message:handoff.deliver.firstLine+"\n"+JSON.stringify({text:texts[n],route:"assist",disposition:{action:"assist"}}),summary:"Send the approved assistance"}};
+          message:handoff.deliver.firstLine+"\n"+JSON.stringify({text:texts[n],route:n===0?"alice-dm":"assist",disposition:{action:"assist"}}),summary:"Send the approved assistance"}};
       }
       if(all.includes("toolu_two_review_"+n))return pendingReviewOutput("toolu_two_wait_"+n);
       return {type:"tool_use",id:"toolu_two_review_"+n,name:"SendMessage",input:{to:handoff.review.to,
         message:handoff.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:texts[n]},candidate:texts[n],route:"assist",evidence:"The missing fixture data is task-scoped.",disposition:{action:"assist",assistance:{
-          text:texts[n],recipientName:n && !reachable?"Unknown fixture person":names[n],privateOnly:true,channelId:"helper",nextStep:"Confirm the timestamp",checkAt,
+          text:texts[n],...(n===0?{recipientRef:"alice"}:{recipientName:n && !reachable?"Unknown fixture person":names[n]}),privateOnly:true,channelId:"helper",nextStep:"Confirm the timestamp",checkAt,
         }}}),summary:"Review this specific assistance"}};
     }
     if(last.includes("<cross-session-message")||last.includes("toolu_two_assign")||last.includes("Structured output provided successfully"))
@@ -944,6 +944,10 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
   ]});
   const app=new CCApplication({...f,channels,ledger});
   try {
+    // The explicit Lead route is the only address needed for the first
+    // assistance.  The recipient id is intentionally carried directly to
+    // exercise the native handoff shape used by older sessions.
+    channels.receive({channel:"helper",conversationId:"alice-dm",messageId:"helper-anchor",senderId:"alice",senderName:"Alice",occurredAt:Date.now(),text:"Earlier contact message.",kind:"message",revision:"1"});
     channels.receive({...source,senderId:"owner",occurredAt:Date.now(),text:"Check the fixture timestamp.",kind:"message",revision:"1"});
     await app.poll();
     await app.waitForWork();

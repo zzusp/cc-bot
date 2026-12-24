@@ -50,7 +50,9 @@ type ReplyBody = string | {text:string; outline?:ReplyOutline};
 
 type Assistance = {
   outline?: ReplyOutline;
-  recipientRef?: SourceRef;
+  // Native Lead handoffs from older sessions may carry the provider recipient
+  // id directly.  Keep accepting the canonical source reference as well.
+  recipientRef?: SourceRef | string;
   accountHolderAuthorization?: boolean;
   recipientName?: string;
   channelId?: string;
@@ -3151,8 +3153,15 @@ export class CCApplication {
       if (!request.recipientRef && !request.recipientName && !request.privateOnly) return {channel,conversationId};
       // The conversation is already selected by Lead. Resolve only the recipient
       // within that conversation, not another route in the source task.
-      const ref = request.recipientRef;
+      const ref = typeof request.recipientRef === "string" ? undefined : request.recipientRef;
+      const directRecipientId = typeof request.recipientRef === "string" ? request.recipientRef.trim() : undefined;
+      // The Lead has already selected the exact conversation.  Use an explicit
+      // provider id as-is instead of resolving the person again through the
+      // original task conversation.
+      if (directRecipientId) return {channel,conversationId,recipientId:directRecipientId};
       const observed = ref && this.#observedRecipient(ref);
+      if (ref?.channel === channel && ref.conversationId === conversationId && observed?.senderId)
+        return {channel,conversationId,recipientId:observed.senderId};
       const name = (request.recipientName ?? observed?.senderName)?.normalize("NFKC").trim();
       const peerId = ref?.channel === channel ? observed?.senderId : undefined;
       const people = new Set(this.channels.store.conversationMessages(channel,conversationId,0,100).items
@@ -3212,7 +3221,7 @@ export class CCApplication {
         if (direct?.conversationId === conversationId) return direct;
       }
     };
-    if (request.recipientRef) {
+    if (request.recipientRef && typeof request.recipientRef !== "string") {
       const ref = request.recipientRef;
       if (!task.sources.some(scope => inConversation(scope, ref)) || !this.channels.hasAdapter(ref.channel)) return;
       const stored = store.message(ref.channel, ref.conversationId, ref.messageId, true);
