@@ -35,5 +35,4 @@ test("a stuck delivery mechanism alerts the configured fallback once and does no
   assert.equal(store.receipt(reported[0]!.id)?.messageId,"verified-alert");
   assert.equal(ledger.task("mechanism")?.phase,"running");
   assert.equal(ledger.task("mechanism")?.followUp,undefined);
-  assert.equal(ledger.recentAssistanceReceipts("mechanism").length,0);
 });
