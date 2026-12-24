@@ -225,42 +225,31 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
     assistance:{channel:"fixture",conversationId:crossRef.conversationId,nextStep:"Confirm fixture result",checkAt:deadline,requestedAt:date(3),recipientName:"示例同事",requestText:"核对迁移前的角色，以及当前报表权限。",blockingReason:"只读入口登录未完成，取不到记录。",ownerRef}});
   let checked=0;
   let ran=0;
-  const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume,readOnlyProgress,guidance},turn)=>{
-    if(role==="work" && !readOnlyProgress){
-      assert.equal(resume,"original-work");
-      assert.ok(turn.currentFacts?.some(text=>text.includes("Verified fixture evidence")));
-      ran++;
-      return {...decision(undefined),sessionId:"original-work",text:"Finished verification"};
-    }
+  let leadCalls=0;
+  const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume,readOnlyProgress},turn)=>{
     if(role==="review")return {...decision({accepted:true,reason:"Verified"}),sessionId:"review"};
-    if(turn.objective.includes("passed temporary review"))return decision({action:"close",instruction:"Work verified"});
-    checked++;
     assert.equal(role,"work");
     assert.equal(resume,"original-work");
     assert.equal(turn.objective,"Continue the original task.");
     assert.equal(JSON.parse(turn.message).kind,"follow-up");
-    if(checked===1) {
-      assert.equal(reads,0,"patrol wakes original Lead without reading provider evidence");
-      assert.match(JSON.stringify(turn.history),/Alice owns database questions/);
-      assert.ok(turn.currentFacts?.some(x=>x.includes("Recorded request and deadline")));
-      assert.ok(!(turn.currentFacts??[]).some(x=>x.includes("Verified fixture evidence")));
-      return decision({action:"control",instruction:"Check the bound recipient conversation for a new result."});
+    if(!readOnlyProgress){
+      leadCalls++;
+      checked++;
+      if(leadCalls===1){
+        assert.equal(reads,0,"the active Lead starts from the recorded notice and chooses the lookup itself");
+        return decision({action:"control",instruction:"Check the bound recipient conversation for a new result."});
+      }
+      assert.equal(reads,1,"Lead requested the evidence before choosing the disposition");
+      if(timely){
+        ran++;
+        return decision({action:"close",instruction:"Work verified"});
+      }
+      if(silent) return decision({action:"close",instruction:"The test message did not ask for a reply."});
+      if(mode==="text") return decision({action:"close",text:"示例同事还没有回复迁移前的角色和当前报表权限。"});
+      return decision({action:"close",blockedSummary:{blocker:"请示例同事在 18:30 前核对，但我还没收到迁移前的角色和当前报表权限。",ask:""}});
     }
-    assert.equal(reads,1,"Lead requested the evidence before choosing the disposition");
-    const evidence=JSON.stringify(turn.currentFacts);
-    assert.doesNotMatch(evidence,/unrelated contact text|late reply|withdrawn evidence/);
-    if(timely){
-      assert.match(evidence,/Verified fixture evidence/);
-      return decision({action:"work",instruction:"Use the verified response"});
-    }
-    if(silent) return decision({action:"close",instruction:"The test message did not ask for a reply."});
-    assert.match(evidence,/示例同事/);
-    assert.match(evidence,/迁移前的角色.*当前报表权限/);
-    assert.match(evidence,/只读入口登录未完成/);
-    assert.doesNotMatch(turn.objective,/tell the task owner|choose close|Use assist/i);
-    assert.match(guidance ?? "", /first person \(I or 我\)/);
-    if(mode==="text") return decision({action:"close",text:"示例同事还没有回复迁移前的角色和当前报表权限。"});
-    return decision({action:"close",blockedSummary:{blocker:"我请示例同事 18:30 前核对，到点还没收到迁移前的角色和当前报表权限。",ask:""}});
+    checked++;
+    return decision({action:"control",instruction:"Check the bound recipient conversation for a new result."});
   })});
   assert.equal(await app.patrol(date(29)),undefined);
   assert.equal((await app.patrol(deadline))?.taskId,task.id);

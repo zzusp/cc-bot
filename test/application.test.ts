@@ -127,7 +127,7 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
     if(options.role==="router") return result("router","",turn.message===start ? {
       action:"work",title:"Verify official login",instruction:staleApproach,operationGoal:"verified"
     } : {action:"work",taskId,instruction:"Check the existing authenticated client; do not initiate login.",operationGoal:"verified"});
-    if(options.readOnlyProgress && turn.message.includes('"kind":"follow-up"') && turn.message.includes('"kind":"person"')) {
+    if(turn.message.includes('"kind":"follow-up"') && turn.message.includes('"kind":"person"')) {
       assert.equal(turn.objective,"Continue the original task.");
       assert.equal(verifyCalls,0);
       return result("lead","",{action:"close",blockedSummary:{blocker:"这轮确认的等待时间到了，我还没验到登录成功。",ask:""}});

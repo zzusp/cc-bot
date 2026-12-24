@@ -1072,7 +1072,7 @@ export class CCApplication {
     }), at);
   }
 
-  async #askTaskLead(task: Task, turn: Turn, traceId: string, savedResultNeedsReview = false, lookupCompleted = false, initializeLead = false): Promise<Decision | undefined> {
+  async #askTaskLead(task: Task, turn: Turn, traceId: string, savedResultNeedsReview = false, lookupCompleted = false, initializeLead = false, activeLead = false): Promise<Decision | undefined> {
     let decision: Decision | undefined;
     let failure: unknown;
     await this.#trackWork(task.id, async () => {
@@ -1092,7 +1092,7 @@ export class CCApplication {
           }
         }) : undefined;
         const result=checked?.lead ?? await this.#role("work",{...turn,task:task.id},{
-          taskId:task.id,traceId,resume:current.sessions.work,ledgerReminder:true,readOnlyProgress:true,readTaskEvidence:true,schema
+          taskId:task.id,traceId,resume:current.sessions.work,ledgerReminder:true,readOnlyProgress:!activeLead,readTaskEvidence:true,schema
         });
         if (!this.ledger.task(task.id)?.sessions.work) this.ledger.record(task.id,{kind:"link-session",role:"work",sessionId:result.sessionId});
         const output=result.output;
@@ -1722,7 +1722,7 @@ export class CCApplication {
     };
     this.#event("patrol.handoff", "Assistance deadline reminder handed to the task Lead",
       "work",task.id,undefined,{traceId:notice.id});
-    let selected = await this.#askTaskLead(task,turn,notice.id,false,false,true);
+    let selected = await this.#askTaskLead(task,turn,notice.id,false,false,true,true);
     let facts: string[] = [];
     if (selected?.action === "control" && this.ledger.currentDueTask(notice)) {
       // Evidence is fetched only on behalf of the Lead's explicit lookup,
@@ -1733,7 +1733,7 @@ export class CCApplication {
       selected = await this.#askTaskLead(current,{
         ...turn,
         currentFacts:[...turn.currentFacts ?? [],...facts]
-      },notice.id,false,true);
+      },notice.id,false,true,false,true);
     }
     const current = this.ledger.currentDueTask(notice);
     if (!current || !selected || !this.#available()) return;
