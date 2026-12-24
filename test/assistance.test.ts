@@ -659,7 +659,7 @@ test("channel settings show the deployment default and persist a live UI overrid
   assert.equal(f.app.assistanceFallbackSettings().channelId,null);
 });
 
-test("a configured group can be the fallback for named outreach but not a private request", async t=>{
+test("a configured group can be the fallback when a private request has no direct route", async t=>{
   const dir=await mkdtemp(join(tmpdir(),"cc-group-fallback-"));
   const store=new ChannelStore(join(dir,"channels.sqlite"));
   const ledger=new TaskLedger(join(dir,"tasks.sqlite"));
@@ -686,10 +686,11 @@ test("a configured group can be the fallback for named outreach but not a privat
   channels.receive(incoming("group-forbidden","Must be private"));
   await app.poll();await app.waitForControl();
   const groupSends=sends.filter(x=>x.conversationId==="known-group");
-  assert.equal(groupSends.length,2);
+  assert.equal(groupSends.length,3);
   assert.deepEqual(groupSends[0]?.mentions,["group-helper-id"]);
   assert.equal(groupSends[1]?.mentions,undefined);
+  assert.equal(groupSends[2]?.mentions,undefined);
   assert.equal(ledger.tasks().find(x=>x.title==="Fallback without a person")?.followUp?.plan.kind,"person");
   assert.equal(ledger.tasks().find(x=>x.title==="Group is fine")?.followUp?.plan.kind,"person");
-  assert.equal(ledger.tasks().find(x=>x.title==="Must be private")?.followUp,undefined);
+  assert.equal(ledger.tasks().find(x=>x.title==="Must be private")?.followUp?.plan.kind,"person");
 });
