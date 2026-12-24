@@ -44,8 +44,8 @@ test("Router guidance judges audience and current task scope before dispatch", a
   assert.match(guidance, /current message's sender, recipient and body/i);
   assert.match(guidance, /quoted or replied-to content.*supporting evidence/i);
   assert.match(guidance, /recent channel conversation/i);
-  assert.match(guidance, /names this Bot or one of its configured aliases/i);
-  assert.match(guidance, /mentioning another person is evidence that the message is for that person/i);
+  assert.match(guidance, /Apply the operator Bot setting.*audience boundary/i);
+  assert.match(guidance, /supporting evidence interpreted under that setting/i);
   assert.match(guidance, /channel already contains a participant answer/i);
   assert.match(guidance, /do not relay or paraphrase that answer/i);
   assert.match(guidance, /participant answering another participant/i);
