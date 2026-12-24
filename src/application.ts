@@ -2963,17 +2963,6 @@ export class CCApplication {
       messageId: receipt.messageId, workEventId: receipt.workEventId, fileAttached: receipt.fileAttached, channelState };
   }
 
-  #assistanceDeliveryFact(taskId: string): string {
-    const attempts = this.ledger.recentAssistanceReceipts(taskId).map(receipt => {
-      const {outcome, channelState, at, messageId} = this.#receiptEvidence(receipt);
-      return {receiptId:receipt.id,assignee:receipt.recipientId ?? receipt.assistance?.conversationId,
-        nextStep:receipt.assistance?.nextStep,checkAt:receipt.assistance?.checkAt,
-        channel:receipt.assistance?.channel, outcome, channelState, at, confirmed:outcome==="sent" && !!messageId};
-    });
-    return attempts.length
-      ? "Recorded Router assistance delivery attempts: " + JSON.stringify(attempts)
-      : "Router assistance delivery ledger: no provider send attempt is recorded for this task. Router records an attempt before invoking the channel; an unsent internal draft is not a pending or unknown channel send.";
-  }
 
   #deliveryFacts(task: Task, extra?: SourceRef) {
     const rooms = new Map<string, object>();
@@ -3034,7 +3023,7 @@ export class CCApplication {
       receipts: active && source ? this.ledger.recentReceiptsInScope(taskId, source)
         .filter(receipt => inConversation(receipt.source, source) && currentSource(receipt.source))
         .map(receipt => this.#receiptEvidence(receipt)) : []
-    }), ...(active ? [this.#assistanceDeliveryFact(taskId)] : [])];
+    })];
   }
 
   #observedRecipient({ channel, conversationId, messageId }: SourceRef) {
@@ -3729,8 +3718,7 @@ export class CCApplication {
           ...(claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
             "The ledger has no confirmed, independently approved final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
           ] : []),
-          "No active follow-up. Current time: "+new Date().toISOString(),
-          this.#assistanceDeliveryFact(taskId)]
+          "No active follow-up. Current time: "+new Date().toISOString()]
       },{taskId,traceId:claim.claimed,ledgerReminder:true,resume:s.sessionId,readOnlyProgress:true,
         schema:settlementSchema,guidance:settlementGuide}).catch(error=>{
           // SDK 内部重试耗尽只结束当前一次补做，不把断网或限额当作业务失败。
@@ -4105,7 +4093,7 @@ export class CCApplication {
           history: originalLeadContinuation ? priorFacts : freshAfterExpiry
             ? carriedRequirements.filter(item => !item.startsWith("History from an ended attempt;"))
             : [...carriedRequirements, ...new Set(sources.flatMap(entry => this.#sourceHistory(entry))), ...priorFacts],
-          currentFacts: [...assistanceFacts, ...(originalLeadContinuation?[instruction,"Current external commitments and internal check: "+JSON.stringify({expectedAt:current.expectedAt,checkInAt:current.checkInAt,checkAt:current.followUp?.plan.checkAt})]:[]), ...(previous ? [this.#assistanceDeliveryFact(task.id)] : []),
+          currentFacts: [...assistanceFacts, ...(originalLeadContinuation?[instruction,"Current external commitments and internal check: "+JSON.stringify({expectedAt:current.expectedAt,checkInAt:current.checkInAt,checkAt:current.followUp?.plan.checkAt})]:[]),
             ...this.#deliveryFacts(current), ...(current.operationGoal ? [
             "Required final outcome: " + current.operationGoal,
             "Verified private handoff route: " + (this.#accountHolderRoute(current, responseRequest) ? "available" : "unavailable"),
