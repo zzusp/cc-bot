@@ -2453,7 +2453,7 @@ for (const action of ["reply","ignore"] as const) test("Router's final action al
   const f=await fixture(t,async ({role})=>{
     assert.equal(role,"router");
     decisions++;
-    return result("router","",action==="reply" ? {action,text:final} : {action});
+    return result("router","",action==="reply" ? {action,text:final,replyTo:"direct-review",mentions:["operator","person-b"]} : {action});
   },undefined,undefined,undefined,async()=>{
     assert.fail("The host cannot substitute a reviewer draft for Router's final decision");
   });
@@ -2461,7 +2461,7 @@ for (const action of ["reply","ignore"] as const) test("Router's final action al
   await f.app.poll();
   assert.equal(decisions,1);
   assert.equal(f.ledger.tasks().length,0);
-  assert.deepEqual(f.sent.map(({replyTo,text})=>[replyTo,text]),action==="reply" ? [["direct-review",final]] : []);
+  assert.deepEqual(f.sent.map(({replyTo,mentions,text})=>[replyTo,mentions,text]),action==="reply" ? [["direct-review",["person-b"],final]] : []);
 });
 
 test("Router acknowledges a meaningful outcome once and still answers a new question", async t => {

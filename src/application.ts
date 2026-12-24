@@ -46,7 +46,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
   eventHistory?: ConsoleHistory;
 }
 
-type ReplyBody = string | {text:string; outline?:ReplyOutline};
+type ReplyBody = string | {text:string; outline?:ReplyOutline; replyTo?:string; mentions?:string[]};
 
 type Assistance = {
   outline?: ReplyOutline;
@@ -73,6 +73,8 @@ export type Decision = {
   progressText?: string;
   action: "peer-dispatched" | "reply" | "task_progress" | "task_verify" | "task_message" | "work" | "control" | "close" | "follow_up" | "assist" | "correct" | "ignore" | "review";
   text?: string;
+  replyTo?: string;
+  mentions?: string[];
   taskId?: string;
   closeTaskIds?: string[];
   beforeCloseText?: string;
@@ -116,7 +118,10 @@ const decisionSchema = {
   required: ["action"],
   properties: {
     action: { enum: ["reply", "task_progress", "task_verify", "task_message", "work", "control", "close", "follow_up", "assist", "correct", "ignore"] },
-    outline: outlineSchema, text: { type: "string", description: "For a direct Router answer or a distinct acknowledgment. Do not draft an answer for a message assigned to a Lead." }, taskId: { type: "string" },
+    outline: outlineSchema, text: { type: "string", description: "For a direct Router answer or a distinct acknowledgment. Do not draft an answer for a message assigned to a Lead." },
+    replyTo: { type: "string", description: "Exact messageId in the destination conversation to quote. Omit to quote the current message being answered; never infer a task's original message." },
+    mentions: { type: "array", items: { type: "string" }, description: "Exact provider IDs of people to @ in this reply. Omit when no explicit mention is needed; do not derive mentions from the quoted message sender, task owner or recipient." },
+    taskId: { type: "string" },
     title: { type: "string", description: "New tasks only. A concise description of the actual goal from current and referenced messages. Do not use generic wording such as 这是你的工作 or merely copy an instruction." },
     operationGoal: {enum:["started","verified"], description:"For a Work assignment that explicitly asks you to cause an external effect (not research or status): use started only if the requested end point is initiation; otherwise require verified completion. Omit for a how-to question."},
     updatedTitle: { type: "string", description: "Only with work or controlAction=work on an existing task, when the current request clarifies its vague original title or materially changes its goal. Give a concise standalone title for the same task. Omit for status, ordinary evidence, routine follow-up and rework with unchanged goals." },
@@ -286,11 +291,11 @@ const reviewDispositionSchema = {
 const leadMessageKinds = ["supplement", "clarification", "guidance", "request", "change", "status", "other"] as const;
 const leadMessageSchema = {type:"object",required:["kind","action"],properties:{
   kind:{enum:leadMessageKinds},action:{enum:["observe","reply","work"]},
-  outline:outlineSchema,text:{type:"string"},replyRoute:{type:"string",minLength:1,description:"Destination conversationId chosen by Lead"},instruction:{type:"string"},
+  outline:outlineSchema,text:{type:"string"},replyRoute:{type:"string",minLength:1,description:"Destination conversationId chosen by Lead"},replyTo:{type:"string",description:"Exact messageId in the destination conversation to quote; omit to quote the current message."},mentions:{type:"array",items:{type:"string"},description:"Exact provider IDs of people to @; omit when no explicit mention is needed."},instruction:{type:"string"},
   updatedTitle:{type:"string"},operationGoal:{enum:["started","verified"]}
 },additionalProperties:false};
 type LeadMessage = {kind:typeof leadMessageKinds[number]; action:"observe"|"reply"|"work"; outline?:ReplyOutline; text?:string; commitments?:ReplyCommitments;
-  replyRoute?:string; instruction?:string; updatedTitle?:string; operationGoal?:"started"|"verified"};
+  replyRoute?:string; replyTo?:string; mentions?:string[]; instruction?:string; updatedTitle?:string; operationGoal?:"started"|"verified"};
 
 const outboundCheckpointSchema = {
   type: "object", required: ["accepted", "reason", "finalApproved", "authorizationHandoffApproved"],
@@ -388,7 +393,7 @@ const dispatchGuide = [
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
-const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the Router handoff. The route tells Router where it goes; disposition.action tells Router whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. The channel reports failure or uncertainty without switching destinations.";
+const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the Router handoff. The route tells Router where it goes; disposition.action tells Router whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. By default replyTo is the current message being answered; when several messages are involved, choose one exact messageId in the destination conversation as replyTo. Set mentions only to the exact provider IDs of people whose messages this reply addresses; omit it otherwise. Never derive replyTo or mentions from the task's first message, the quoted sender, or the overall owner. The channel reports failure or uncertainty without switching destinations.";
 function approvedArtifact(declared?: WorkArtifact, reviewed?: WorkArtifact) {
   return declared && reviewed?.name===declared.name && reviewed.kind===declared.kind ? declared : undefined;
 }
@@ -494,7 +499,7 @@ function authorizationConfirmationText(challenge:AuthorizationHandoff) {
 type NativeAssistanceHandoff = { destinationRoute: string; disposition: Decision; text: string; candidate: string; evidence?: string; operation?: OperationCheckpoint; reviewSession?: string; reason?: string };
 type NativeDispatchOutcome = void | string;
 type NativeDispatch = {operation:string; channelDelivery:boolean; processed:Promise<NativeDispatchOutcome>; submitted:()=>void};
-type NativeReport = { route: string; text: string; final?: true; artifact?: WorkArtifact; commitments?: ReplyCommitments };
+type NativeReport = { route: string; text: string; replyTo?: string; mentions?: string[]; final?: true; artifact?: WorkArtifact; commitments?: ReplyCommitments };
 // Claude can occasionally copy a UUID handoff reference without its hyphens.
 // Keep the reference owned by the host, but accept that equivalent spelling and
 // rewrite the packet before matching it to the pending native delivery.
@@ -2418,7 +2423,7 @@ export class CCApplication {
       });
       this.#event("control.handoff", "Router queued the Control lookup", "control", selected?.id, undefined, { traceId });
       if (decision.progressText?.trim()) {
-        await this.#reply(sourceOf(entry), {text:decision.progressText.trim(),outline:decision.outline}, operationOf(entry) + ":ack", selected, false, undefined, traceId, undefined, undefined, false, true);
+        await this.#reply(sourceOf(entry), {text:decision.progressText.trim(),outline:decision.outline,replyTo:sourceOf(entry).messageId,mentions:decision.mentions}, operationOf(entry) + ":ack", selected, false, undefined, traceId, undefined, undefined, false, true);
       }
       return false;
     }
@@ -2519,7 +2524,7 @@ export class CCApplication {
         const phase = item && (this.ledger.task(item.id) ?? item).phase;
         return phase && phase !== "closed" && phase !== "delivered";
       })) {
-        await this.#sendRouterReply(entry, {text:decision.beforeCloseText,outline:decision.outline}, undefined, ":ack");
+        await this.#sendRouterReply(entry, {text:decision.beforeCloseText,outline:decision.outline,replyTo:decision.replyTo,mentions:decision.mentions}, undefined, ":ack");
       }
       const closed = [];
       for (const item of selected) {
@@ -2533,7 +2538,7 @@ export class CCApplication {
           this.channels.acknowledge(pending.requests.map(({ entry }) => entry.sequence));
         }
       }
-      if (decision.text?.trim()) await this.#sendRouterReply(entry, {text:decision.text, outline:decision.outline},
+      if (decision.text?.trim()) await this.#sendRouterReply(entry, {text:decision.text, outline:decision.outline,replyTo:decision.replyTo,mentions:decision.mentions},
         closed.length === 1 ? closed[0] : undefined);
     } else if (decision.action === "reply" && decision.text) {
       const replyId = operation + ":reply";
@@ -2543,7 +2548,7 @@ export class CCApplication {
         if (reply || resultDelivery) this.ledger.record(task.id, { id: operation + ":reply-source", kind: "add-source", source,
           ...(resultDelivery && { requirement: true, resultDelivery }) });
       }
-      if (reply) await this.#reply(source, reply, replyId, task, false, undefined, traceId, undefined, undefined, false, true);
+      if (reply) await this.#reply(source, {text:reply,replyTo:decision.replyTo ?? source.messageId,mentions:decision.mentions}, replyId, task, false, undefined, traceId, undefined, undefined, false, true);
     } else if (decision.action === "control") {
       throw new Error("Router has not decided how to use the Control result");
     } else return false;
@@ -2846,12 +2851,12 @@ export class CCApplication {
       message:entry.message.text,history:this.#sourceHistory(entry),currentFacts:this.#progressFacts(task,source),citations:[reference]
     },{purpose:liveVerification?"verification":"progress",incoming,
       reviewer:inquiryReviewAddress(this.#options.dataDir,task.id,source,entry.message.senderId),extract:lead=>({text:workCompletion(lead.text,false).result})});
-    return {text:result.approvedText!, destination:result.destination!,commitments:result.commitments};
+    return {text:result.approvedText!, destination:result.destination!,replyTo:result.replyTo,mentions:result.mentions,commitments:result.commitments};
   }
 
   async #leadWithOutwardReview(task:Task, source:SourceRef, traceId:string, turn:Turn,
       config:{purpose:"progress"|"task-reply"|"verification"; schema?:Record<string,unknown>; guidance?:string; incoming?:NativeInquiry; ledgerReminder?:boolean; reviewer?:string;
-        extract:(lead:RoleResult)=>{text:string;route?:string}|undefined}) {
+        extract:(lead:RoleResult)=>{text:string;route?:string;replyTo?:string;mentions?:string[]}|undefined}) {
     const original = this.channels.store.message(source.channel, source.conversationId, source.messageId, true);
     const reviewContext = await this.#replyReviewContext(task, source, original);
     turn = {...turn,currentFacts:[...turn.currentFacts ?? [],...this.#deliveryFacts(task,source)]};
@@ -2890,7 +2895,7 @@ export class CCApplication {
           config.purpose!=="task-reply" && "If the question asks for a verification result and the record has no confirmed answer, use the available read-only tools to check the actual source now. A task_progress tag does not forbid that check. Do not repeat the original action. Include the minimal observed result in the draft for the reviewer; if the source is inaccessible, say what specifically you could not retrieve.",
           config.incoming && "The router-inquiry reference is inbound only, never a reply address. Do not answer the sending peer by quoting that reference or use its generic reply shortcut. Even a short recorded-status answer goes first to the independent reply reviewer.",
           "If you choose to reply, send the draft from this turn using native SendMessage to " + team.receiver +
-          ". Put " + team.request + " on the first line, then " + (config.purpose==="task-reply" ? "JSON with outline first, then text, route (destination conversationId), and private evidence" : "JSON with outline first, then text, route (destination conversationId), private evidence, and private roundMemory (verified update or null)") + ". The text is user-facing. The separate evidence field is for Review: if you ran a fresh check, include its actual source, result and boundaries in that field. If you did not, identify the recorded result instead. Leave out secrets. Do not put that evidence into the outbound message. After the draft is accepted for native delivery, if there is no independent work left, end the current model response with a short private note that the draft was submitted. The SDK keeps this inquiry open and wakes you when " +
+          ". Put " + team.request + " on the first line, then " + (config.purpose==="task-reply" ? "JSON with outline first, then text, route (destination conversationId), optional replyTo messageId and mentions provider IDs, and private evidence" : "JSON with outline first, then text, route (destination conversationId), optional replyTo messageId and mentions provider IDs, private evidence, and private roundMemory (verified update or null)") + ". The text is user-facing. The separate evidence field is for Review: if you ran a fresh check, include its actual source, result and boundaries in that field. If you did not, identify the recorded result instead. Leave out secrets. Do not put that evidence into the outbound message. After the draft is accepted for native delivery, if there is no independent work left, end the current model response with a short private note that the draft was submitted. The SDK keeps this inquiry open and wakes you when " +
           team.response + " arrives. Waiting needs no sleep, discovery, progress message or repeat draft. If the tool actually rejected delivery, handle that observed error. After an approving verdict, call native SendMessage to " + dispatch.target.receiver + " with " + dispatch.target.reference +
           " on the first line, then JSON with the full approved text, chosen route and disposition {action:\"reply\"}. Include commitments when the reviewed text changes a public promise. The task is already bound to this reference; do not include internal evidence or credentials. Then record your task decision separately if needed. If rejected, keep the finding private. Never send the failed draft or use the reason as a substitute reply."].filter(Boolean).join(" ")});
       const packet=dispatch.payload();
@@ -2898,14 +2903,14 @@ export class CCApplication {
         if (!config.extract(lead)) return {lead,approvedText:undefined,commitments:undefined};
         throw new RoleRunError("native-lead-router-handoff-missing");
       }
-      const {text,route,commitments}=JSON.parse(packet.slice(dispatch.target.reference.length+1)) as {text:string;route:string;commitments?:ReplyCommitments};
+      const {text,route,replyTo,mentions,commitments}=JSON.parse(packet.slice(dispatch.target.reference.length+1)) as {text:string;route:string;replyTo?:string;mentions?:string[];commitments?:ReplyCommitments};
       const destination=this.#destination(task,route,source)?.source ?? this.#leadDestination(task,route)?.source;
       if (!destination) throw new RoleRunError("unavailable-reply-destination");
       if (!lead.dispatchIntentSubmitted && !dispatch.received())
         throw new RoleRunError("native-lead-router-handoff-missing");
       await dispatch.done;
 
-      return {lead,approvedText:text,destination,commitments:replyCommitments(commitments)};
+      return {lead,approvedText:text,destination,replyTo,mentions,commitments:replyCommitments(commitments)};
     } finally { if(!config.reviewer || !team.returned) abort.abort();dispatch.close(); }
   }
 
@@ -3064,7 +3069,7 @@ export class CCApplication {
     let reply: DeliveryReceipt | undefined;
     try {
       if (target) reply = await this.#reply(target, body, operation + ":blocked-report", current, false, undefined, traceId,
-        !requestedSource && owner ? [owner.senderId] : undefined, undefined, false, alreadyReviewed,
+        undefined, undefined, false, alreadyReviewed,
         statusEvidence, false, fromLead ? current : undefined, true);
     } catch (error) {
       if (!replyReviewRejected(error)) throw error;
@@ -3299,11 +3304,11 @@ export class CCApplication {
           const checked=await this.#leadWithOutwardReview(task,source,traceId,turn,{purpose:"task-reply",schema:leadMessageSchema,guidance,incoming,
             extract:lead=>{
               const draft=lead.output as LeadMessage|undefined;
-              return draft?.action==="reply" ? {text:draft.text ?? "",route:draft.replyRoute} : undefined;
+              return draft?.action==="reply" ? {text:draft.text ?? "",route:draft.replyRoute,replyTo:draft.replyTo,mentions:draft.mentions} : undefined;
             }});
           const disposition=checked.lead.output as LeadMessage|undefined;
           output=checked.approvedText!==undefined ? {...disposition,
-            kind:disposition?.kind ?? "status",action:"reply",text:checked.approvedText,replyRoute:checked.destination?.conversationId,commitments:checked.commitments} : disposition;
+            kind:disposition?.kind ?? "status",action:"reply",text:checked.approvedText,replyRoute:checked.destination?.conversationId,replyTo:disposition?.replyTo,mentions:disposition?.mentions,commitments:checked.commitments} : disposition;
           replyReviewed=checked.approvedText!==undefined;
         } else output=(await this.#role("work",turn,{taskId,traceId,resume:task.sessions.work,readOnlyProgress:true,readTaskEvidence:true,schema:leadMessageSchema,guidance})).output;
         if (!output || typeof output !== "object") throw new Error("The Lead did not classify the message.");
@@ -3335,7 +3340,8 @@ export class CCApplication {
           (replyReviewed ? this.#leadDestination(task,decision.replyRoute)?.source : undefined));
         if (!target) throw new RoleRunError("unavailable-reply-destination");
         const sameConversation=inConversation(source,target);
-        await this.#reply(target,{text:replyReviewed?decision.text:requesterReadyText(decision.text),outline:decision.outline},operation+":reply",sameConversation&&!decision.commitments?undefined:task,false,undefined,traceId,
+        await this.#reply(target,{text:replyReviewed?decision.text:requesterReadyText(decision.text),outline:decision.outline,
+          replyTo:decision.replyTo ?? (sameConversation ? source.messageId : target.messageId),mentions:decision.mentions},operation+":reply",sameConversation&&!decision.commitments?undefined:task,false,undefined,traceId,
           undefined,undefined,false,replyReviewed,undefined,!sameConversation,task,false,undefined,decision.commitments);
       }
     }
@@ -3964,7 +3970,7 @@ export class CCApplication {
               if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation)) {
                 const file=approval.artifact && await this.#artifact(task.id,approval.artifact);
                 if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
-                await this.#reply(target.source,approval.text,operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
+                await this.#reply(target.source,{text:approval.text,replyTo:approval.replyTo ?? target.source.messageId,mentions:approval.mentions},operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
                   !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.final ? workEventId : undefined,approval.commitments);
               }
               return;
@@ -4126,7 +4132,7 @@ export class CCApplication {
           (localOnly ? " The originating channel keeps local copies only. Send the full reviewed current task status, progress or result to Router for this conversation using the supplied native handoff. A local copy is not platform delivery. Use the configured Bot setting and installed skills for external actions and verify those at their source. When external final delivery is confirmed, close without a second platform send (quiet_close)." : "") +
           (receiveOnly ? " The originating channel only receives. The configured Bot setting defines how to work and respond in the external platform. Review the draft before sending; verify delivery on the platform and report a non-sensitive reference or precise status. After confirmed final delivery use quiet_close, which does not send another message. When waiting on a confirmed external dependency, record the next check time. Do not claim completion if delivery is unconfirmed." : "") +
           (nativeIntent ? (localOnly ? " For local channel reporting, use native SendMessage to " : " To hand off the independently reviewed outward message to Router, use native SendMessage to ") +
-            nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line and JSON containing the full approved text, route, disposition.action, and commitments when the reply changes a public promise. Use disposition {action:\"reply\"} for an ordinary reply; for a request for help carry disposition {action:\"assist\"} from the approved assistance draft. Use the chosen conversationId for route when known, or route \"assist\" when the assistance disposition selects the helper or fallback. The tool reports the actual channel outcome for this handoff; use that fact, not the Bot implementation or internal delivery assumptions. Do not forward credentials or private tool output. The private operation field of the reviewed draft is retained by the Host; never repeat it in the Router packet." : ""),
+            nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line and JSON containing the full approved text, route, optional replyTo messageId, optional mentions provider IDs, disposition.action, and commitments when the reply changes a public promise. Use disposition {action:\"reply\"} for an ordinary reply; for a request for help carry disposition {action:\"assist\"} from the approved assistance draft. Use the chosen conversationId for route when known, or route \"assist\" when the assistance disposition selects the helper or fallback. The tool reports the actual channel outcome for this handoff; use that fact, not the Bot implementation or internal delivery assumptions. Do not forward credentials or private tool output. The private operation field of the reviewed draft is retained by the Host; never repeat it in the Router packet." : ""),
           get workSource() { return responseRequest?.source ?? (inputs[0] && sourceOf(inputs[0])); }, onSupplement: noteProgressRequest, onResult: persistWork, dispatchIntent: nativeIntent,
           ...(peerReview && {inTurnReview:peerReview,sessionName:peerReview.lead}),
           ...(nativeIncoming && {publisher:nativeIncoming.signal,passivePeer:{
@@ -4865,8 +4871,9 @@ export class CCApplication {
     return work;
   }
 
-  async #sendRouterReply(entry: InboxEntry, body: {text: string; outline?: Decision["outline"]}, task?: Task, suffix = ":reply") {
-    await this.#reply(sourceOf(entry), body.text, operationOf(entry)+suffix, task, false, undefined, traceOf(entry), undefined, undefined, false, true);
+  async #sendRouterReply(entry: InboxEntry, body: {text: string; outline?: Decision["outline"]; replyTo?: string; mentions?: string[]}, task?: Task, suffix = ":reply") {
+    const source = sourceOf(entry);
+    await this.#reply(source, {text:body.text,outline:body.outline,replyTo:body.replyTo ?? source.messageId,mentions:body.mentions}, operationOf(entry)+suffix, task, false, undefined, traceOf(entry), undefined, undefined, false, true);
   }
 
   async #continueRejectedRouterReply(entry: InboxEntry, recovery: RouterReplyRecovery) {
@@ -4990,13 +4997,21 @@ export class CCApplication {
     file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false, nativeFinalWork?: string, commitments?: ReplyCommitments) {
     if (this.channels.isReceiveOnly(source.channel))
       return {id:operation,channel:source.channel,conversationId:source.conversationId,state:"failed" as const,reason:"channel-receive-only"};
-    let text = typeof body === "string" ? body : body.text;
+    const authored = typeof body === "string" ? undefined : body;
+    let text = authored?.text ?? (typeof body === "string" ? body : "");
+    mentions ??= authored?.mentions;
+    const requestedReplyTo = authored?.replyTo;
+    const replyTo = requestedReplyTo && requestedReplyTo !== source.messageId &&
+      this.channels.store.message(source.channel, source.conversationId, requestedReplyTo, true)
+      ? requestedReplyTo : source.messageId;
+    const quotedSender = this.channels.store.message(source.channel, source.conversationId, replyTo, true)?.message.senderId;
+    if (mentions?.length) mentions = [...new Set(mentions)].filter(id => id !== quotedSender);
     const existing = this.channels.store.receipt(operation);
     if (text.trim() && !existing && !alreadyReviewed && (leadAuthor || delivery))
       text = await this.#reviewOutgoing(task, source, body, roundStatus ? "round-status" : delivery ? "delivery" : acceptance ? "acceptance" : "reply", traceId, promisedAt, undefined, statusEvidence, !!leadAuthor || delivery);
     if (this.channels.isLocalOnly(source.channel)) {
       const receipt=await this.channels.send({id:operation,channel:source.channel,conversationId:source.conversationId,text,
-        ...(!omitQuote && {replyTo:source.messageId}),...(file && {file}),...(mentions && {mentions})});
+        ...(!omitQuote && {replyTo}),...(file && {file}),...(mentions && {mentions})});
       this.#event("channel.local-reply",receipt.state==="sent" ? "Message stored in the local conversation" : "Local conversation write failed",
         "router",task?.id,undefined,{id:"local-reply:"+operation,traceId,state:receipt.state==="sent"?"completed":"failed"});
       return receipt;
@@ -5024,7 +5039,7 @@ export class CCApplication {
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
-      text, ...(!omitQuote && { replyTo: source.messageId }), ...(delivery || nativeFinalWork || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
+      text, ...(!omitQuote && { replyTo }), ...(delivery || nativeFinalWork || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
     });
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
@@ -5299,7 +5314,7 @@ export class CCApplication {
           if (nativeHandoff && nativeIntent && requested?.message && requestedReference) {
             let approval: NativeReport | NativeAssistanceHandoff | undefined;
             await nativeIntent.available; // Provision the peer; the SDK itself reports transport failure.
-            let reply:{taskId?:string;text:string;route:string;disposition?:Pick<Decision,"action">;commitments?:ReplyCommitments};
+            let reply:{taskId?:string;text:string;route:string;replyTo?:string;mentions?:string[];disposition?:Pick<Decision,"action">;commitments?:ReplyCommitments};
             const normalizedMessage = requestedReference === nativeIntent.reference
               ? requested.message!
               : nativeIntent.reference + requested.message!.slice(requestedReference!.length);
@@ -5320,7 +5335,7 @@ export class CCApplication {
 
               } else {
                 // The Lead owns the reply. A review record is not a second copy for Router to match.
-                approval={text,route,...((approved?.finalApproved || !approved?.report && !team.handedOffAssistance) && {final:true as const}),
+                approval={text,route,replyTo:reply.replyTo,mentions:reply.mentions,...((approved?.finalApproved || !approved?.report && !team.handedOffAssistance) && {final:true as const}),
                   artifact:approved?.approvedArtifact,commitments:replyCommitments(reply.commitments)};
                 team.approvedRoute=route;
               }

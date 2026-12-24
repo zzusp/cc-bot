@@ -271,7 +271,7 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
     assert.equal(sends.length,1);
     assert.equal(sends[0]?.conversationId,ownerRef.conversationId);
     assert.equal(sends[0]?.replyTo,ownerRef.messageId);
-    assert.deepEqual(sends[0]?.mentions,["owner"]);
+  assert.equal(sends[0]?.mentions,undefined);
     assert.match(sends[0]?.text??"",/示例同事.*迁移前的角色和当前报表权限/);
     assert.doesNotMatch(sends[0]?.text??"",/约好|北京/);
   }
@@ -336,7 +336,7 @@ for (const found of [false,true,"reject","disconnect"] as const) test("the origi
     assert.ok(plan?.kind==="person" && plan.receiptId!=="previous-wait");
   } else {
     assert.equal(sends[0]?.replyTo,ownerRef.messageId);
-    assert.deepEqual(sends[0]?.mentions,["owner"]);
+  assert.equal(sends[0]?.mentions,undefined);
     assert.match(sends[0]?.text??"",/read access.*migration timestamp/);
     assert.equal(ledger.task(task.id)?.followUp,undefined);
   }
