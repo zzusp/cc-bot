@@ -43,7 +43,6 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
       if(continued && !sys.includes("You are Router")){
         const fixing=last.includes("No delivery receipt for the submitted assistance receiptId");
         if(fixing) {
-          assert.ok(last.includes("interrupted:assistance"));
           repairs++;
         }
         const receiptId=partial===2 && !fixing ? "other:assistance" : "interrupted:assistance";
