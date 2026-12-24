@@ -49,10 +49,10 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPuoAAAAASUVORK5CYII=", "base64");
   let leadSawImage = false, imageDownloads = 0;
   const needsClarification=miss==="structured";
-  let nativeLeadAddress = "", clarificationReference = "", routerSupplements = 0, leadSawSupplement = false;
-  let durableRetry = false, missed = 0;
+  let nativeLeadAddress = "", clarificationReference = "", routerSupplements = 0, leadSawSupplement = false, publicationAttempts = 0;
+  let missed = 0;
   const learned = "Earlier measured value: signed fixture uses the green status.";
-  let memoryPath = "", routerSawHint = false, leadReadMemory = false, missedFirstSend = false, sawStopReminder = false;
+  let memoryPath = "", routerSawHint = false, leadReadMemory = false, missedFirstSend = false;
   const supplement="Continue the signed status task: record the updated signed observation.";
   const resumedCandidate="Updated signed result is amber.";
   let resumedTask:string|undefined, resumedFlow:{review:{to:string;firstLine:string;waitFor:string};deliver:{to:string;firstLine:string}}|undefined;
@@ -101,7 +101,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         : {action:"close",instruction:"No supported continuation."}};
     }
     const publication=preparedRouterSend(request, "toolu_owned_assign");
-    if (publication && miss==="durable" && !durableRetry) {
+    if (publication) publicationAttempts++;
+    if (publication && miss==="durable") {
       return {type:"tool_use",id:"toolu_missed_send_"+(++missed),name:"StructuredOutput",input:{action:"ignore"}};
     }
     if (publication && recall && !missedFirstSend && miss!=="durable") {
@@ -127,7 +128,6 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
           assert.notEqual(resumedFlow!.review.to,originalReviewer,"the old reviewer address is not reused for a new round");
         } else originalReviewer=packet.workReply.review.to;
       }
-      if (JSON.stringify(request.messages.at(-1)).includes("Native SendMessage was not attempted for this publication.")) sawStopReminder = true;
       if (!hasImage) return publication;
       const split = publication.input.message.indexOf("\n");
       const original = JSON.parse(publication.input.message.slice(split+1));
@@ -139,13 +139,6 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       original.instruction = "Paraphrased instruction.";
       original.question = "Paraphrased question.";
       return {...publication,input:{...publication.input,message:publication.input.message.slice(0,split+1)+JSON.stringify(original)}};
-    }
-    if (recall && !sawStopReminder && JSON.stringify(request.messages.at(-1)).includes("Native SendMessage was not attempted for this publication.")) {
-      const pending = request.messages.flatMap((_,i) => preparedRouterSend({messages:request.messages.slice(0,i+1)}, "toolu_owned_assign") ?? []);
-      const original = pending.at(-1);
-      assert.ok(original,"the Stop hook preserves the original native packet");
-      sawStopReminder = true;
-      return original;
     }
     const sys=JSON.stringify(request.system),last=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
     if(last.includes("<cross-session-message") && last.includes("lead-question:") && last.includes("Which exact fixture approval date?")) {
@@ -342,11 +335,14 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if(prepared)return prepared;
     if(last.includes("toolu_owned_assign"))return {type:"tool_use",id:"toolu_owned_assigned",name:"StructuredOutput",input:{action:"ignore"}};
     if (recall) {
-      assert.match(last,/memory_lookup_hints/);
-      assert.match(last,/shared_memory_index.*Unrelated Lotus category/s);
-      assert.ok(!last.includes("LOTUS_SECONDARY_ONLY"));
-      assert.ok(!last.includes(learned));
-      routerSawHint = true;
+      if (last.includes("memory_lookup_hints")) {
+        assert.match(last,/shared_memory_index.*Unrelated Lotus category/s);
+        assert.ok(!last.includes("LOTUS_SECONDARY_ONLY"));
+        assert.ok(!last.includes(learned));
+        routerSawHint = true;
+      } else if (miss === "structured" && last.includes("structured-output-enforce")) {
+        return {type:"text",text:"Recorded without an automatic handoff retry."};
+      }
     }
     return {type:"tool_use",id:"toolu_owned_plan",name:"StructuredOutput",input:{action:"work",resultDelivery:file?"artifact":scenario==="closing"?"text":undefined,...(operation&&{operationGoal:"verified"}),title:"Verify signed status", outline:{conclusion:"我来看看"},text:"好，我来看看",instruction:"Check the signed result."}};
   });
@@ -502,17 +498,23 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.ok(await app.patrol(),"the ledger, not Router inbox, resumes the first assignment");
       assert.equal(await app.poll(),0);
     }else await app.poll();
-    if (miss==="durable") {
+    if (miss === "durable") {
       const task = ledger.tasks()[0]!;
-      assert.equal(missed,2,"only one immediate reminder");
+      assert.equal(missed,1,"one native handoff attempt, without an automatic reminder");
       assert.equal(task.interruption?.reason,"handoff-not-sent");
       assert.equal(task.interruption?.unsentAssignment?.source.messageId,"owned");
       assert.equal(await app.poll(),0,"the persisted source is never replayed to Router");
-      await app.waitForWork(); // let the receiver's own deadline expire
+      await app.waitForWork();
       assert.equal(ledger.task(task.id)?.interruption?.reason,"handoff-not-sent","not a Lead cancellation");
-      durableRetry = true;
-      assert.ok(await app.patrol(),"find the unsent assignment on the original task");
       assert.equal(ledger.tasks().length,1);
+      return;
+    }
+    if (miss === "structured" || miss === "stop") {
+      const task=ledger.tasks()[0];
+      assert.equal(publicationAttempts,1,"one native handoff attempt without a reminder retry");
+      assert.ok(task?.interruption,"failed native handoff is recorded");
+      assert.equal(task.interruption?.reason,"handoff-not-sent");
+      return;
     }
     await app.waitForWork();
     assert.ok(requested && reviewed && verdictReceived,JSON.stringify({requested,reviewed,verdictReceived,routerSupplements,leadSawSupplement,leadSawImage,clarificationReference,trace:f.requests.slice(-12).map(r=>{
@@ -521,7 +523,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     })}));
     if (hasImage) { assert.ok(leadSawImage); assert.ok(imageDownloads>=1 && imageDownloads<=2,"materialize at most the Router preview and the task image"); }
     if (needsClarification) { assert.equal(routerSupplements,1); assert.ok(leadSawSupplement); }
-    if (recall) assert.ok(routerSawHint && leadReadMemory && (sawStopReminder || durableRetry), "the missed native dispatch is recovered before the Lead recalls an earlier lesson");
+    if (recall) assert.ok(routerSawHint && leadReadMemory, "the missed native dispatch retains its memory context without an automatic reminder");
     const task=ledger.tasks()[0]!;
     if(scenario==="blocked-new-requirement"){
       assert.equal(task.requirementEventId,"new-requirement-during-work");

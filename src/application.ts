@@ -5477,15 +5477,6 @@ export class CCApplication {
             return {};
           }]}
         ]}),
-        ...(role === "router" && { Stop: [
-          ...(options.hooks?.Stop ?? []),
-          {hooks:[async event => {
-            const publication = this.#residentPublication;
-            if (event.hook_event_name !== "Stop" || event.stop_hook_active || !event.last_assistant_message?.trim() || !publication || publication.structured ||
-                !this.#remindRouterToPublish(publication)) return {};
-            return {decision:"block", reason:"Native SendMessage was not attempted for this publication."};
-          }]}
-        ]}),
         ...((input.inTurnReview?.requireHandoff || input.dispatchIntent?.reviewedReply) && { Stop: [
           ...(options.hooks?.Stop ?? []),
           {hooks:[async event => {
