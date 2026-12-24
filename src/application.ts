@@ -1064,17 +1064,10 @@ export class CCApplication {
         task = this.ledger.record(task.id, { id: eventId + ":source", kind: "add-source", source, requirement: true,
           resultDelivery: this.#requestedDelivery(task, entry, action.resultDelivery), updatedTitle: concreteTaskTitle(action.updatedTitle) });
         const handoff: PeerHandoff = { taskId: task.id, sessionId, from: "control" };
-        const sent = await this.#supplementWork(task.id, {
-          task: task.id, objective: action.instruction, message: entry.message.text,
-          attachments, citations: [requestReference(entry)], history: this.#sourceHistory(entry)
-        }, traceId, handoff, entry);
-        if (sent) this.ledger.record(task.id, { id: eventId, kind: "add-source", source, requirement: true });
-        else {
-          const started = Promise.withResolvers<void>();
-          const work = this.#startWork(task, action.instruction, handoff, attachments, traceId, started.resolve, eventId, [entry]);
-          await Promise.race([started.promise, work]);
-          if (!this.ledger.event(eventId)) return notExecuted("original-work-not-started");
-        }
+        const started = Promise.withResolvers<void>();
+        const work = this.#startWork(task, action.instruction, handoff, attachments, traceId, started.resolve, eventId, [entry]);
+        await Promise.race([started.promise, work]);
+        if (!this.ledger.event(eventId)) return notExecuted("original-work-not-started");
       }
       return { outcome: "recorded", task: readback(this.ledger.task(task.id) ?? task),
         reason: "The instruction is recorded against the original Work, not a completed result; check its actual receipt or interruption." };
@@ -2244,9 +2237,9 @@ export class CCApplication {
   }
 
   async #waitLeadReady(ready:Promise<boolean>) {
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{return await Promise.race([ready,new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),90_000);})]);}
-    finally{clearTimeout(timer);}
+    // Session readiness is an actual native event. Do not turn a fixed wall-clock
+    // threshold into a synthetic delivery failure.
+    return await ready;
   }
 
   async #publishReadyLead(recipient:string,reference:string,packet:object,traceId:string,attempted:()=>boolean,taskId?:string) {
@@ -2255,10 +2248,7 @@ export class CCApplication {
       message:JSON.stringify({to:recipient,message:reference+"\n"+JSON.stringify(packet)})};
     const scope = {taskId,traceId,publication};
     const result = await this.#askRouter(turn,undefined,scope);
-    // StructuredOutput may end the SDK turn without running Stop. The same
-    // one-reminder budget covers both exits, and never resends an attempted call.
-    if (!this.#remindRouterToPublish(publication)) return result;
-    return this.#askRouter({...turn,currentFacts:["Native SendMessage was not attempted for this publication."]},undefined,scope);
+    return result;
   }
 
   #handoffClarification(reference: string) {
@@ -2478,10 +2468,7 @@ export class CCApplication {
       if (nativeIncoming) {
         // The Router intake owns this source until the actual Lead settles, not merely until task creation.
         await this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry], undefined, undefined, [], undefined,nativeIncoming);
-      } else if (isNew || !await this.#supplementWork(task.id, {
-        task: task.id, objective: instruction, message: text,
-        attachments, citations: [requestReference(entry)], history: this.#sourceHistory(entry)
-      }, traceId, undefined, entry)) this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry]);
+      } else this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry]);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
       if (decision.text) await this.#sendRouterReply(entry, {text:decision.text, outline:decision.outline}, task);
@@ -3650,28 +3637,6 @@ export class CCApplication {
     });
     this.#routerTurn = next.catch(() => {});
     return next;
-  }
-
-  async #supplementWork(taskId: string, turn: Turn, traceId?: string, sender?: PeerHandoff, request?: InboxEntry): Promise<boolean> {
-    const work = this.#liveWork.get(taskId);
-    if (!work) return false;
-    const task = this.ledger.task(taskId);
-    if (task) {
-      const images = await this.#linkedWorkImages(task, request ? [request] : []);
-      if (images.length) turn = { ...turn, attachments: [...new Set([...turn.attachments ?? [], ...images])] };
-    }
-    const reference = "work-supplement:" + randomUUID();
-    let received = false;
-    const reservation = work.runner.reserveSupplement(reference, () => {
-      received = true;
-      if (request) work.onSupplement?.(request);
-    });
-    if (!reservation) return false;
-    // The active Lead may receive a native supplement from its actual peer.
-    // This fallback must never reopen the sender to invent one. Release the
-    // reservation and let the caller keep the real requester action queued.
-    reservation.releaseUnsent();
-    return false;
   }
 
   #workResultsRecovered = false;
