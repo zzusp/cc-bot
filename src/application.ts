@@ -2466,7 +2466,11 @@ export class CCApplication {
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
       if (!task.source) task = this.ledger.record(task.id, {kind:"add-source",source});
       task = this.#acknowledgeWork(task, source, operation, decision, traceId, task.id === operation);
-      await this.#assist(task, task.source ?? source, decision.assistance, operation + ":assistance", traceId);
+      const assistanceResult = await this.#assist(task, task.source ?? source, decision.assistance, operation + ":assistance", traceId);
+      if (assistanceResult === "route-unavailable") {
+        this.#recordUnroutableAssistance(task.id, undefined, traceId, operation + ":assistance");
+        await this.patrol();
+      }
     } else if (decision.action === "close") {
       const blockedReport = formatBlockedReply(decision);
       if (blockedReport) {
@@ -3208,7 +3212,7 @@ export class CCApplication {
         return name && sameName(row.senderName,name) ? resolveFallback(name) : undefined;
       return request.privateOnly || selected === fallback && !!fallback && !fallbackRoute?.conversationId
         ? this.channels.privateRecipient(ref.channel,row.senderId,ref.conversationId) ??
-          (row.senderName ? await this.channels.resolveDirectAssistanceRecipient(ref.channel,row.senderName).then(target =>
+          (row.senderName ? await this.channels.resolveDirectAssistanceRecipient(ref.channel,row.senderName,row.senderId).then(target =>
             target?.recipientId === row.senderId ? target : undefined).catch(() => undefined) : undefined)
         : { channel: ref.channel, conversationId: ref.conversationId, recipientId: row.senderId };
     }
@@ -3372,18 +3376,7 @@ export class CCApplication {
       return;
     }
     if (!target) {
-      // A native handoff already carries the exact independently reviewed text.
-      // Without a destination, report the routing fact to the owning Lead rather
-      // than substituting a new outward message to the ticket requester.
-      if (fromLead && approvedAsk !== undefined) return "route-unavailable" as const;
-      const blocker = request.recipientName || (request.recipientRef && renewedFrom)
-        ? "我还没确认怎么联系这位负责人。麻烦引用一条对方在相关会话里发过的消息，我核对后就能继续跟进。"
-        : "我还没确认该找谁处理这件事。麻烦告诉我负责人是谁，或引用一条对方在相关会话里发过的消息，我核对后就能继续跟进。";
-      if (renewedFrom && (task.phase === "closed" || task.phase === "delivered"))
-        await this.#reply(renewedFrom, blocker, operation.replace(/:assistance$/, ":reply"), task, false, undefined, traceId,
-          undefined, undefined, false, false, undefined, false, fromLead ? task : undefined);
-      else await this.#reportAssistanceBlocker(task, blocker, operation, traceId, undefined, undefined, replacing, undefined, fromLead);
-      return;
+      return "route-unavailable" as const;
     }
     const existing = this.ledger.receipt(operation);
     const { channel, conversationId, recipientId } = target;
@@ -4768,10 +4761,10 @@ export class CCApplication {
     }
   }
 
-  #recordUnroutableAssistance(taskId: string, workEventId: string, traceId?: string, receiptId=workEventId+":assistance") {
+  #recordUnroutableAssistance(taskId: string, workEventId: string | undefined, traceId?: string, receiptId=workEventId+":assistance") {
     const task = this.ledger.task(taskId);
-    if (task?.phase !== "running" || task.candidateEventId !== workEventId) return;
-    const detail = "Router could not resolve an authorized destination for the Lead's reviewed assistance. No provider send was attempted.";
+    if (!task || task.phase !== "running" && task.phase !== "queued" || workEventId !== undefined && task.candidateEventId !== workEventId) return;
+    const detail = "Router could not resolve an authorized destination for the selected assistance. No provider send was attempted; the next decision is returned to the model.";
     this.ledger.record(taskId,{id:receiptId+"-route-unavailable",kind:"interrupted",reason:"assistance-failed",detail});
     this.#event("channel.assistance",detail,"router",taskId,undefined,{traceId,state:"failed"});
   }

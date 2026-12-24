@@ -64,6 +64,32 @@ test("a history-only same-room recipient can be verified and asked without repla
   assert.equal(f.ledger.tasks()[0]?.followUp?.plan.kind,"person");
 });
 
+test("private assistance resolves a referenced peer by stable sender ID", async t=>{
+  const earlier = incoming(historical.messageId,"A message from the contact", {
+    senderId:"known-contact",senderName:"Specific Contact"
+  });
+  const f = await fixture(t,async (_options,turn)=>{
+    if(turn.message === "Ask Specific Contact privately") return result({action:"assist",assistance:{
+      recipientRef:historical,privateOnly:true,text:"Please confirm the release.",
+      nextStep:"Use the contact reply",checkAt:date(60_000)
+    }});
+    return result({action:"ignore"});
+  },{
+    async resolveDirectAssistanceRecipient(name,_signal,observedPeerId){
+      assert.equal(name,"Specific Contact");
+      assert.equal(observedPeerId,"known-contact");
+      return {channel:"fixture",conversationId:"known-direct-room",recipientId:"known-contact"};
+    }
+  });
+  f.channels.receive(earlier);
+  await f.app.poll();
+  f.channels.receive(incoming("asking","Ask Specific Contact privately"));
+  await f.app.poll();
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0]?.conversationId,"known-direct-room");
+
+});
+
 test("named request uses existing direct route only after linked evidence found no exact person", async t=>{
   let searches=0;
   let followedTask:string | undefined;
@@ -101,11 +127,10 @@ test("named lookup never guesses between two actors with the same linked display
   await f.app.poll();
   f.channels.receive(incoming("request","Please ask Named Contact"));
   await f.app.poll();
-  assert.equal(f.sends.length,1);
-  assert.match(f.sends[0]!.text,/麻烦引用一条对方在相关会话里发过的消息.*核对后就能继续跟进/u);
-  assert.doesNotMatch(f.sends[0]!.text,/外部协助|协助请求|本轮先收尾/u);
-  assert.equal(f.sends[0]!.replyTo,"request");
-  assert.equal(f.ledger.tasks()[0]?.followUp,undefined);
+  assert.equal(f.sends.length,0);
+  assert.equal(f.ledger.tasks()[0]?.phase,"queued");
+  assert.equal(f.ledger.tasks()[0]?.interruption?.reason,"assistance-failed");
+  assert.match(f.ledger.tasks()[0]?.interruption?.detail ?? "",/No provider send was attempted/);
 });
 
 test("DingTalk exact contact discovery enables only a provider-verified outbound DM",async ()=>{

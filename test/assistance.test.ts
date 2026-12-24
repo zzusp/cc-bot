@@ -31,6 +31,7 @@ test("Router asks before Work, records only confirmed assistance and associates 
   const sends: SendIntent[] = [];
   let verified = false;
   let assistanceReplyEvidence: string[] = [];
+  let routeRecoveryCalls = 0;
   const adapter: ChannelAdapter = {
     id: "fixture",
     async send(intent) {
@@ -44,6 +45,9 @@ test("Router asks before Work, records only confirmed assistance and associates 
     }
   };
   const run: ApplicationOptions["run"] = async ({ role }, turn) => {
+    if (turn.event === "ledger-notice") {
+      routeRecoveryCalls++;
+    }
     if (role === "work" && turn.message === "Ask on the failed task") {
       return decision({ action: "assist", assistance: { ...assistance, text: "Known failure" } });
     }
@@ -89,9 +93,10 @@ test("Router asks before Work, records only confirmed assistance and associates 
   service.channels.receive(incoming("echo-quote", "Try a bot echo"));
   await service.app.poll();
   await service.app.waitForControl();
+  assert.ok(routeRecoveryCalls >= 3);
   const task = service.ledger.tasks().find(task => task.title === "Original release")!;
   assert.equal(task.source?.messageId, "known-quote");
-  assert.equal(sends.length, 5);
+  assert.equal(sends.length, 2);
   assert.equal(sends[0].conversationId, source.conversationId);
   assert.deepEqual(sends[0].mentions, ["helper"]);
   assert.equal(sends[0].text,assistance.text,"the visible deadline is part of the original draft, not appended by the host");
@@ -102,13 +107,10 @@ test("Router asks before Work, records only confirmed assistance and associates 
   for (const title of ["Invented recipient", "Unrelated recipient", "Bot echo recipient"]) {
     const rejected = service.ledger.tasks().find(task => task.title === title)!;
     assert.equal(rejected.followUp, undefined);
-    assert.equal(rejected.phase, "closed");
-    assert.equal(rejected.interruption, undefined);
-    const report = sends.find(send=>send.replyTo===rejected.source?.messageId);
-    assert.equal(report?.conversationId,source.conversationId);
-    assert.match(report?.text??"",/麻烦告诉我负责人是谁.*核对后就能继续跟进/);
-    assert.doesNotMatch(report?.text??"",/外部协助|协助请求|本轮先收尾/);
-    assert.equal(report?.mentions?.length??0,0);
+    assert.equal(rejected.phase, "queued");
+    assert.equal(rejected.interruption?.reason, "assistance-failed");
+    assert.match(rejected.interruption?.detail ?? "", /No provider send was attempted/);
+    assert.equal(sends.some(send=>send.replyTo===rejected.source?.messageId), false);
   }
   assert.equal(task.work, undefined);
   assert.equal(task.followUp, undefined);
@@ -122,7 +124,7 @@ test("Router asks before Work, records only confirmed assistance and associates 
   verified = true;
   service = open();
   await service.app.reconcileAssistance();
-  assert.equal(sends.length, 5);
+  assert.equal(sends.length, 2);
   assert.deepEqual(service.ledger.task(task.id)?.followUp?.plan, { kind: "person", receiptId: sends[0].id,
     assignee: "helper", nextStep: assistance.nextStep, checkAt: assistance.checkAt });
   assert.equal(service.ledger.task(task.id)?.phase, "queued");
