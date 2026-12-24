@@ -43,6 +43,10 @@ test("Router guidance judges audience and current task scope before dispatch", a
   assert.match(guidance, /Do not enumerate fixed cases/i);
   assert.match(guidance, /current message's sender, recipient and body/i);
   assert.match(guidance, /quoted or replied-to content.*supporting evidence/i);
+  assert.match(guidance, /identify the concrete person or agent expected to handle this message/i);
+  assert.match(guidance, /candidate task.*recorded overall and scoped owners/i);
+  assert.match(guidance, /A task match identifies a possible subject, never the person who should answer/i);
+  assert.match(guidance, /current handler is another participant.*do not reply, dispatch or paraphrase/i);
   assert.match(guidance, /recent channel conversation/i);
   assert.match(guidance, /participant answering another participant/i);
   assert.match(guidance, /combine consecutive messages from one channel/i);
