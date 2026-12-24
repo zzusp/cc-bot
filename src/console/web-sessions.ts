@@ -266,9 +266,24 @@ function nativeLeadInputs(row:NativeRow,secrets:readonly string[]):Detail[] {
   });
 }
 
+/** Project a consumed Router queue message so the Router transcript reflects
+ * what it actually received and processed. Enqueued commands are intentionally
+ * omitted because the consumed remove record is the authoritative timestamp. */
+function nativeRouterInputs(row:NativeRow,secrets:readonly string[]):Detail[] {
+  if (row.type !== "queue-operation" || row.operation !== "remove" || row.reason === "cancelled" || !row.content) return [];
+  const message = /<message>([\s\S]*?)<\/message>/.exec(row.content)?.[1];
+  if (!message) return [];
+  let text = safeText(entity(message));
+  for (const secret of secrets) if (secret.length >= 8) text = text.replaceAll(secret, "[redacted]");
+  if (!text) return [];
+  const id = "router-input:" + createHash("sha256").update(JSON.stringify([row.sessionId, row.content])).digest("hex");
+  return [{ id, role: "user", kind: "router-input", text, createdAt: row.timestamp, nativeSessionId: row.sessionId }];
+}
+
 function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls: Map<string, {name: string; protected: boolean}>, secrets: readonly string[], resolveOrigin?: (value: RouterOrigin) => string): Detail[] {
   const createdAt = row.timestamp;
   if(role==="work"){const inputs=nativeLeadInputs(row,secrets);if(inputs.length)return inputs;}
+  if(role==="router"){const inputs=nativeRouterInputs(row,secrets);if(inputs.length)return inputs;}
   const originLabel = (value?: RouterOrigin) => role === "router" && resolveOrigin
     ? { originLabel: value ? resolveOrigin(value) : "来源未记录" } : {};
   if (!row.uuid || row.isSidechain || !row.message) return [];
@@ -379,7 +394,7 @@ export async function nativeSessionPage({ dataDir, sessionId, query, active, rol
       if (!line) continue;
       try {
         const row = JSON.parse(line) as NativeRow;
-        if (row.sessionId !== sessionId || (row.type !== "user" && row.type !== "assistant" && !(role==="work"&&row.type==="queue-operation"))) continue;
+        if (row.sessionId !== sessionId || (row.type !== "user" && row.type !== "assistant" && row.type !== "queue-operation")) continue;
         const values = project(row, role, toolCalls, secrets, resolveOrigin).filter(value => {
           if (!value.id.startsWith("notice:")&&!value.id.startsWith("lead-source:")) return true;
           if (seenNotices.has(value.id)) return false;

@@ -318,3 +318,22 @@ test("a native mid-turn steer is displayed at its actual consumed time, not the 
   const page=await nativeSessionPage({dataDir,sessionId,query:new URLSearchParams(),active:true,role:"work"});
   assert.deepEqual(page?.items.map(x=>[x.role,x.text,x.createdAt]),[["user",question,at]]);
 });
+
+test("Router history displays consumed queue messages", async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), "cc-router-queue-ui-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const sessionId = "13bbf8a1-3919-4563-b939-1e72f2fa678c";
+  const dir = join(dataDir, "claude", "projects", "fixture");
+  await mkdir(dir, { recursive: true });
+  const { formatTurn } = await import("../src/turn.ts");
+  const content = formatTurn({ role: "router", objective: "Process the incoming message", message: "明天 10:00 前给你确定结果：User、Admin 两份构建回执齐则核对并推进。" });
+  await writeFile(join(dir, sessionId + ".jsonl"), [
+    { type: "queue-operation", operation: "enqueue", sessionId, timestamp: "2026-12-24T13:36:44.770Z", content },
+    { type: "queue-operation", operation: "remove", sessionId, timestamp: "2026-12-24T13:36:46.802Z", content },
+    { type: "queue-operation", operation: "remove", reason: "cancelled", sessionId, timestamp: "2026-12-24T13:36:47.000Z", content }
+  ].map(x => JSON.stringify(x)).join("\n") + "\n");
+  const page = await nativeSessionPage({ dataDir, sessionId, query: new URLSearchParams(), active: true, role: "router" });
+  assert.deepEqual(page?.items.map(x => [x.role, x.kind, x.text, x.createdAt]), [[
+    "user", "router-input", "明天 10:00 前给你确定结果：User、Admin 两份构建回执齐则核对并推进。", "2026-12-24T13:36:46.802Z"
+  ]]);
+});
