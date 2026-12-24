@@ -27,6 +27,22 @@ const ignoreBatch = (batch: BatchInput[]) => ({
   action: "batch", decisions: batch.map(({ position }) => ({ position, decision: { action: "ignore" } }))
 });
 
+test("Router guidance judges audience and current task scope before dispatch", async t => {
+  let guidance = "";
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role !== "router") return result("fixture", "", { action: "ignore" });
+    guidance = options.guidance ?? "";
+    const batch = readBatch(turn);
+    return result("router", "", batch ? ignoreBatch(batch) : { action: "ignore" });
+  });
+  f.channels.receive(message("audience-guidance", "A comment from another participant"));
+  await f.app.poll();
+  assert.match(guidance, /first decide whether the message is addressed to this Bot/i);
+  assert.match(guidance, /Task relevance alone also does not mean the Bot should continue following it/i);
+  assert.match(guidance, /combine consecutive messages from one channel/i);
+  assert.match(guidance, /at most one outward reply for consecutive messages/i);
+});
+
 const message = (messageId: string, text: string, replyTo?: string): InboundMessage => ({
   channel: "fixture", conversationId: "test-room", messageId, text, replyTo,
   occurredAt: Date.now(), senderId: "operator", revision: "1", kind: "message"
