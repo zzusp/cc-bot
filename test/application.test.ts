@@ -39,7 +39,8 @@ test("Router guidance judges audience and current task scope before dispatch", a
   await f.app.poll();
   assert.match(guidance, /first decide whether the message is addressed to this Bot/i);
   assert.match(guidance, /Task relevance alone also does not mean the Bot should continue following it/i);
-  assert.match(guidance, /latest explicit handoff, reassignment, owner change, or instruction to stop following/i);
+  assert.match(guidance, /current conversation, Bot setting, authorization, task record and latest factual evidence/i);
+  assert.match(guidance, /Do not enumerate fixed cases/i);
   assert.match(guidance, /combine consecutive messages from one channel/i);
   assert.match(guidance, /at most one outward reply for consecutive messages/i);
 });
