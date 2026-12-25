@@ -3849,13 +3849,12 @@ export class CCApplication {
     // A receipt can arrive after Work is persisted but before the same execution
     // has recorded its native Review. Let that execution finish projecting the
     // existing facts before closing; late receipts still settle directly.
-    const execution=this.#latestExecution.get(taskId);
+    const execution=this.#inFlight.get(taskId);
     if (execution) {
       void execution.then(()=>this.#settleConfirmedReply(taskId,receiptId));
       return;
     }
-    await this.#closeQuietly(task);
-    this.ledger.checkLead(taskId,s.roundId,s.inputSeq);
+    await this.#trackWork(taskId,()=>this.#settleLead(taskId,s.roundId),true);
   }
 
   async #settleLead(taskId:string,round:string) {

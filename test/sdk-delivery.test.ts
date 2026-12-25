@@ -924,3 +924,57 @@ test("native outward review cannot approve a different draft than Lead selected"
     assert.ok(!sent.includes(final) && !sent.includes("Wrong draft delivered to the reviewer."));
   } finally {await app.close();store.close();ledger.close();}
 });
+
+test("a late receipt joins the existing recovered settlement ending review", {timeout:45000}, async t=>{
+  const entered=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  let reviews=0;
+  const f=await fixture(t,request=>{
+    const system=JSON.stringify(request.system);
+    if(system.includes("Review the proposed ending, not just the wording")) {
+      reviews++;
+      entered.resolve();
+      return {type:"tool_use",id:"toolu_late_ending_review",name:"StructuredOutput",
+        input:{accepted:true,finalApproved:true,reason:"The recorded blocked attempt has a definitive ending."},wait:release.promise};
+    }
+    return {type:"tool_use",id:"toolu_late_idle",name:"StructuredOutput",input:{action:"ignore"}};
+  });
+  const {CCApplication}=await import("../src/application.ts");
+  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
+  const {TaskLedger}=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(){assert.fail("Existing receipts must not send again");}}]});
+  const app=new CCApplication({...f,ledger,channels});
+  const source={channel:"fixture",conversationId:"room",messageId:"request"};
+  const taskId="late-settlement",round="late-round";
+  ledger.createTask({id:taskId,title:"Verify outstanding evidence",source});
+  ledger.record(taskId,{kind:"start",roundId:round});
+  ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"original-lead"});
+  ledger.record(taskId,{kind:"work-complete",id:round,sessionId:"original-lead",result:"A definitive blocker was reported."});
+  ledger.record(taskId,{kind:"review",sessionId:"original-review",accepted:true,finalApproved:false,reason:"The evidence is partial."});
+  assert.ok(ledger.leadResult(taskId,round,0,"ending",{decision:{kind:"quiet_close",reason:"No further evidence source remains."}}));
+  ledger.recordReceipt({id:round+":delivery",taskId,source,final:true,workEventId:round,outcome:"sent",messageId:"final-receipt"});
+  const late=round+":round-outcome";
+  ledger.recordReceipt({id:late,taskId,source,purpose:"reply",outcome:"unknown"});
+  store.reserve({id:late,channel:source.channel,conversationId:source.conversationId,state:"sent",messageId:"late-receipt"});
+  try {
+    await app.poll();
+    await entered.promise;
+    const receiptReconciled=app.reconcileReplies().then(()=>true);
+    const settled=await Promise.race([receiptReconciled,new Promise<boolean>(resolve=>setTimeout(()=>resolve(false),1500))]);
+    assert.equal(settled,true,"Receipt reconciliation must not launch or wait for a competing ending Review");
+    assert.equal(reviews,1);
+    release.resolve();
+    await app.waitForWork();
+    assert.equal(ledger.receipt(late)?.outcome,"sent");
+    assert.equal(ledger.task(taskId)?.phase,"closed");
+    assert.equal(ledger.events(taskId).filter(e=>e.kind==="close").length,1);
+    const endingReview=ledger.task(taskId)?.sessions.review;
+    assert.ok(endingReview && endingReview!=="original-review","record the independent ending Review session on the task");
+    assert.ok(ledger.events(taskId).some(e=>e.kind==="link-session" && e.role==="review" && e.sessionId===endingReview));
+    assert.equal(ledger.task(taskId)?.review?.finalApproved,false,"ending approval must not rewrite the original partial outcome as full completion");
+    assert.equal(reviews,1);
+  } finally {
+    release.resolve();
+    await app.close();store.close();ledger.close();
+  }
+});
