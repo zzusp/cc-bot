@@ -670,11 +670,30 @@ export class CCApplication {
   startRouter(): Promise<void> {
     if (this.#options.run || this.#closed || this.#options.abortController?.signal.aborted) return Promise.resolve();
     if (this.#routerOpening) return this.#routerOpening;
-    if (this.#router && !this.#router.isClosed()) return this.#router.initialization().then(() => {});
+    if (this.#router && !this.#router.isClosed()) return this.#router.initialization().then(() => this.#maybeStartRouterShadow());
     const opening = this.#role("router", {objective:"",message:""}, {openResident:true,resume:this.#routerId,schema:residentRouterSchema,guidance:dispatchGuide})
-      .then(() => {}).finally(() => { if (this.#routerOpening === opening) this.#routerOpening = undefined; });
+      .then(() => this.#maybeStartRouterShadow()).finally(() => { if (this.#routerOpening === opening) this.#routerOpening = undefined; });
     this.#routerOpening = opening;
     return opening;
+  }
+
+  async #maybeStartRouterShadow() {
+    const runner = this.#router;
+    if (!runner || runner.isClosed() || this.#routerShadow || !this.#routerId) return;
+    const usage = await runner.contextUsage().catch(() => undefined);
+    const threshold = usage?.autoCompactThreshold ?? (usage?.maxTokens ? Math.floor(usage.maxTokens * 0.8) : undefined);
+    if (!usage || threshold === undefined || usage.totalTokens < threshold) return;
+    const transcriptEntryId = await runner.latestTranscriptEntry().catch(() => undefined);
+    if (!transcriptEntryId) return;
+    this.#startRouterShadow({
+      sessionId: this.#routerId,
+      output: undefined,
+      text: "",
+      durationMs: 0,
+      usage: { inputTokens: 0, outputTokens: 0 },
+      contextUsage: usage,
+      transcriptEntryId
+    }, runner);
   }
   #busy = false;
   #replyCursor = "";

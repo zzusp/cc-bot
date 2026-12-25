@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import type { SDKControlGetContextUsageResponse, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionMessages, type SDKControlGetContextUsageResponse, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { openConversation } from "./conversation.ts";
 import type { SessionOptions } from "./runtime.ts";
 import type { InterruptionReason, WorkMemoryEvidence, WorkPermissionDenial, WorkToolReceipt } from "./ledger/types.ts";
@@ -659,6 +659,12 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         shadow.close();
         throw error;
       }
+    },
+    contextUsage: () => readContext(),
+    async latestTranscriptEntry(): Promise<string | undefined> {
+      if (!sessionId) return;
+      const messages = await getSessionMessages(sessionId, { includeSystemMessages: true });
+      return messages.at(-1)?.uuid;
     },
     finishStandaloneBy(deadline?: string) {
       if (!standaloneDrain) return;
