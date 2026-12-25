@@ -727,7 +727,16 @@ export class CCApplication {
   get channels() { return this.#options.channels; }
   ownsTaskExecution(taskId: string) { return this.#patrolTaskActive(taskId); }
   isRecoveringInterruption(taskId: string, interruptionId: string) {
-    return this.#patrolInterruptions.get(taskId)===interruptionId && this.#inFlight.has(taskId);
+    if (this.#patrolInterruptions.get(taskId)!==interruptionId) return false;
+    // A Lead-backed recovery is only visible as recovering while the Lead has
+    // actual work in flight. The patrol reservation can outlive the SDK turn
+    // (for example while it is finishing bookkeeping); using it as the badge
+    // made an idle Lead appear to be running forever. Router-only recoveries
+    // still use the patrol reservation because they have no Lead session.
+    const task = this.ledger.task(taskId);
+    return task?.sessions.work
+      ? this.#liveWork.has(taskId) || this.#inFlight.has(taskId)
+      : this.#inFlight.has(taskId) || this.#patrolTasks.has(taskId);
   }
 
   async poll(limit = intakeWindow): Promise<number> {
