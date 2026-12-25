@@ -746,13 +746,22 @@ export class CCApplication {
       }
       const inputs = await Promise.all(batch.map(entry => Promise.all([this.#readMissingQuote(entry), this.#routerTurnImages(entry)] as const)));
       const context = batch.length > 1 ? batch.map((entry, i) => this.#routeContext(entry, ...inputs[i]!)) : undefined;
-      const planned = context ? await this.#planBatch(batch, context).catch(error => {
-        if (compactionFailed(error)) return undefined;
+      let batchPlanningCompactionFailed = false;
+      const planned = context ? await this.#planBatch(batch, context).catch(async error => {
+        if (compactionFailed(error)) {
+          // A full batch can exceed the remaining prompt budget even though
+          // each message is processable on its own. Reset the resident Router
+          // and fall back to the existing per-message path instead of leaving
+          // the whole batch to be replayed unchanged on the next poll.
+          batchPlanningCompactionFailed = true;
+          await this.#closeRouter(true);
+          return undefined;
+        }
         if (!requestStopped(error)) throw error;
         this.#recordSourceFailure(batch, error);
         return undefined;
       }) : undefined;
-      if (context && !planned) return admitted.length - batch.length;
+      if (context && !planned && !batchPlanningCompactionFailed) return admitted.length - batch.length;
       const started = planned ? new Set<string>() : undefined;
       const workBatch = planned ? new Map<string, QueuedBatchWork>() : undefined;
       const applied: { entry: InboxEntry; position: number }[] = [];
@@ -3702,17 +3711,10 @@ export class CCApplication {
           schema: !this.#options.run ? residentRouterSchema : scope?.reviewDisposition ? reviewDispositionSchema :
             scope?.batchDecision ? routerBatchSchema : routerSingleSchema, guidance: dispatchGuide, handoff
         });
-        const changes = (result.output as RouterMemory | undefined)?.memoryChanges;
-        if (Array.isArray(changes) && changes.length && this.#options.stageRouterMemory) {
-          const saved=await this.#options.stageRouterMemory(changes);
-          if(saved)this.ledger.learning?.recordConversation("conversation",saved);
-          if(saved?.some(x=>!["created","updated","unchanged"].includes(x.status)))throw new Error("Memory update not confirmed");
-        }
-        const contacts = (result.output as RouterMemory | undefined)?.contactChanges;
-        if (Array.isArray(contacts) && contacts.length && this.#options.stageRouterContacts) {
-          const saved=await this.#options.stageRouterContacts(contacts);
-          if(saved?.some(x=>!["updated","unchanged"].includes(x.status)))throw new Error("Contact update not confirmed");
-        }
+        // Knowledge writes are side effects of a completed Router decision. They
+        // must not turn a finished turn into a failed turn and cause the same
+        // inbound message to be dispatched again.
+        this.#stageRouterKnowledge(result.output as RouterMemory | undefined, scope?.traceId);
         this.#routerId = result.sessionId;
         writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
         const activeRunner = this.#router;
@@ -4912,6 +4914,30 @@ export class CCApplication {
       this.#event("memory.learning.failed", "The verified lesson could not be staged", role, taskId, undefined,
         {traceId,state:"failed"});
     });
+  }
+
+  #stageRouterKnowledge(memory?: RouterMemory, traceId?: string) {
+    const changes = Array.isArray(memory?.memoryChanges) ? memory.memoryChanges : [];
+    if (changes.length && this.#options.stageRouterMemory) {
+      void Promise.resolve().then(() => this.#options.stageRouterMemory!(changes)).then(saved => {
+        if (saved) this.ledger.learning?.recordConversation("conversation", saved);
+        if (saved?.some(x => !["created", "updated", "unchanged"].includes(x.status)))
+          throw new Error("Memory update not confirmed");
+      }).catch(() => {
+        this.#event("memory.learning.failed", "The Router memory update could not be confirmed", "router", undefined, undefined,
+          {traceId,state:"failed"});
+      });
+    }
+    const contacts = Array.isArray(memory?.contactChanges) ? memory.contactChanges : [];
+    if (contacts.length && this.#options.stageRouterContacts) {
+      void Promise.resolve().then(() => this.#options.stageRouterContacts!(contacts)).then(saved => {
+        if (saved?.some(x => !["updated", "unchanged"].includes(x.status)))
+          throw new Error("Contact update not confirmed");
+      }).catch(() => {
+        this.#event("contact.learning.failed", "The Router contact update could not be confirmed", "router", undefined, undefined,
+          {traceId,state:"failed"});
+      });
+    }
   }
 
   #trackWork(taskId: string, run: (hasLaterWork: () => boolean) => Promise<void>, progressOnly = false) {
