@@ -204,6 +204,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       leadPeerAddress ??= await namedPeerReady(handle.session, options, lead);
     };
     options = { ...options, guidance: [options.guidance,
+      ...(options.thinkingPeer ? [] : ["当前 Thread 内委派成员时，先识别完成整体目标所需的能力及相互依赖，确定跨成员共用的设计决策、接口约定及共同验收事实。沿能力边界分派可独立交付和验收的 Goal，确认成员的工作可以在这些约定下真实独立推进；成员负责完整实现和自验，不默认按开发、测试、文档等阶段拆分，也不要把操作步骤当 Goal。不要为拆而拆：如果分开反而造成高度耦合，就保持一个 Goal。根据实际成果动态调整，跨边界决策由 Lead 协调，成员自行决定范围内的实现细节，依赖通过 Team 直接沟通。"]),
       "Your own address is " + lead + ". Choose how many independent members you need, including none. " +
       "To enlist one, use SendMessage with a new name starting with " + prefix +
       " followed by a short role label (1-32 lowercase letters, digits or hyphens). The first assignment starts that session. " +

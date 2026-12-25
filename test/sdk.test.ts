@@ -510,6 +510,7 @@ for(const mode of ["multiple", "no-advice", "failed-send", "disconnected", "foll
       return {type:"text",text:"Alternative complete"};
     }
     if(system.includes("You are Think, the independent thinking member")){
+      assert.doesNotMatch(system,/沿能力边界分派可独立交付和验收的 Goal/);
       if(mode==="no-advice") {thinkCompleted=true;return {type:"text",text:"No additional useful insight",wait:leadYield.promise};}
       if(mode==="failed-send") {
         if(!history.includes("toolu_think_failed_advice")) return send("toolu_think_failed_advice","cc-unavailable-peer-"+process.pid,"This native send will fail",leadYield.promise);
@@ -997,6 +998,7 @@ for(const bySocket of [false,true]) test("native Team members exchange dependent
     const sys=JSON.stringify(body.system), history=JSON.stringify(body.messages);
     if(sys.includes("independent team member")){
       assert.match(sys,/use native ListAgents to discover existing members of this Team and SendMessage to collaborate with them directly/);
+      assert.doesNotMatch(sys,/沿能力边界分派可独立交付和验收的 Goal/);
       assert.match(sys,/Share only a new fact, decision, request or correction that advances the work/);
       if(sys.includes("Your address is "+prefix+"source")){
         if(history.includes(request)){
@@ -1031,6 +1033,8 @@ for(const bySocket of [false,true]) test("native Team members exchange dependent
       memberWaiting.resolve();
       return {type:"text",text:"Waiting for the source member's reply."};
     }
+    assert.match(sys,/确定跨成员共用的设计决策、接口约定及共同验收事实/);
+    assert.match(sys,/沿能力边界分派可独立交付和验收的 Goal/);
     prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
     if(history.includes(resultA)&&history.includes(resultB)) return {type:"text",text:"Verified combined team outcome"};
     if(!history.includes("toolu_assign_source")) return send("toolu_assign_source",prefix+"source","verify-source");
