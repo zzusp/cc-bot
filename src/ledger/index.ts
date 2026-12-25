@@ -954,7 +954,6 @@ export class TaskLedger {
       case "created":
         return;
       case "add-source":
-        if (isTerminal(task)) throw new Error("Resume the closed task before adding a source");
         if (event.requirement || event.resultDelivery || event.responsiblePerson || event.responsibilityOwners?.length) task.requirementEventId = event.id;
         if (!task.sources.some(source => sameSource(source, event.source))) {
           task.sources.push(event.source);
@@ -974,7 +973,6 @@ export class TaskLedger {
         if (event.requirement && event.updatedTitle) task.title = event.updatedTitle;
         return;
       case "link-session":
-        if (isTerminal(task)) throw new Error("Resume the closed task before linking a session");
         task.sessions[event.role] = event.sessionId;
         if (event.role==="work" && task.settlement?.state==="open") task.settlement.sessionId??=event.sessionId;
         return;
