@@ -3801,7 +3801,7 @@ export class CCApplication {
     const s=task.settlement;
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
         s.decision.completionScope && s.decision.completionScope!=="task" ||
-        task.review?.accepted!==true || s.decision.completionScope==="task" && task.review.finalApproved!==true ||
+        s.decision.completionScope==="task" && (task.review?.accepted!==true || task.review.finalApproved!==true) ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
