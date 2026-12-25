@@ -2989,6 +2989,9 @@ test("a live breakpoint recovery updates detail and lists without clearing the l
     assert.equal(f.ledger.task(id)?.interruption?.eventId,interrupted.interruption?.eventId,"Do not clear the unresolved ledger entry while its recovery is running.");
   } finally { release.resolve();await running; }
   assert.equal((await detail()).state,"interrupted","An unresolved breakpoint reappears when recovery stops.");
+  assert.equal((await detail()).session?.status,"idle","An idle Lead must not keep a recovering projection.");
+  assert.equal(f.app.isRecoveringInterruption(id, interrupted.interruption!.eventId),false,
+    "The transient recovery marker clears once the Lead has stopped.");
   assert.equal((await get("/overview")).interrupted?.total,1);
 });
 
