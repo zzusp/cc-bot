@@ -1,5 +1,5 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -357,7 +357,7 @@ test("a verified Lead round updates existing memory and a separate native sessio
   } finally {await app.close();ledger.close();store.close();}
 });
 
-test("Lead sizes its team on demand, reuses a member and grows beyond two", {timeout:60000}, async t => {
+for(const followUpSocket of [false,true]) test("Lead sizes its team on demand, reuses a member and grows beyond two; follow-up socket="+followUpSocket, {timeout:60000}, async t => {
   const { openRoleRunner } = await import("../src/role-runner.ts");
   const lead = "cc-test-lead-" + process.pid;
   const roles = ["source","source","logs","checks"];
@@ -381,8 +381,15 @@ test("Lead sizes its team on demand, reuses a member and grows beyond two", {tim
     if (i===-1) return {type:"text",text:"Verified"};
     const id = "toolu_delegate_"+i;
     if (history.includes(id)) return {type:"text",text:"Waiting"};
+    let to=prefix+roles[i];
+    if(followUpSocket && i===1) {
+      const dir=join(f.dataDir,"claude","sessions");
+      const registered=readdirSync(dir).filter(x=>x.endsWith(".json")).map(x=>JSON.parse(readFileSync(join(dir,x),"utf8"))).find(row=>row.name===to);
+      assert.ok(registered?.messagingSocketPath);
+      to="uds:"+registered.messagingSocketPath;
+    }
     return {type:"tool_use",id,name:"SendMessage",
-      input:{to:prefix+roles[i],message:"fixture-assignment-"+i,summary:"Check assigned evidence"}};
+      input:{to,message:"fixture-assignment-"+i,summary:"Check assigned evidence"}};
   });
   const runner = openRoleRunner({...f, role:"work", teamLead:true, sessionName:lead});
   const result = await runner.run({objective:"Use your team",message:"Check the fixture"}).finally(() => runner.close());
@@ -882,7 +889,7 @@ for(const configured of [200000,272000]) test("native SDK applies 80 percent aut
   }finally{q.close();}
 });
 
-test("native Team members exchange dependent evidence directly and return verified outcomes to Lead", {timeout:60000}, async t=>{
+for(const bySocket of [false,true]) test("native Team members exchange dependent evidence directly and return verified outcomes to Lead; socket="+bySocket, {timeout:60000}, async t=>{
   const {openRoleRunner}=await import("../src/role-runner.ts");
   const lead="cc-team-peer-lead-"+process.pid;
   const request="Please provide the verified source digest for my comparison.";
@@ -891,6 +898,13 @@ test("native Team members exchange dependent evidence directly and return verifi
   const resultB="Member B verified the source digest.";
   const leadWaiting=Promise.withResolvers<void>(), memberWaiting=Promise.withResolvers<void>(), peerReceived=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
   let prefix="", aReceived=false, bReceived=false, listed=false;
+  const addressFor=(name:string)=>{
+    if(!bySocket)return name;
+    const dir=join(f.dataDir,"claude","sessions");
+    const row=readdirSync(dir).filter(x=>x.endsWith(".json")).map(x=>JSON.parse(readFileSync(join(dir,x),"utf8"))).find(x=>x.name===name);
+    assert.ok(row?.messagingSocketPath,"existing native peer has its registered socket");
+    return "uds:"+row.messagingSocketPath;
+  };
   const send=(id:string,to:string,message:string)=>({type:"tool_use",id,name:"SendMessage",input:{to,message,summary:"Coordinate dependent evidence"}});
   const f=await fixture(t,body=>{
     const sys=JSON.stringify(body.system), history=JSON.stringify(body.messages);
@@ -900,8 +914,15 @@ test("native Team members exchange dependent evidence directly and return verifi
       if(sys.includes("Your address is "+prefix+"source")){
         if(history.includes(request)){
           bReceived=true;peerReceived.resolve();
-          if(!history.includes("toolu_source_final")) return {...send("toolu_source_final",lead,resultB),wait:release.promise};
-          if(!history.includes("toolu_peer_answer")) return send("toolu_peer_answer",prefix+"compare",answer);
+          if(!history.includes("toolu_source_final")) return {...send("toolu_source_final",addressFor(lead),resultB),wait:release.promise};
+          if(!history.includes("toolu_peer_answer")) {
+            const target=addressFor(prefix+"compare");
+            if(bySocket){
+              const incoming=body.messages.flatMap((m:any)=>typeof m.content==="string"?[m.content]:m.content.map((b:any)=>b.text??"")).find((value:string)=>value.includes(request)&&value.includes("from-name=\""+prefix+"compare\""));
+              assert.ok(incoming?.includes('from="'+target+'"'),"peer reply uses the actual sender socket in the native envelope");
+            }
+            return send("toolu_peer_answer",target,answer);
+          }
           return {type:"text",text:"Source outcome returned."};
         }
         assert.ok(history.includes("verify-source"));
@@ -910,7 +931,7 @@ test("native Team members exchange dependent evidence directly and return verifi
       assert.ok(sys.includes("Your address is "+prefix+"compare"));
       if(history.includes(answer)){
         aReceived=true;
-        if(!history.includes("toolu_compare_final")) return send("toolu_compare_final",lead,resultA);
+        if(!history.includes("toolu_compare_final")) return send("toolu_compare_final",addressFor(lead),resultA);
         return {type:"text",text:"Comparison outcome returned."};
       }
       if(!history.includes("toolu_member_discover"))
@@ -918,7 +939,7 @@ test("native Team members exchange dependent evidence directly and return verifi
       if(!history.includes("toolu_peer_request")){
         listed=body.messages.flatMap((m:any)=>m.content).some((c:any)=>c.tool_use_id==="toolu_member_discover"&&JSON.stringify(c).includes(prefix+"source"));
         assert.ok(listed,"ListAgents discovers the existing native team member");
-        return send("toolu_peer_request",prefix+"source",request);
+        return send("toolu_peer_request",addressFor(prefix+"source"),request);
       }
       memberWaiting.resolve();
       return {type:"text",text:"Waiting for the source member's reply."};

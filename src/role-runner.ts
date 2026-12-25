@@ -125,7 +125,7 @@ async function namedPeerReady(session: ReturnType<typeof openConversation>["sess
     options.abortController?.signal.throwIfAborted();
     try {
       const entry = JSON.parse(await readFile(path, "utf8"));
-      if (entry?.pid === init.pid && entry.name === name && entry.messagingSocketPath) return init;
+      if (entry?.pid === init.pid && entry.name === name && typeof entry.messagingSocketPath === "string" && entry.messagingSocketPath) return "uds:" + entry.messagingSocketPath;
     } catch (error) {
       // SDK 就地刷新注册文件，创建和改名期间可能暂时缺失或只写入了部分 JSON。
       if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -144,6 +144,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
   const lead = options.teamLead && options.sessionName;
   if (lead) {
     const prefix = "cc-member-" + randomUUID().slice(0, 12) + "-";
+    const memberAddresses = new Map<string,string>();
+    let leadPeerAddress: string | undefined;
     const prepare = async (sessionName: string) => {
       const { workspace, dataDir, model, effort, env, abortController, resources } = options;
       const member = openConversation({
@@ -163,7 +165,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           if(event.type==="assistant" && !event.parent_tool_use_id)
             for(const block of event.message.content) if(block.type==="tool_use" && block.name==="SendMessage") {
               const to=(block.input as {to?:string}).to;
-              if(to===lead || to && memberStarts.has(to)) peerCalls.add(block.id);
+              if(to===lead || to && (to===leadPeerAddress || memberStarts.has(to) || memberAddresses.has(to))) peerCalls.add(block.id);
             }
           if(event.type==="user" && Array.isArray(event.message.content) &&
             (event.tool_use_result as {success?:boolean}|undefined)?.success===true)
@@ -190,7 +192,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         if (!closed && !abortController?.signal.aborted) end(error instanceof RoleRunError ? error : new RoleRunError("team-member-failed", undefined, sessionId));
         member.close();
       }));
-      await namedPeerReady(member.session, options, sessionName);
+      memberAddresses.set(await namedPeerReady(member.session, options, sessionName),sessionName);
+      leadPeerAddress ??= await namedPeerReady(handle.session, options, lead);
     };
     options = { ...options, guidance: [options.guidance,
       "Your own address is " + lead + ". Choose how many independent members you need, including none. " +
@@ -203,8 +206,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       { matcher:"^SendMessage$", hooks:[async event => {
         if (event.hook_event_name !== "PreToolUse" || event.agent_id || closed) return {};
         const {to} = event.tool_input as {to?:unknown};
-        if (typeof to !== "string" || !to.startsWith(prefix)) return {};
-        const name = to.split(" ")[0]!;
+        if (typeof to !== "string" || !to.startsWith(prefix) && !memberAddresses.has(to)) return {};
+        const name = memberAddresses.get(to) ?? to.split(" ")[0]!;
         if (!/^[a-z0-9-]{1,32}$/.test(name.slice(prefix.length)))
           return {decision:"block",reason:"Use a short lowercase role label after your team prefix."};
         if (!memberStarts.has(name)) memberStarts.set(name, prepare(name));
