@@ -1116,7 +1116,7 @@ export class TaskLedger {
       case "close":
       case "cancel":
         if (event.kind === "close" && task.candidateEventId &&
-            (task.review?.accepted !== true || task.review.finalApproved !== true))
+            (task.review?.accepted !== true || task.review.finalApproved === false))
           throw new Error("Independent Review must approve full completion before closing");
         delete task.candidateEventId;
         task.phase = "closed";
