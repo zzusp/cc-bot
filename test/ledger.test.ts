@@ -607,3 +607,31 @@ test("public completion and report commitments are independent of external wait 
   assert.equal(ledger.nextEstimateDue(at(39)),undefined);
   assert.equal(ledger.nextEstimateDue(at(40))?.promiseReceiptId,"revised-success");
 });
+
+test("marked final external wait remains durable through a due Lead round and closure", t=>{
+  const db=new TaskLedger(":memory:");
+  t.after(()=>db.close());
+  const taskId="wait-close";
+  const earlier=new Date(Date.now()-1000).toISOString();
+  const plan={kind:"time" as const,trigger:"automatic" as const,condition:"External publication",nextStep:"Read artifact",assignee:"Lead",checkAt:earlier,lastCheck:true};
+  db.createTask({id:taskId,title:"Verify publication"});
+  db.record(taskId,{kind:"start",roundId:"first"});
+  db.record(taskId,{kind:"link-session",role:"work",sessionId:"original-lead"});
+  db.record(taskId,{kind:"follow-up",plan});
+  const due=db.nextDue()!;
+  assert.equal(due.kind,"follow-up");
+  assert.deepEqual(db.startDueWork(due as Extract<typeof due,{kind:"follow-up"}>,"last")?.followUp?.plan,plan);
+  assert.deepEqual(db.task(taskId)?.settlement?.checkedFollowUp,plan);
+  assert.ok(db.leadResult(taskId,"last",0,"ending",{decision:{kind:"quiet_close",waiting:true,reason:"No new artifact"}}));
+  db.record(taskId,{kind:"close",reason:"No new artifact",waiting:db.task(taskId)?.settlement?.checkedFollowUp});
+  assert.deepEqual(db.task(taskId)?.closure?.waiting,plan);
+  assert.equal(db.task(taskId)?.delivery,undefined);
+  assert.equal(db.nextDue(),undefined);
+  db.record(taskId,{kind:"resume"});
+  db.record(taskId,{kind:"start",roundId:"new"});
+  assert.equal(db.task(taskId)?.sessions.work,"original-lead");
+  assert.equal(db.task(taskId)?.settlement?.checkedFollowUp,undefined);
+  const future={...plan,checkAt:new Date(Date.now()+60000).toISOString(),lastCheck:false};
+  assert.ok(db.leadResult(taskId,"new",0,"progress",{decision:{kind:"wait",reason:"new evidence"},update:{action:"follow_up",plan:future}}));
+  assert.equal(db.task(taskId)?.followUp?.plan.lastCheck,false);
+});

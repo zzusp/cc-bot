@@ -80,6 +80,7 @@ export type Decision = {
   mentions?: string[];
   taskId?: string;
   resume?: boolean;
+  waiting?: boolean;
   closeTaskIds?: string[];
   beforeCloseText?: string;
   blockedReport?: string;
@@ -127,7 +128,8 @@ const decisionSchema = {
     replyTo: { type: "string", description: "Exact messageId in the destination conversation to quote. Omit to quote the current message being answered; never infer a task's original message." },
     mentions: { type: "array", items: { type: "string" }, description: "Exact provider IDs of people to @ in this reply. Omit when no explicit mention is needed; do not derive mentions from the quoted message sender, task owner or recipient." },
     taskId: { type: "string" },
-    resume: { type: "boolean", description: "Set true when you determine from the current request and existing task that actual execution of the closed task must resume; not for status, history, factual updates or ordinary task discussion." },
+    resume: { type: "boolean", description: "Set true when you determine from the current request and existing task that actual execution of the closed task must resume; not for status, history, or ordinary non-actionable updates. Material new evidence that advances a task closed while waiting is sufficient to resume its original Lead, without another explicit assignment." },
+    waiting: { type: "boolean", description: "For a due follow-up close only: true when the final external check still has no material progress and the original wait must be preserved." },
     title: { type: "string", description: "New tasks only. A concise description of the actual goal from current and referenced messages. Do not use generic wording such as 这是你的工作 or merely copy an instruction." },
     operationGoal: {enum:["started","verified"], description:"For a Work assignment that explicitly asks you to cause an external effect (not research or status): use started only if the requested end point is initiation; otherwise require verified completion. Omit for a how-to question."},
     updatedTitle: { type: "string", description: "Only with work or controlAction=work on an existing task, when the current request clarifies its vague original title or materially changes its goal. Give a concise standalone title for the same task. Omit for status, ordinary evidence, routine follow-up and rework with unchanged goals." },
@@ -179,7 +181,7 @@ const decisionSchema = {
         trigger: {type:"string",enum:["automatic","agreed"],description:"Only for automatic events or a previously agreed appointment. Never use a timer for human action."},
         condition: {type:"string",minLength:1,description:"Required for time. Name the external change or agreed milestone that makes another check useful. Do not name the checker or describe your own unfinished work."},
         nextStep: { type: "string" },
-        assignee: { type: "string" }, checkAt: { type: "string" }, receiptId: { type: "string" }
+        assignee: { type: "string" }, checkAt: { type: "string" }, receiptId: { type: "string" }, lastCheck: { type: "boolean" }
       }, additionalProperties: false
     },
     assistance: {
@@ -405,7 +407,7 @@ const dispatchGuide = [
   "Before selecting work, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not select work without taskId merely because no candidate was found or because the wording is imperative. Select work without taskId only when you judge that the requester stated an independent objective; the service executes that decision and does not infer task creation.",
   "Choose one owner per message. Answer directly when the available facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign one new Lead for a genuinely new task. Pass the original request, relevant facts and authorized scope, not directions on how to do the work. An optional acknowledgment is not the answer.",
   "Deliver the approved Lead draft unchanged to its authorized destination. Distinguish assignment delivery, receipt of a draft, and confirmed outward delivery. A rejected handoff was not sent; a missing receipt alone does not establish channel submission. If something fails or is uncertain, check the first missing confirmation. Keep the original task and authorized recipient; do not resend blindly, switch channels or repeat completed work.",
-  "For an explicit request to execute now, select work with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
+  "For an explicit request to execute now, select work with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Select work with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
   "When the current input provides a native inquiry route for task_progress or task_verify, or an available native steer route to an active Lead, decide from the conversation and use the selected route within this routing turn. Otherwise return a structured routing decision first; do not guess a Lead address.",
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
   "When asked to stop existing work, close the matching tasks without claiming delivery. For an explicit correction or recall request use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
@@ -1517,7 +1519,7 @@ export class CCApplication {
       lastRequesterReceipt.channel === lastRequesterReply?.source.channel && lastRequesterReceipt.conversationId === lastRequesterReply.source.conversationId
       ? lastRequesterReceipt : undefined;
     const turn: Turn = {
-      currentFacts: ["Current time: " + (at ?? new Date().toISOString())],
+      currentFacts: ["Current time: " + (at ?? new Date().toISOString()), ...(notice.kind==="follow-up" ? ["For an unchanged due external wait, select follow_up with lastCheck=true for one additional check; if that marked check is unchanged, select close with waiting=true, preserving unresolved facts. Reset the marker after material progress. Honor explicit monitoring and outstanding commitments; internal active work is not subject to this default."] : [])],
       objective: notice.kind === "schedule" ? notice.instruction : "Continue the original task.",
       event:"ledger-notice",
       message: JSON.stringify(notice),
@@ -1665,7 +1667,7 @@ export class CCApplication {
         try {
           const closed = await this.#reportAssistanceBlocker(task, {text:blockedReport,outline:decision.outline}, notice.id, undefined, decision.instruction, decision.blockedOwnerRef,
             notice.kind === "schedule" ? undefined : notice, decision.reviewedSource, !!owner, undefined,
-            decision.nativeReviewedReply === true && !decision.blockedOwnerRef);
+            decision.nativeReviewedReply === true && !decision.blockedOwnerRef, decision.waiting && notice.kind==="follow-up" ? notice.plan : undefined);
           if (closed && notice.kind === "schedule") this.ledger.acknowledgeDue(notice);
         } catch (error) {
           if (!replyReviewRejected(error) || !this.#stopUnchangedPatrol(notice, task)) throw error;
@@ -1674,8 +1676,9 @@ export class CCApplication {
       }
       const reason = decision.instruction?.trim() || decision.text?.trim();
       if (!reason && notice.kind !== "schedule") return notice;
-      const event = { kind: "close", reason: reason || "No work remains" } as const;
-      if (!await this.#reviewEnding(task,event.reason,JSON.stringify(notice),notice.id)) return notice;
+      const waiting = decision.waiting && notice.kind==="follow-up" ? notice.plan : undefined;
+      const event = { kind: "close", reason: reason || "No work remains", ...(waiting && {waiting}) } as const;
+      if (!await this.#reviewEnding(task,event.reason,JSON.stringify(notice),notice.id,waiting)) return notice;
       if (notice.kind === "schedule") { this.ledger.applyScheduledTaskDecision(notice, event); return notice; }
       this.ledger.applyDueTaskDecision(notice, event);
       return notice;
@@ -1814,6 +1817,7 @@ export class CCApplication {
       message:JSON.stringify(notice),
       history:this.#linkedTaskHistory(task),
       currentFacts:[
+        "External follow-up: if unchanged and not marked lastCheck, return follow_up with the same confirmed receipt and lastCheck=true for one more check. If the marked check is unchanged, choose close with waiting=true and instruction giving the unresolved reason, without claiming completion. If progress occurred, continue or reset the marker. Honor explicit monitoring and commitments.",
         "Recorded request and deadline: " + JSON.stringify({ receipt:receipt?.outcome, recipient:request?.recipientName,
           sentQuestion:holder ? undefined : request?.requestText?.slice(0,1600), expectedReply:request?.expectedReply,
           blockingReason:request?.blockingReason, replyBy:request?.checkAt, checkAt:notice.plan.checkAt }),
@@ -1844,8 +1848,9 @@ export class CCApplication {
       const summary = selected.text?.trim() || formatBlockedReply(selected);
       if (!summary) {
         const reason = selected.instruction?.trim() || "The original Lead ended the follow-up without an outward report.";
-        if (await this.#reviewEnding(current,reason,JSON.stringify(notice),notice.id))
-          this.ledger.applyDueTaskDecision(notice,{kind:"close",reason});
+        const waiting=selected.waiting ? notice.plan : undefined;
+        if (await this.#reviewEnding(current,reason,JSON.stringify(notice),notice.id,waiting))
+          this.ledger.applyDueTaskDecision(notice,{kind:"close",reason,...(waiting && {waiting})});
         return;
       }
       const privateSource = selected.reviewedSource ?? (holder && (request && inConversation(request,holder) ? holder :
@@ -1853,7 +1858,7 @@ export class CCApplication {
       await this.#reportAssistanceBlocker(current,summary,notice.id,notice.id,selected.instruction ?? request?.blockingReason,
         selected.blockedOwnerRef ?? request?.ownerRef,notice,privateSource,true,
         ["This is the task Lead's response to the recorded follow-up deadline, not a successful operation delivery.", ...facts],
-        selected.nativeReviewedReply === true && (!privateSource || !!selected.reviewedSource) && !selected.blockedOwnerRef && !request?.ownerRef);
+        selected.nativeReviewedReply === true && (!privateSource || !!selected.reviewedSource) && !selected.blockedOwnerRef && !request?.ownerRef, selected.waiting ? notice.plan : undefined);
     } else if (selected.action === "assist" && current.source && selected.assistance) {
       try {
         await this.#assist(current,current.source,selected.assistance,notice.id+":assistance",notice.id,undefined,undefined,true,notice);
@@ -1862,7 +1867,7 @@ export class CCApplication {
         this.ledger.interruptDueReply(notice,"The new assistance draft was rejected before sending. Correct it before contacting the next helper.");
       }
     } else if (selected.action === "follow_up" && selected.followUp &&
-        (selected.followUp.kind !== "person" || selected.followUp.receiptId !== notice.plan.receiptId)) {
+        (selected.followUp.kind !== "person" || selected.followUp.receiptId !== notice.plan.receiptId || selected.followUp.checkAt !== notice.plan.checkAt)) {
       this.ledger.applyDueTaskDecision(notice,{kind:"follow-up",plan:selected.followUp});
     }
   }
@@ -2474,6 +2479,7 @@ export class CCApplication {
     }
     const target = !assistanceTask && planned?.taskId && started?.has(planned.taskId) ? this.ledger.task(planned.taskId) : undefined;
     if (target && !candidates.some(task => task.id === target.id)) candidates.unshift(target);
+    if (associated && associated.closure?.waiting && !candidates.some(task=>task.id===associated.id)) candidates.unshift(associated);
     if (!this.#options.run && nativeLeadActions.some(action=>action===decision.action)) {
       if (!await this.#dispatchLead(entry,candidates,decision,traceId) && this.channels.store.currentControlSource(entry.sequence) && this.#available())
         this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"router");
@@ -2521,6 +2527,8 @@ export class CCApplication {
     const explicit = source.channel === "web" && entry.message.senderId === "console-operator" && entry.message.operatorTaskInput;
     let task = candidates.find(candidate => candidate.id === (explicit ? explicit.taskId : decision.taskId));
     if (task) task = this.ledger.task(task.id) ?? task;
+    const closedWaiting=task?.closure?.waiting;
+    const continuationFacts=closedWaiting ? ["Original unresolved waiting condition: "+JSON.stringify(closedWaiting)] : [];
     const operation = operationOf(entry), traceId = traceOf(entry);
     if (task && decision.action==="work" && decision.resume === true &&
         (task.phase==="closed" || task.phase==="delivered")) {
@@ -2563,8 +2571,8 @@ export class CCApplication {
       const attachments = nativeIncoming?.attachments ? [...nativeIncoming.attachments] : await this.#materialize(entry, task.id);
       if (nativeIncoming) {
         // The Router intake owns this source until the actual Lead settles, not merely until task creation.
-        await this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry], undefined, undefined, [], undefined,nativeIncoming);
-      } else this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry]);
+        await this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry], undefined, undefined, continuationFacts, undefined,nativeIncoming);
+      } else this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry], undefined, undefined, continuationFacts);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
       this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
       if (decision.text) await this.#sendRouterReply(entry, {text:decision.text, outline:decision.outline}, task);
@@ -3013,7 +3021,7 @@ export class CCApplication {
   }
 
   #progressFacts(task: Task, source: SourceRef): string[] {
-    if (!task.sources.some(item => inConversation(item, source))) return [JSON.stringify(taskIdentity(task))];
+    if (!task.sources.some(item => inConversation(item, source))) return [JSON.stringify({...taskIdentity(task), ...(task.closure?.waiting && {closedWaiting:task.closure.waiting})})];
     const work = task.work, review = task.review;
     const observation = task.phase === "running" && !task.interruption ? this.#workObservations.get(task.id) : undefined;
     return [JSON.stringify({ ...taskIdentity(task), expectedAt: task.expectedAt, checkInAt:task.checkInAt, workRecordedAt: work?.at,
@@ -3021,12 +3029,12 @@ export class CCApplication {
       report: work?.result.slice(0, 3200),
       nativeWorkObservation: observation?.sessionId === task.sessions.work ? observation : undefined,
       review: review && { accepted: review.accepted, finalApproved: review.finalApproved },
-      followUp: task.followUp?.plan, interruption: task.interruption?.reason })];
+      followUp: task.followUp?.plan, closedWaiting:task.closure?.waiting, interruption: task.interruption?.reason })];
   }
 
   // Routing needs identifiers and current status, not each candidate's complete history.
   #routerTaskIndex(task: Task) {
-    return { ...taskIdentity(task), expectedAt: task.expectedAt, checkInAt:task.checkInAt, responsiblePerson:task.responsiblePerson?.name, responsibilityOwners:task.responsibilityOwners?.map(({scope,name})=>({scope,name})) };
+    return { ...taskIdentity(task), ...(task.closure?.waiting && {closedWaiting:task.closure.waiting}), expectedAt: task.expectedAt, checkInAt:task.checkInAt, responsiblePerson:task.responsiblePerson?.name, responsibilityOwners:task.responsibilityOwners?.map(({scope,name})=>({scope,name})) };
   }
 
   #routerTaskMatch(task: Task, source: SourceRef, exact: boolean, quote: boolean) {
@@ -3148,17 +3156,18 @@ export class CCApplication {
     return [...people];
   }
 
-  async #reviewEnding(task: Task, reason: string, request: string, traceId?: string): Promise<boolean> {
+  async #reviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]): Promise<boolean> {
     const review = await this.#role("review", {
       task: task.id, objective: "Independently review the proposed task ending",
       message: request,
       currentFacts: ["Original task: " + task.title, "Proposed ending: " + reason,
+        ...(waiting ? ["Unresolved external wait at final check: " + JSON.stringify(waiting)] : []),
         ...(task.work?.result ? ["Latest Lead result: " + task.work.result] : []),
         ...(task.review?.reason ? ["Previous review: " + task.review.reason] : [])],
       history: this.#linkedTaskHistory(task)
     }, { taskId: task.id, traceId, schema: {...reviewSchema, properties:{...reviewSchema.properties,
       finalApproved:{type:"boolean",description:"True only if this proposed ending is warranted. Ending without completion is not a successful task delivery."}}},
-      guidance: "Review the proposed ending, not just the wording. finalApproved is true only if the original objective and all acceptance criteria are fulfilled, or the actual request and facts justify ending without completion (explicit withdrawal or a definitive ending reason). A temporary blocker, pending dependency, partial acceptance or progress report is not a warranted ending; if work can still continue after a change, keep the original task active. Return accepted, finalApproved and reason." });
+      guidance: "Review the proposed ending, not just the wording. finalApproved is true only if the original objective and all acceptance criteria are fulfilled, or the actual request and facts justify ending without completion (explicit withdrawal or a definitive ending reason, including the waiting policy below). Ordinarily a temporary blocker, pending dependency, partial acceptance or progress report is not a warranted ending. Only a proposed waiting closure accompanied by the recorded final wait permits closure without completion after the original due check and one additional marked check both find no material progress on an external dependency. Verify the recorded final check and reason, that independently achievable work is exhausted and any required commitments are honored; preserve unresolved waiting information and allow subsequent message-driven resumption. Do not treat that closure as successful delivery. Return accepted, finalApproved and reason." });
     const verdict = review.output as {accepted?:boolean; finalApproved?:boolean};
     const latest=this.ledger.task(task.id);
     return verdict.accepted===true && verdict.finalApproved===true &&
@@ -3166,7 +3175,7 @@ export class CCApplication {
   }
 
   async #reportAssistanceBlocker(task: Task, body: ReplyBody, operation: string, traceId?: string, reason?: string, ownerRef?: SourceRef,
-    notice?: Exclude<DueNotice, {kind:"schedule"}>, requestedSource?: SourceRef, fromLead = false, statusEvidence?: readonly string[], alreadyReviewed=false) {
+    notice?: Exclude<DueNotice, {kind:"schedule"}>, requestedSource?: SourceRef, fromLead = false, statusEvidence?: readonly string[], alreadyReviewed=false, waiting?: NonNullable<Task["closure"]>["waiting"]) {
     const current = notice ? this.ledger.currentDueTask(notice) : this.ledger.task(task.id) ?? task;
     if (!current || current.phase === "closed" || current.phase === "delivered") return false;
     const owner = ownerRef && current.sources.some(scope => inConversation(scope, ownerRef)) && this.#observedRecipient(ownerRef);
@@ -3191,8 +3200,8 @@ export class CCApplication {
       return false;
     }
     const reportState = target ? "" : "（无原始回复渠道）";
-    const close = { id: operation + ":blocked-close", kind: "close", reason: (reason?.trim() || (typeof body === "string" ? body : body.text).trim()) + reportState, ...(reply && { reportReceiptId: reply.id }) } as const;
-    if (!await this.#reviewEnding(current,close.reason,typeof body === "string" ? body : body.text,traceId)) return false;
+    const close = { id: operation + ":blocked-close", kind: "close", reason: (reason?.trim() || (typeof body === "string" ? body : body.text).trim()) + reportState, ...(reply && { reportReceiptId: reply.id }), ...(waiting && {waiting}) } as const;
+    if (!await this.#reviewEnding(current,close.reason,typeof body === "string" ? body : body.text,traceId,waiting)) return false;
     if (notice) return this.ledger.applyDueTaskDecision(notice, close);
     this.ledger.record(task.id, close);
     return true;
@@ -3398,7 +3407,7 @@ export class CCApplication {
         const task = this.ledger.task(taskId);
         if (!task || !current() || !this.#available()) return;
         const turn:Turn = {
-          task:taskId, objective:"Interpret this exact new message as the task Lead before anything changes. Classify it as supplement, clarification, guidance, request, change, status, or other. A supplement or note that does not change what to do can just be observed. If work remains and this message authorizes a concrete action, choose work and state the change and next step. If a question or useful acknowledgment can be answered now, choose reply with the exact text and route; otherwise observe. Decide the audience from context. Use its conversationId as replyRoute. A login question is not permission to start, and a confirmation is not permission to start another attempt.",
+          task:taskId, objective:"Interpret this exact new message as the task Lead before anything changes. Classify it as supplement, clarification, guidance, request, change, status, or other. A supplement or note that does not change what to do can just be observed. If work remains and this message authorizes a concrete action, choose work and state the change and next step. A material new fact that advances the unresolved dependency of a task closed while waiting is enough to continue its original task, even without a fresh assignment; choose work when it needs execution, otherwise observe. If a question or useful acknowledgment can be answered now, choose reply with the exact text and route; otherwise observe. Decide the audience from context. Use its conversationId as replyRoute. A login question is not permission to start, and a confirmation is not permission to start another attempt.",
           message:message.text, citations:[requestReference(entry)],
           history:[...this.#sourceHistory(entry), ...this.#nearbyExchange(entry), ...await this.#readMissingQuote(entry)],
           currentFacts:this.#progressFacts(task,source)
@@ -3836,10 +3845,11 @@ export class CCApplication {
     const receipt=final ?? report;
     const needsFinal=!!final || !!task.review?.finalApproved && !!task.source &&
       !this.channels.usesPlatformReplies(task.source.channel);
-    if (needsFinal && !final || receipt && receipt.outcome!=="sent") return;
-    if (!(task.review?.accepted===true && task.review.finalApproved===true) &&
-        !await this.#reviewEnding(task,s.decision.reason,s.decision.reason)) return "Independent Review did not approve ending the task. Preserve partial findings; continue the remaining work or set a genuine follow-up.";
-    this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,reportReceiptId:receipt?.id});
+    if ((!s.decision.waiting && needsFinal && !final) || receipt && receipt.outcome!=="sent") return;
+    const waiting=s.decision.waiting ? s.checkedFollowUp : undefined;
+    if ((s.decision.waiting || !(task.review?.accepted===true && task.review.finalApproved===true)) &&
+        !await this.#reviewEnding(task,s.decision.reason,s.decision.reason,undefined,waiting)) return "Independent Review did not approve ending the task. Preserve partial findings; continue the remaining work or set a genuine follow-up.";
+    this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,reportReceiptId:receipt?.id,...(waiting && {waiting})});
   }
 
   async #settleConfirmedReply(taskId: string, receiptId: string) {
@@ -3884,6 +3894,7 @@ export class CCApplication {
           ...(endingFinding ? [endingFinding] : claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
             "The ledger has no confirmed, independently approved final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
           ] : []),
+          ...(s.checkedFollowUp ? ["Checked follow-up: "+JSON.stringify(s.checkedFollowUp)] : []),
           "No active follow-up. Current time: "+new Date().toISOString()]
       },{taskId,traceId:claim.claimed,ledgerReminder:true,resume:s.sessionId,readOnlyProgress:true,
         schema:settlementSchema,guidance:settlementGuide}).catch(error=>{

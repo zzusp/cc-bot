@@ -3389,3 +3389,65 @@ test("closed historical update stays closed until its original Lead actually dec
   assert.ok(resume>=0 && start>resume);
   assert.equal(f.ledger.tasks().length,1);
 });
+
+test("two unchanged external due checks close without delivery, then a cross-conversation update resumes the same Lead", async t => {
+  const taskId="parked-external";
+  const initialAt=new Date(Date.now()-1000).toISOString();
+  const latestAt=new Date(Date.now()+60000).toISOString();
+  const initial={kind:"person" as const,assignee:"alice",receiptId:"help",nextStep:"verify build artifact",checkAt:initialAt};
+  const last={...initial,checkAt:latestAt,lastCheck:true};
+  let checks=0, reviews=0, executions=0;
+  const f=await fixture(t,async(o,turn)=>{
+    if(o.role==="router") {
+      assert.match(o.guidance ?? "",/Material new evidence|materially advances a task closed while waiting/);
+      return result("router","",{action:"work",taskId,resume:true,instruction:"Use the newly available artifact."});
+    }
+    if(o.role==="review" && turn.objective==="Independently review the proposed task ending") {
+      reviews++;
+      assert.match(turn.currentFacts?.join("\n") ?? "",/"lastCheck":true/);
+      return result("ending-review","",{accepted:true,finalApproved:true,reason:"Two unchanged checks; close without completion."});
+    }
+    if(o.role==="review") return result("review","",{accepted:true,finalApproved:true,reason:"Artifact verified."});
+    if(turn.event==="ledger-notice") {
+      checks++;
+      assert.equal(o.resume,"original-lead");
+      const due=JSON.parse(turn.message);
+      assert.equal(!!due.plan.lastCheck,checks===2);
+      return result("original-lead","",checks===1 ? {action:"follow_up",followUp:last}
+        : {action:"close",waiting:true,instruction:"Artifact still missing after final check."});
+    }
+    executions++;
+    assert.equal(o.resume,"original-lead");
+    assert.match(turn.currentFacts?.join("\n") ?? "",/Original unresolved waiting condition/);
+    return result("original-lead","Artifact verified.");
+  });
+  const source={channel:"fixture",conversationId:"test-room",messageId:"original"};
+  f.ledger.createTask({id:taskId,title:"Await artifact",source});
+  f.ledger.record(taskId,{kind:"start"});
+  f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"original-lead"});
+  f.ledger.recordReceipt({id:"help",taskId,source,outcome:"sent",purpose:"assistance",recipientId:"alice",messageId:"help-sent",
+    assistance:{channel:"fixture",conversationId:"helper-room",nextStep:initial.nextStep,checkAt:initialAt}});
+  f.ledger.record(taskId,{kind:"follow-up",plan:initial});
+  await f.app.patrol(new Date().toISOString()); await f.app.waitForWork();
+  assert.equal(checks,1);
+  assert.deepEqual(f.ledger.task(taskId)?.followUp?.plan,last);
+  assert.equal(f.ledger.task(taskId)?.phase,"running");
+  await f.app.patrol(latestAt); await f.app.waitForWork();
+  const closed=f.ledger.task(taskId)!;
+  assert.equal(checks,2);
+  assert.equal(reviews,1);
+  assert.equal(closed.phase,"closed");
+  assert.equal(closed.delivery,undefined);
+  assert.equal(closed.followUp,undefined);
+  assert.deepEqual(closed.closure?.waiting,last);
+  assert.equal(f.sent.length,0);
+  await f.app.patrol(new Date(Date.parse(latestAt)+600000).toISOString());
+  assert.equal(checks,2);
+  f.channels.receive({...message("progress","The build is ready"),conversationId:"other-room",senderId:"alice"});
+  await f.app.poll(); await f.app.waitForControl(); await f.app.waitForWork();
+  assert.equal(executions,1);
+  assert.equal(f.ledger.tasks().length,1);
+  assert.equal(f.ledger.task(taskId)?.sessions.work,"original-lead");
+  assert.ok(f.ledger.events(taskId).some(e=>e.kind==="resume"));
+  assert.deepEqual(f.ledger.events(taskId).find(e=>e.kind==="close" && e.waiting)?.waiting,last);
+});

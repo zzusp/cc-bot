@@ -446,7 +446,7 @@ export class TaskLedger {
       const task = this.currentDueTask(notice);
       if (!task) return;
       const beforeStart = structuredClone(task);
-      this.#record(task, {id: notice.id + ":start", kind:"start",roundId});
+      this.#record(task, {id: notice.id + ":start", kind:"start",roundId,...(notice.kind==="follow-up" && {checkedFollowUp:notice.plan})});
       this.#acknowledgeDue(notice.id, timestamp());
       return beforeStart;
     });
@@ -459,12 +459,13 @@ export class TaskLedger {
       const id="lead-input:"+roundId+":"+inputId;
       if (!s || s.roundId!==roundId || s.state==="cancelled" || isTerminal(task) || this.event(id) ||
           waitId && task.followUp?.eventId!==waitId) return;
+      const checkedFollowUp=waitId ? task.followUp?.plan : s.checkedFollowUp;
       if (task.followUp) {
         this.#acknowledgeDue("follow-up:"+task.followUp.eventId,timestamp());
         this.#record(task,{kind:"follow-up",plan:null});
       }
       const value:LeadSettlement={roundId,sessionId:s.sessionId,requirement:task.requirementEventId,
-        inputSeq:s.inputSeq+1,attempts:0,state:"open"};
+        inputSeq:s.inputSeq+1,attempts:0,state:"open",...(checkedFollowUp && {checkedFollowUp})};
       this.#record(task,{id,kind:"settlement",value});
       return value.inputSeq;
     });
@@ -991,7 +992,7 @@ export class TaskLedger {
         return;
       case "start":
         task.settlement=event.roundId ? {roundId:event.roundId,requirement:task.requirementEventId,
-          inputSeq:0,attempts:0,state:"open"} : undefined;
+          inputSeq:0,attempts:0,state:"open",...(event.checkedFollowUp && {checkedFollowUp:event.checkedFollowUp})} : undefined;
         delete task.candidateEventId;
         if (isTerminal(task)) throw new Error("Resume the closed task before starting");
         task.phase = "running";
@@ -1116,7 +1117,8 @@ export class TaskLedger {
         delete task.candidateEventId;
         task.phase = "closed";
         task.closure = { eventId: event.id, reason: event.reason, cancelled: event.kind === "cancel", at,
-          ...(event.kind === "close" && event.reportReceiptId && { reportReceiptId: event.reportReceiptId }) };
+          ...(event.kind === "close" && event.reportReceiptId && { reportReceiptId: event.reportReceiptId }),
+          ...(event.kind === "close" && event.waiting && { waiting: event.waiting }) };
         task.followUp = undefined;
         task.interruption = undefined;
         return;

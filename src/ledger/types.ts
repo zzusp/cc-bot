@@ -18,7 +18,7 @@ export type DeliveryTarget = {
   mentions?: string[];
 };
 
-type FollowUpDetails = { nextStep: string; assignee: string; checkAt: string };
+type FollowUpDetails = { nextStep: string; assignee: string; checkAt: string; lastCheck?: boolean };
 export type FollowUp = FollowUpDetails & (
   | { kind: "time"; condition?: string; trigger?:"automatic"|"agreed" }
   | { kind: "person"; receiptId: string }
@@ -47,7 +47,8 @@ export interface LeadSettlement {
   inputSeq: number;
   sessionId?: string;
   resultId?: string;
-  decision?: {kind:"wait"|"blocked"|"quiet_close"|"complete"; reason:string};
+  decision?: {kind:"wait"|"blocked"|"quiet_close"|"complete"; reason:string; waiting?: boolean};
+  checkedFollowUp?: RecordedFollowUp;
   rejection?: string;
   pending?: Extract<FollowUp,{kind:"person"}>;
   waitEventId?: string;
@@ -79,7 +80,7 @@ export interface Task {
   review?: { eventId?: string; requirementEventId?: string; requirements?: string; sessionId: string; accepted: boolean; reason?: string; artifact?: WorkArtifact; finalApproved?: boolean; authorizationHandoffApproved?: boolean; requesterReply?: string; verifiedBy?: "lead"; at: string };
   reviewDisposition?: { workEventId: string; reviewId: string; requirements: string; decision: ReviewDecision; nativeReviewedText?: string };
   delivery?: { eventId: string; receiptId: string; at: string };
-  closure?: { eventId: string; reason: string; cancelled: boolean; at: string; reportReceiptId?: string };
+  closure?: { eventId: string; reason: string; cancelled: boolean; at: string; reportReceiptId?: string; waiting?: RecordedFollowUp };
   followUp?: { eventId: string; plan: RecordedFollowUp };
   interruption?: {
     eventId: string;
@@ -102,7 +103,7 @@ export type TaskEvent = (
   | { kind: "add-source"; source: SourceRef; requirement?: true; resultDelivery?: ResultDelivery; responsiblePerson?: Task["responsiblePerson"]; responsibilityOwners?: Task["responsibilityOwners"]; updatedTitle?: string }
   | { kind: "operation-goal"; goal: OperationGoal }
   | { kind: "link-session"; role: SessionRole; sessionId: string }
-  | { kind: "start"; roundId?: string }
+  | { kind: "start"; roundId?: string; checkedFollowUp?: RecordedFollowUp }
   | { kind: "estimate"; expectedAt: string; progressOnly?: true }
   | { kind: "commitments"; commitments: ReplyCommitments }
   | { kind: "restore-review-candidate"; workEventId:string; result:string; reviewEvidence?:string; receiptEntry?:string }
@@ -113,7 +114,7 @@ export type TaskEvent = (
   | { kind: "interrupted"; sessionId?: string; reason: InterruptionReason; detail?: string; unsentAssignment?: UnsentLeadAssignment }
   | { kind: "resume" }
   | { kind: "delivered"; receiptId: string }
-  | { kind: "close"; reason: string; reportReceiptId?: string }
+  | { kind: "close"; reason: string; reportReceiptId?: string; waiting?: RecordedFollowUp }
   | { kind: "cancel"; reason: string }
   | { kind: "follow-up"; plan: RecordedFollowUp | null }
 ) & { id?: string; at?: string };

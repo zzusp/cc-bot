@@ -34,16 +34,18 @@ const close={decision:{kind:"quiet_close",reason:"核查已结束，无需再通
 const tool=(id:string,name:string,input:object)=>({type:"tool_use",id:"toolu_"+id,name,input});
 const answer=(id:string,input:object)=>tool(id,"StructuredOutput",input);
 
-for (const mode of ["timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer","unknown-reply","ordinary-reply"]) {
+for (const mode of ["external-wait","timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer","unknown-reply","ordinary-reply"]) {
   test("Lead settlement "+mode,{timeout:80000},async t=>{
     let lead="",published=0,repairs=0,received=0,leaf=false;
-    let continued="",partial=0;
+    let continued="",partial=0,externalChecks=0,endingReviews=0,externalResume=false;
     const gate=Promise.withResolvers<void>();
     const reminder=Promise.withResolvers<void>();
     const f=await fixture(t,body=>{
       const sys=JSON.stringify(body.system),last=JSON.stringify(body.messages.at(-1)),all=JSON.stringify(body.messages);
-      if (sys.includes("Review the proposed ending, not just the wording"))
-        return answer("ending-review",{accepted:true,finalApproved:true,reason:"The fixture verifies the goal and no further action remains."});
+      if (sys.includes("Review the proposed ending, not just the wording")) {
+        if(mode==="external-wait") {endingReviews++;assert.match(last,/lastCheck/);}
+        return answer("ending-review",{accepted:true,finalApproved:true,reason:"The fixture verifies the proposed ending."});
+      }
       const send=preparedRouterSend(body,"toolu_publish");
       if (send) {lead=send.input.to;return send;}
       if(continued && sys.includes("You are Router") && last.includes("版本已确认") && !last.includes("toolu_publish"))
@@ -56,6 +58,9 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
         const receiptId=partial===2 && !fixing ? "other:assistance" : "interrupted:assistance";
         return answer("partial"+partial+repairs,{decision:{kind:"blocked",reason:"原求助只答了一部分"},update:{action:"follow_up",
           plan:{kind:"person",assignee:"alice",receiptId,nextStep:"核对剩余摘要",checkAt:"2090-01-01T00:00:00Z"}}});
+      }
+      if(mode==="external-wait" && externalResume && sys.includes("You are Router") && last.includes("external publication is available")) {
+        return answer("resume-external",{action:"work",taskId:row()!.id,resume:true,instruction:"Verify the new artifact and continue the original task."});
       }
       if(sys.includes("You are Router"))return last.includes("toolu_publish")
         ? answer("published",{action:"ignore"}) : answer("assign",{action:"work",title:"核查记录", outline:{conclusion:"我来看看"},text:"好，我来看看",instruction:"核查记录，完成后安静关闭"});
@@ -76,6 +81,18 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
         return {type:"text",text:"verified-leaf",wait:gate.promise};
       }
       if(last.includes("verified-leaf"))return answer("closed",close);
+      if(mode==="external-wait" && externalResume){
+        assert.match(all,/Original unresolved waiting condition/);
+        return answer("resumed-wait",timer(new Date(Date.now()+240000).toISOString()));
+      }
+      if(mode==="external-wait" && all.includes("toolu_first")){
+        externalChecks++;
+        if(externalChecks===1){
+          const next=timer(new Date(Date.now()+120000).toISOString());
+          return answer("last-external-check",{...next,update:{...next.update,plan:{...next.update.plan,lastCheck:true}}});
+        }
+        return answer("close-external-wait",{decision:{kind:"quiet_close",waiting:true,reason:"External publication has not progressed."}});
+      }
       if(last.includes("ledger-notice:")){
         received++;
         return answer("second",timer(new Date(Date.now()+90000).toISOString()));
@@ -131,7 +148,7 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
     const sends:string[]=[];
     const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){
       sends.push(i.id);return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent"};
-    }}]});
+    }},...(mode==="external-wait"?[{id:"other",async send(){assert.fail("No unrelated external message expected");}}]:[])]});
     let app=new CCApplication({...f,ledger,channels});
     const row=()=>ledger.tasks()[0];
     async function until(check:()=>boolean) {
@@ -287,6 +304,34 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
             assert.equal(ledger.tasks().length,1);
             assert.ok(sends.every(id=>id.endsWith(":ack")));
           }
+          return;
+        }
+        if(mode==="external-wait"){
+          const initial=row()!;
+          assert.equal(initial.settlement?.state,"passed");
+          assert.ok(await app.patrol(initial.followUp!.plan.checkAt));
+          await app.waitForWork();
+          assert.equal(row()?.followUp?.plan.lastCheck,true);
+          const lastPlan=row()!.followUp!.plan;
+          assert.ok(await app.patrol(lastPlan.checkAt));
+          await app.waitForWork();
+          assert.equal(row()?.phase,"closed");
+          assert.deepEqual(row()?.closure?.waiting,lastPlan);
+          assert.equal(row()?.delivery,undefined);
+          assert.equal(row()?.sessions.work,initial.sessions.work);
+          assert.equal(externalChecks,2);
+          assert.equal(endingReviews,1);
+          assert.equal(await app.patrol("2099-01-01T00:00:00Z"),undefined);
+          assert.equal(sends.length,1);
+          externalResume=true;
+          channels.receive({channel:"other",conversationId:"different-room",messageId:"material-progress",senderId:"alice",kind:"message",revision:"1",occurredAt:Date.now(),text:"The external publication is available."});
+          await app.poll(); await app.waitForWork();
+          assert.equal(row()?.phase,"running");
+          assert.equal(row()?.sessions.work,initial.sessions.work);
+          assert.equal(row()?.followUp?.plan.lastCheck,undefined);
+          assert.ok(ledger.events(initial.id).some(e=>e.kind==="resume"));
+          assert.equal(ledger.tasks().length,1);
+          assert.equal(sends.length,1);
           return;
         }
         if(mode==="timer"){
