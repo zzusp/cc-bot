@@ -4083,7 +4083,6 @@ export class CCApplication {
             const latest=this.ledger.task(task.id);
             if (!latest?.source || latest.phase!=="running") return;
             if ("route" in approval) {
-              if (!approval.deliveryTarget) throw new RoleRunError("missing-delivery-target");
               const route=approval.deliveryTarget?.conversationId ?? approval.route;
               const target=this.#leadDestination(latest,route);
               if (target && this.channels.isReceiveOnly(target.source.channel)) return;
