@@ -5,9 +5,15 @@ import {join} from "node:path";
 import {CCApplication} from "../src/application.ts";
 import {ChannelGateway,ChannelStore} from "../src/channels/index.ts";
 import {TaskLedger} from "../src/ledger/index.ts";
-import {parseSettlement} from "../src/ledger/settlement.ts";
+import {parseSettlement,settlementGuide} from "../src/ledger/settlement.ts";
 import {fixture,preparedRouterSend} from "./sdk-fixture.ts";
 
+
+test("Lead settlement waits only for a dependency that prevents remaining work",()=>{
+  assert.match(settlementGuide,/Before choosing wait or blocked, finish the independently achievable task work/);
+  assert.match(settlementGuide,/Wait only for a real dependency that prevents further progress/);
+  assert.match(settlementGuide,/resolve pending receipt checks and internal cooperation independently unless the remaining work actually depends on them/);
+});
 
 test("Lead may block while choosing a timed follow-up", () => {
   const parsed = parseSettlement({

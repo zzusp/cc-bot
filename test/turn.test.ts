@@ -129,6 +129,10 @@ test("Lead checks external dependencies and expiry before waiting, including rea
     assert.match(work,/confirmed assistance receiptId/);
     assert.match(work,/Permission changes and missing external input require assist/);
     assert.match(work,/Never copy an expired time/);
+    assert.match(work,/Keep independently achievable business work moving while resolving delivery checks, Review or internal cooperation/);
+    assert.match(work,/relevant tool results, original task receipts and channel facts, consulting Router if needed/);
+    assert.match(work,/If a receipt is still unknown, pursue its evidence separately/);
+    assert.match(work,/Stop to wait only when an outstanding result is a real dependency of the remaining work and no independent work can advance/);
     assert.match(work,/Teammate or background work:.*actually started.*automatic/);
     assert.match(work,/Independent event or agreed checkpoint:.*explicit appointment/);
     assert.match(work,/Human action:.*fewest people.*responsibilities/);

@@ -205,6 +205,10 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       return {type:"tool_use",id:"toolu_owned_verdict",name:"SendMessage",input:{to:lead,message:(scenario==="revision"?last.match(/review-verdict:[0-9a-f-]+/)![0]:"review-verdict:"+reference)+"\n"+JSON.stringify({accepted:true,...(scenario!=="help-pending" && {finalApproved:!blocked}),reason:"Accepted: scope and evidence match.",artifact:scenario==="mismatch"?{name:"unrelated.txt",kind:"file"}:file,...(editedBlocker && {requesterReply:finalReply})}),summary:"Independent verdict"}};
     }
     if(sys.includes("You are Work") || scenario==="deadline" && all.includes("Your Thread Review is available")){
+      if(scenario==="help-report") {
+        assert.match(sys,/Continue any independently achievable task work while a verdict, delivery check or internal cooperation is pending/);
+        assert.match(sys,/Only when the outstanding result is a real dependency and nothing else can advance/);
+      }
       if(scenario==="plan"&&planWake){
         const newest=request.messages.slice().reverse().map(m=>typeof m.content==="string"?m.content:m.content.map(b=>b.text??"").join("\n")).find(v=>v.includes("<event>ledger-notice</event>"));
         assert.ok(newest,"scheduled continuation is a new ledger notice");
