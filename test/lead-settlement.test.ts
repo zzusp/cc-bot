@@ -21,6 +21,12 @@ test("Lead may block while choosing a timed follow-up", () => {
   assert.equal(parsed?.plan?.kind,"time");
 });
 
+test("partial completion scope is preserved and cannot be treated as task completion", () => {
+  const parsed = parseSettlement({ decision: { kind: "quiet_close", reason: "仅完成单项核验，仍有其他验收项", completionScope: "partial" } });
+  assert.equal(parsed?.decision.kind, "quiet_close");
+  assert.equal(parsed?.decision.completionScope, "partial");
+});
+
 const timer=(checkAt:string)=>({decision:{kind:"wait",reason:"等待核查结果"},update:{action:"follow_up",plan:{
   kind:"time",assignee:"Lead",condition:"核查返回",trigger:"automatic",nextStep:"检查结果",checkAt
 }}});

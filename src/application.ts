@@ -2507,6 +2507,10 @@ export class CCApplication {
     let task = candidates.find(candidate => candidate.id === (explicit ? explicit.taskId : decision.taskId));
     if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry), traceId = traceOf(entry);
+    if (task && (decision.action==="work" || decision.action==="task_message" || decision.action==="assist") &&
+        (task.phase==="closed" || task.phase==="delivered")) {
+      task = this.ledger.record(task.id,{id:operation+":resume",kind:"resume"});
+    }
     if (this.channels.usesPlatformReplies(source.channel) && (decision.action==="reply" || decision.action==="task_message"))
       decision={...decision,action:"work",instruction:decision.instruction ?? text};
     if (decision.action === "task_message" && task) {
@@ -3787,6 +3791,8 @@ export class CCApplication {
   #closeQuietly(task:Task) {
     const s=task.settlement;
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
+        s.decision.completionScope && s.decision.completionScope!=="task" ||
+        task.review?.accepted!==true || task.review.finalApproved!==true ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId ||
         !task.review?.finalApproved && this.ledger.receipt(s.roundId+":assistance")) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
