@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { resolve } from "node:path";
 import type { Server } from "node:http";
 import { configuredDingTalk, configuredFeishu } from "./channels/config.ts";
@@ -99,21 +100,30 @@ function loadDingTalkName(id: string) {
   }).catch(() => {}).finally(() => loadingNames.delete(id));
 }
 
-const recovery = channelRecovery(service.signal);
+// DingTalk's dws client serializes token/bus access. Keep listener startup and
+// history recovery on the same single queue, and only start the next listener
+// after the previous one has reported ready.
+const recovery = channelRecovery(service.signal, { batch: 1, spacingMs: 0 });
 const dingTalkStartupAt = Date.now();
 
-function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?: string, receiveOnly = false) {
+async function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?: string, receiveOnly = false) {
   if (!ding) return;
   const since = recoverFrom === undefined ? dingTalkStartupAt : Date.parse(recoverFrom);
   if (!Number.isFinite(since)) throw new Error("DingTalk recoverFrom must be a timestamp, for example 2026-01-01T12:00:00Z.");
   const recover = "conversationId" in subscription
     ? () => recovery.recover(() => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since)) : undefined;
   let streamConnected = false;
+  const initialReady = Promise.withResolvers<void>();
+  let reportedReady = false;
   void ding.adapter.listen(subscription, message => { service.channels.receive(message); }, {
     recover, exactTarget: receiveOnly, signal: service.signal,
     onConnection: connected => {
       streamConnected = connected;
       connection.set(subscription, connected);
+      if (connected && !reportedReady) {
+        reportedReady = true;
+        initialReady.resolve();
+      }
       if (connected && "conversationId" in subscription) loadDingTalkName(subscription.conversationId);
     },
     onDisconnect: error => {
@@ -122,6 +132,9 @@ function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?:
     },
     onRecoveryError: () => console.error("DingTalk history recovery failed")
   }).catch(() => { if (!service.signal.aborted) console.error("DingTalk stream stopped"); });
+  // Match dingwatch's ready gate: a failed or unavailable listener must not
+  // hold startup forever, but healthy listeners are started one at a time.
+  await Promise.race([initialReady.promise, delay(60_000)]);
   if ("conversationId" in subscription) {
     loadDingTalkName(subscription.conversationId);
     const adapter = ding.adapter;
