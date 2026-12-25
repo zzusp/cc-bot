@@ -3800,8 +3800,7 @@ export class CCApplication {
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
         s.decision.completionScope && s.decision.completionScope!=="task" ||
         task.review?.accepted!==true || s.decision.completionScope==="task" && task.review.finalApproved!==true ||
-        task.interruption || task.followUp && task.followUp.eventId===s.waitEventId ||
-        !task.review?.finalApproved && this.ledger.receipt(s.roundId+":assistance")) return;
+        task.interruption || task.followUp && task.followUp.eventId===s.waitEventId) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
     const receipt=final ?? report;
