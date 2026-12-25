@@ -1915,7 +1915,7 @@ export class CCApplication {
         this.#settleConfirmedReply(receipt.taskId,receipt.id);
         continue;
       }
-      if (task?.phase === "running" && (!task.settlement || task.settlement.decision?.kind === "complete") && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true &&
+      if (task?.phase === "running" && (!task.settlement || task.settlement.decision?.kind === "complete") && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true && task.review.finalApproved === true &&
           deliveryFulfillsRequest(task, receipt)) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
       }
