@@ -2021,7 +2021,19 @@ export class CCApplication {
     const recipientSources = [source, ...(quoteSource ? [quoteSource] : []),
       ...candidates.filter(task => local.has(task.id)).flatMap(task => task.sources)];
     const recipients = this.#recipientEvidence(recipientSources, true);
-    const senderContext = "Current message routing evidence: " + JSON.stringify({senderId:entry.message.senderId, senderName:entry.message.senderName, conversationId:entry.message.conversationId, replyTo:entry.message.replyTo, replyToConversationId:entry.message.replyToConversationId, mentions:entry.message.mentions, kind:entry.message.kind}) + ". Resolve the concrete current handler from this message before using any task candidate; do not infer the handler from task relevance.";
+    const senderContext = "Current message routing evidence: " + JSON.stringify({
+      senderId:entry.message.senderId,
+      senderName:entry.message.senderName,
+      conversationId:entry.message.conversationId,
+      privateConversation:entry.message.privateConversation === true,
+      fromChannelAccount:entry.message.fromChannelAccount === true,
+      own:entry.message.own === true,
+      verifiedInbound:entry.message.verifiedInbound === true,
+      replyTo:entry.message.replyTo,
+      replyToConversationId:entry.message.replyToConversationId,
+      mentions:entry.message.mentions,
+      kind:entry.message.kind
+    }) + ". Resolve the concrete current handler and audience from the current sender, recipient evidence and body before using any task candidate; do not infer the handler from task relevance. A message from the configured channel account is still a message whose addressed person must be determined from its body and conversation; do not assume it is addressed to this Bot.";
     const candidateEvidence = candidates.map(task => JSON.stringify({ ...this.#routerTaskIndex(task),
       ...this.#routerTaskMatch(task, source, exact.some(item => item.id === task.id), quote.some(item => item.id === task.id)) }));
     const turn: Turn = { objective: explicit ? "Process a supplement entered on this existing task's Work page." : "Understand and process this channel message.", message: text, history: [...history, ...this.#nearbyExchange(entry)], attachments,

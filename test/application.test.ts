@@ -57,6 +57,34 @@ test("Router guidance judges audience and current task scope before dispatch", a
   assert.match(guidance, /at most one outward reply for consecutive messages/i);
 });
 
+test("Router receives channel-account and conversation facts for a message addressed to another person", async t => {
+  let captured: import("../src/turn.ts").Turn | undefined;
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "router") {
+      captured = turn;
+      return result("router", "", { action: "ignore" });
+    }
+    return result("work", "", { action: "ignore" });
+  });
+  f.channels.receive({
+    ...message("other-person", "翠丝，阿拓是谁？你都知道他的哪些信息？"),
+    senderId: "sunpeng",
+    senderName: "孙鹏",
+    privateConversation: true,
+    fromChannelAccount: true,
+    verifiedInbound: true
+  });
+  await f.app.poll();
+  const evidence = captured?.evidence?.join("\n") ?? "";
+  assert.match(evidence, /Current message routing evidence/);
+  assert.match(evidence, /"senderName":"孙鹏"/);
+  assert.match(evidence, /"privateConversation":true/);
+  assert.match(evidence, /"fromChannelAccount":true/);
+  assert.match(evidence, /"own":false/);
+  assert.match(evidence, /"verifiedInbound":true/);
+  assert.match(evidence, /current handler and audience from the current sender/);
+});
+
 const message = (messageId: string, text: string, replyTo?: string): InboundMessage => ({
   channel: "fixture", conversationId: "test-room", messageId, text, replyTo,
   occurredAt: Date.now(), senderId: "operator", revision: "1", kind: "message"
