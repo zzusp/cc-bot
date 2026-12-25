@@ -60,6 +60,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   let requested=false,reviewed=false,verdictReceived=false,normalHandoff=false;
   const f=await fixture(t,request=>{
     const latest=JSON.stringify(request.messages.at(-1));
+    if(JSON.stringify(request.system).includes("Review the proposed ending, not just the wording"))
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,finalApproved:true,reason:"The recorded fixture warrants ending; no further action remains."}};
     if(deadlineClose){
       const sys=JSON.stringify(request.system), all=JSON.stringify(request.messages);
       const report="The fixture response window ended without a reply.";
@@ -881,6 +883,8 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
   let handoff:{review:{to:string;firstLine:string};deliver:{to:string;firstLine:string}}|undefined;
   const f=await fixture(t,request=>{
     const sys=JSON.stringify(request.system), last=JSON.stringify(request.messages.at(-1)), all=JSON.stringify(request.messages);
+    if(sys.includes("Review the proposed ending, not just the wording"))
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,finalApproved:true,reason:"The second recipient was not reached; there is no outstanding wait."}};
     const prepared=preparedRouterSend(request,"toolu_two_assign");
     if(prepared){
       handoff=JSON.parse(prepared.input.message.slice(prepared.input.message.indexOf("\n")+1)).workReply;
@@ -983,6 +987,8 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
   const sent:{id:string;text:string;conversationId:string}[]=[];
   const f=await fixture(t,request=>{
     const sys=JSON.stringify(request.system),last=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
+    if(sys.includes("Review the proposed ending, not just the wording"))
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,finalApproved:true,reason:"No confirmation was sent and no person wait remains."}};
     const prepared=preparedRouterSend(request,"toolu_auth_assign");
     if(prepared){
       workflow=JSON.parse(prepared.input.message.slice(prepared.input.message.indexOf("\n")+1)).workReply;

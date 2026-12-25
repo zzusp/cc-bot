@@ -113,6 +113,8 @@ test("resident SDK Router distinguishes task closure from provider cancellation 
   let queryCommand="", queriedReceipt=false;
   const f = await fixture(t, (body, step) => {
     const current = JSON.stringify(body.messages.at(-1));
+    if(JSON.stringify(body.system).includes("Review the proposed ending, not just the wording"))
+      return {type:"tool_use",id:"toolu_ending_review",name:"StructuredOutput",input:{accepted:true,finalApproved:true,reason:"The requester explicitly asked to close the local task; external cancellation is not confirmed."}};
     assert.doesNotMatch(current,/<reply_reviewer_prefix>|router-reply-verdict:/);
     if (current.includes("Structured output provided successfully")) return {type:"text",text:"Recorded."};
     if (current.includes('"tool_use_id":"toolu_fixture_receipt_lookup"')) {

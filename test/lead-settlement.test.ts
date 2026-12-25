@@ -21,12 +21,6 @@ test("Lead may block while choosing a timed follow-up", () => {
   assert.equal(parsed?.plan?.kind,"time");
 });
 
-test("partial completion scope is preserved and cannot be treated as task completion", () => {
-  const parsed = parseSettlement({ decision: { kind: "quiet_close", reason: "仅完成单项核验，仍有其他验收项", completionScope: "partial" } });
-  assert.equal(parsed?.decision.kind, "quiet_close");
-  assert.equal(parsed?.decision.completionScope, "partial");
-});
-
 const timer=(checkAt:string)=>({decision:{kind:"wait",reason:"等待核查结果"},update:{action:"follow_up",plan:{
   kind:"time",assignee:"Lead",condition:"核查返回",trigger:"automatic",nextStep:"检查结果",checkAt
 }}});
@@ -42,6 +36,8 @@ for (const mode of ["timer","peer","timeout","agent","premature","workflow","rep
     const reminder=Promise.withResolvers<void>();
     const f=await fixture(t,body=>{
       const sys=JSON.stringify(body.system),last=JSON.stringify(body.messages.at(-1)),all=JSON.stringify(body.messages);
+      if (sys.includes("Review the proposed ending, not just the wording"))
+        return answer("ending-review",{accepted:true,finalApproved:true,reason:"The fixture verifies the goal and no further action remains."});
       const send=preparedRouterSend(body,"toolu_publish");
       if (send) {lead=send.input.to;return send;}
       if(continued && sys.includes("You are Router") && last.includes("版本已确认") && !last.includes("toolu_publish"))

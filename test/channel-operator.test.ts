@@ -84,7 +84,7 @@ test("a service restart closes already-confirmed delivery and persists explicit 
     operatorLedger.createTask({ id, title: id, source });
     operatorLedger.record(id, { kind: "link-session", role: "work", sessionId: "work-" + id });
     const task = operatorLedger.record(id, { kind: "work-complete", sessionId: "work-" + id, result: id });
-    operatorLedger.record(id, { kind: "review", sessionId: "review-" + id, workEventId: task.work!.eventId, accepted: true });
+    operatorLedger.record(id, { kind: "review", sessionId: "review-" + id, workEventId: task.work!.eventId, accepted: true, finalApproved: true });
     operatorLedger.recordReceipt({
       id: "op-" + id, taskId: id, source, final: true, workEventId: task.work!.eventId,
       outcome: id === "confirmed" ? "sent" : "unknown", ...(id === "confirmed" && { messageId: "delivered-id" })

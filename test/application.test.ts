@@ -134,6 +134,7 @@ for (const scenario of ["private", "unreachable", "expired"] as const) {
       scenario !== "unreachable" && actor === "operator"
         ? {channel:"fixture",conversationId:"operator-dm",recipientId:actor} : undefined;
     const f = await fixture(t, async (options, turn) => {
+    if (options.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No valid private authorization route or live challenge remains."});
       if (options.role === "router" && turn.message === start) return result("router","",{
         action:"work",title:"Verify authorized access",instruction:start
       });
@@ -182,6 +183,7 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
   const staleApproach="Do not relay any user code; ask them to use the server terminal.";
 
   const f=await fixture(t,async (options,turn,observe)=>{
+    if (options.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The challenge ended without usable account evidence; no further action remains in this attempt."});
     if(options.role==="router") return result("router","",turn.message===start ? {
       action:"work",title:"Verify official login",instruction:staleApproach,operationGoal:"verified"
     } : {action:"work",taskId,instruction:"Check the existing authenticated client; do not initiate login.",operationGoal:"verified"});
@@ -363,6 +365,7 @@ test("a short input on an explicitly selected operation reaches its original Lea
   let routerCalls=0;
   let workCalls=0;
   const f=await fixture(t,async(options,turn,observe)=>{
+    if (options.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No approved confirmation route is available and the blocked attempt may end."});
     if(options.role==="router"){routerCalls++;return result("router","",{action:"reply",text:"I did not start it."});}
     if(options.role==="review")return result("review","",{accepted:false,reason:"This draft contains no new evidence.",finalApproved:false});
     assert.equal(turn.message,"登录 Example");
@@ -414,12 +417,12 @@ test("channel → Router → Work → review → original Work → confirmed del
         assert.ok(turn.history?.some(line => line.includes("Prior Work report") && line.includes("Partial evidence")));
         assert.ok(!turn.currentFacts?.some(line => line.includes("Partial evidence")));
       }
-      return result("work", options.resume ? "Full evidence" : "Partial evidence");
+      return result("work", options.resume ? "Verified result" : "Partial evidence");
     }
     reviewResume.push(options.resume);
-    assert.ok(turn.evidence?.includes("Work result to verify: " + (reviews ? "Full evidence" : "Partial evidence")));
+    assert.ok(turn.evidence?.includes("Work result to verify: " + (reviews ? "Verified result" : "Partial evidence")));
     reviews++;
-    return result("review-1", "", { accepted: reviews > 1, reason: "Verify the last condition." });
+    return result("review-1", "", { accepted: reviews > 1, finalApproved: reviews > 1, reason: "Verify the last condition." });
   });
 
   f.channels.receive(message("original", "Check the fixture"));
@@ -572,7 +575,7 @@ test("quota stops queued review and patrol, then resumes results and stored mess
     if (options.role === "review") {
       reviewCalls++;
       finishedReview.resolve();
-      return result("provider-review", "", { accepted: true, reason: "Evidence verified" });
+      return result("provider-review", "", { accepted: true, finalApproved: true, reason: "Evidence verified" });
     }
     if (turn.objective.includes("passed temporary review")) {
       deliveries++;
@@ -626,7 +629,7 @@ test("quota stops queued review and patrol, then resumes results and stored mess
   await f.app.waitForWork();
   assert.equal((await f.app.patrol())?.id, "schedule:" + plan.revision);
   assert.deepEqual(received, ["Before outage", "Before outage", "During outage"]);
-  assert.deepEqual([workCalls, reviewCalls, deliveries, patrols], [1, 1, 1, 1]);
+  assert.deepEqual([workCalls, reviewCalls, deliveries, patrols], [1, 1, 0, 1]);
   assert.equal(f.sent[0]?.replyTo, "assignment");
   assert.equal(f.ledger.task(task!.id)?.phase, "delivered");
   assert.equal(await f.app.poll(), 0);
@@ -649,7 +652,7 @@ for (const pending of [false,true]) test("quoted continuation sees true Router a
       }
       return result("helix-work", "PRIVATE_SOURCE_RESULT");
     }
-    if (options.role === "review") return result("review", "", { accepted: true });
+    if (options.role === "review") return result("review", "", { accepted: true, finalApproved: true });
     if (turn.objective.includes("passed temporary review"))
       return result("router", "", { action: "reply", text: "Helix round complete." });
     if (turn.message === "Start Helix integration")
@@ -793,6 +796,7 @@ test("due work starts without another request and can schedule a check without a
 test("approved interim evidence can advance the same Work without waiting for another user command", async t=>{
   const seen: (string|undefined)[]=[];
   const f=await fixture(t,async(o,turn)=>{
+    if (o.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"Both requested evidence checks are verified."});
     if(o.role==="work"){seen.push(o.resume);return result("work-auto","result-"+seen.length);}
     if(o.role==="review")return result("review-auto-"+seen.length,"",{accepted:true,reason:"Verified"});
     if(turn.objective.includes("passed temporary review")){
@@ -813,6 +817,7 @@ test("Router closes the requested import tasks instead of confirming a future ch
   const request = "导入导出那几项任务先放一放，之后确定了再说";
   const ids = ["fixture-basic-flow", "fixture-intermediate-flow"];
   const f = await fixture(t, async (options, turn) => {
+    if (options.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The requester explicitly asked to stop these selected tasks."});
     assert.equal(options.role, "router");
     assert.equal(turn.message, request);
     for (const id of ids) assert.ok(turn.evidence?.some(line => line.includes(id)));
@@ -863,7 +868,9 @@ test("Router sends the screenshot acknowledgment before closing the selected tas
   const ids = ["fixture-ilcd", "fixture-unlock"];
   const line = "能看到了，我现在关闭这两个任务。";
   const observed: (string | undefined)[][] = [];
-  const f = await fixture(t, async () => result("router", "", {action:"close",closeTaskIds:ids,beforeCloseText:line}),
+  const f = await fixture(t, async (o,turn) => o.role==="review" && turn.objective==="Independently review the proposed task ending"
+    ? result("ending-review","",{accepted:true,finalApproved:true,reason:"The requester explicitly asked to close the selected tasks."})
+    : result("router", "", {action:"close",closeTaskIds:ids,beforeCloseText:line}),
     undefined, (intent, ledger) => {
       assert.equal(intent.text, line);
       observed.push(ids.map(id => ledger.task(id)?.phase));
@@ -1020,6 +1027,7 @@ test("Lead uses linked request history to report the concrete blocker once via t
   const draft = "The portal accepted your confirmation, but the client has no usable session.";
   let notices=0, replyReviews=0;
   const f=await fixture(t,async (options,turn)=>{
+    if (options.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The recorded blocker is conclusive for this attempt."});
     assert.equal(options.role,"work");
     assert.equal(options.resume,"task-lead");
     assert.equal(turn.objective,"Continue the original task.");
@@ -1233,8 +1241,8 @@ test("the Bot reconciles a historical final quote without sending or reopening W
   ledger.createTask({ id: taskId, title: "Delivered but reply ID was lost", source });
   ledger.record(taskId, { kind: "link-session", role: "router", sessionId });
   ledger.record(taskId, { kind: "start" });
-  ledger.record(taskId, { id: "work-final", kind: "work-complete", sessionId: "work", result: "Result" });
-  ledger.record(taskId, { kind: "review", sessionId: "review", accepted: true, reason: "Verified" });
+  ledger.record(taskId, { id: "work-final", kind: "work-complete", sessionId: "work", result: "Confirmed text" });
+  ledger.record(taskId, { kind: "review", sessionId: "review", accepted: true, finalApproved: true, reason: "Verified" });
   const sendAt = Date.now() - 32_000, at = (x: number) => new Date(x).toISOString();
   const op = "work-final:delivery";
   ledger.recordReceipt({ id: op, taskId, source, outcome: "unknown", final: true, fileAttached: false, workEventId: "work-final" });
@@ -1467,6 +1475,7 @@ for (const knownOwner of [false, true]) test("patrol reports and closes when no 
   const owner = { ...original, messageId:"owner" };
   const phases: (string | undefined)[] = [];
   const f = await fixture(t, async (options, turn) => {
+    if (options.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No reachable source exists for this evidence; the blocked investigation can end."});
     if (options.role === "control") return result("control", "No new evidence source or reachable helper.");
     if (!turn.evidence?.some(line=>line.startsWith("Control findings:"))) {
       assert.equal(turn.objective,"Continue the original task.");
@@ -1553,6 +1562,7 @@ test("an interim verdict goes back to Lead decision and reuses this task's Contr
   let taskId = "";
   let router = 0, control = 0, leadDecisions = 0;
   const f = await fixture(t, async (options, turn) => {
+    if (options.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The dependency cannot be obtained; the blocked attempt can end."});
     if (options.role === "router") {
       assert.equal(++router, 1);
       return result("router", "", { action: "work", title: "A single whole task" });
@@ -1850,6 +1860,7 @@ test("a Lead blocking on verified authorized account access sends a concrete req
   const noisy = "CLI help succeeded on isolated source, PATH configuration checked, installers checked, startup flags and session history recorded.";
   let lookedUp = false;
   const f = await fixture(t, async ({role,readOnlyProgress},turn) => {
+    if (role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No operator can be identified from authorized data; this attempt can end with the blocker."});
     if (role === "router") return result("router","",{action:"work",title:"Check CLI access",instruction:"Verify that the CLI is usable"});
     if (role === "work" && !readOnlyProgress) return result("lead",noisy);
     if (role === "review") return result("review","",{accepted:true,finalApproved:false,reason:"Verification is blocked"});
@@ -2043,6 +2054,7 @@ test("multi-line evidence is available to independent Review but is not sent to 
 test("a late blocked-report receipt updates the task detail without re-opening or re-sending", async t => {
   let queries = 0;
   const f = await fixture(t, async ({role,readOnlyProgress,guidance}, turn) => {
+    if (role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The unavailable producer output prevents further checking in this attempt."});
     if (role === "router") return result("router","",{action:"work",title:"Synthetic read-only query",instruction:"Check the agreed interval"});
     if (role === "work" && !readOnlyProgress) {
       assert.match(guidance ?? "", /Trace an observed error upstream/);
@@ -2266,6 +2278,7 @@ test("a short unquoted account instruction resumes the uniquely matched login ta
   const ask="用我的账号试试登录";
   let lead=0, refusal=0;
   const f=await fixture(t,async(o,turn)=>{
+    if (o.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No private verification surface is available; the blocked attempt may end."});
     if(o.role==="router"){
       if(turn.message===ask){refusal++;return result("router","",{action:"reply",text:"不能使用你的个人账号"});}
       return result("router","",{action:"ignore"});
@@ -2808,6 +2821,7 @@ test("two review rejections on unchanged requirements turn into a Lead dispositi
   let executions=0,judgments=0,decisions=0;
   const closeText="The current client answers, but it does not show which account signed in.";
   const f=await fixture(t,async(o,turn)=>{
+    if (o.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The same unavailable evidence cannot be recovered; end this attempt, not a successful operation."});
     if(o.role==="router")return result("router","",{action:"work",title:"Verify client",instruction:"Check the account."});
     if(o.role==="review"){
       judgments++;
@@ -2862,6 +2876,7 @@ test("an unfinished operation can send its approved blocker without claiming fin
   let executions=0, decisions=0;
   const report = "The client answers, but its output does not identify the signed-in account.";
   const f=await fixture(t,async(o,turn)=>{
+    if (o.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No account identity can be observed in this attempt; end with the recorded blocker."});
     if(o.role==="router")return result("router","",{action:"work",title:"Verify login",instruction:"Verify current account",operationGoal:"verified"});
     if(o.role==="review")return result("review","",{accepted:true,finalApproved:false,reason:"Only an authenticated endpoint was checked."});
     if(o.readOnlyProgress) {
@@ -2894,6 +2909,7 @@ test("an unfinished operation can send its approved blocker without claiming fin
 test("recovery settles a repeated blocker without rerunning the unchanged operation", async t=>{
   let runs=0,decisions=0;
   const f=await fixture(t,async(o,turn)=>{
+    if (o.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No other meaningful check can run; the reported blocker closes this attempt."});
     if(o.role==="router")return result("router","",{action:"work",title:"Check result",operationGoal:"verified"});
     if(o.role==="review")return result("review","",{accepted:true,finalApproved:false,reason:"No new evidence."});
     if(!o.readOnlyProgress){runs++;return result("lead","No new evidence.");}
@@ -2924,6 +2940,7 @@ test("verified Lead learning survives rejection without a reviewer writing memor
   const saved=Promise.withResolvers<void>();
   let reviews=0,used=false;
   const f=await fixture(t,async(o,turn,observe)=>{
+    if (o.role==="review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The current account cannot be established; the blocked attempt may end."});
     if(o.role==="router")return result("router","",{action:"work",title:turn.message,instruction:turn.message});
     if(o.role==="review"){
       if(turn.message==="Use the recorded client workflow.")return result("review","",{accepted:true,finalApproved:true});
@@ -3299,4 +3316,76 @@ test("recurring business schedule reaches Router on two distinct due occurrences
   assert.equal(received.length,2);
   assert.equal(f.ledger.schedules()[0].enabled,true);
   assert.equal(f.ledger.schedules()[0].acknowledgedAt,undefined);
+});
+
+test("partial acceptance is not a task ending; full approval delivers and explicit continuation resumes the same task", async t => {
+  let taskId = "", rounds = 0, endingReviews=0;
+  const f = await fixture(t, async (o, turn) => {
+    if (o.role === "router") return result("router","",{
+      action:"work", ...(taskId && {taskId}), ...(rounds===2 && {resume:true}),
+      title:"Verify all acceptance criteria", instruction:turn.message
+    });
+    if (o.role === "review") {
+      if (turn.objective === "Independently review the proposed task ending") {
+        endingReviews++;
+        assert.match(turn.currentFacts?.join("\n") ?? "", /one item passed/);
+        return result("ending-review","",{accepted:true,finalApproved:false,reason:"Remaining acceptance criteria are not verified."});
+      }
+      return result("independent-review","",{accepted:true,finalApproved:rounds>1,reason:rounds>1?"All criteria verified":"Partial evidence only"});
+    }
+    if (o.readOnlyProgress) return result("lead","",{action:"close",instruction:"One item passed; no further message needed."});
+    rounds++;
+    return result("lead",rounds===1 ? "Only one item passed; the other acceptance criteria remain." : "All acceptance criteria verified.");
+  });
+  f.channels.receive(message("partial-acceptance","Verify all acceptance criteria."));
+  await f.app.poll(); await f.app.waitForWork();
+  taskId=f.ledger.tasks()[0]!.id;
+  assert.equal(endingReviews,1);
+  assert.equal(f.ledger.task(taskId)?.phase,"running");
+  assert.equal(f.ledger.task(taskId)?.review?.finalApproved,false);
+  assert.equal(f.ledger.events(taskId).some(e=>e.kind==="close" || e.kind==="delivered"),false);
+  f.channels.receive(message("full-acceptance","Continue verifying the outstanding items."));
+  await f.app.poll(); await f.app.waitForWork(); await f.app.reconcileDeliveries();
+  assert.equal(f.ledger.task(taskId)?.phase,"delivered");
+  f.channels.receive(message("reopen-acceptance","Reopen and verify the updated acceptance criteria."));
+  await f.app.poll(); await f.app.waitForWork();
+  assert.equal(f.ledger.tasks().length,1);
+  const events=f.ledger.events(taskId);
+  const resume=events.findLastIndex(e=>e.kind==="resume");
+  assert.ok(resume>=0);
+  assert.ok(events.slice(resume+1).some(e=>e.kind==="start"));
+  assert.equal(rounds,3);
+});
+
+test("closed historical update stays closed until its original Lead actually decides to resume work", async t => {
+  const taskId="closed-original";
+  let workRuns=0;
+  const f=await fixture(t,async(o,turn)=>{
+    if(o.role==="router") return result("router","",{action:"task_message",taskId});
+    if(o.role==="review") return result("review","",{accepted:true,finalApproved:true,reason:"Updated acceptance criteria verified."});
+    if(o.readOnlyProgress) return result("original-lead","",turn.message.includes("resume execution")
+      ? {kind:"change",action:"work",instruction:"Verify the updated acceptance criteria."}
+      : {kind:"status",action:"observe"});
+    workRuns++;
+    assert.equal(o.resume,"original-lead");
+    assert.equal(f.ledger.task(taskId)?.phase,"running");
+    return result("original-lead","Updated acceptance criteria verified.");
+  });
+  const origin=message("original-closed","Check initial criteria.");
+  f.ledger.createTask({id:taskId,title:"Acceptance",source:{channel:origin.channel,conversationId:origin.conversationId,messageId:origin.messageId}});
+  f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"original-lead"});
+  f.ledger.record(taskId,{kind:"close",reason:"Previous task ended."});
+  f.channels.receive(message("closed-fact","Historical acceptance record."));
+  await f.app.poll(); await f.app.waitForControl(); await f.app.waitForWork();
+  assert.equal(f.ledger.task(taskId)?.phase,"closed");
+  assert.equal(workRuns,0);
+  assert.ok(!f.ledger.events(taskId).some(e=>e.kind==="resume"));
+  f.channels.receive(message("closed-resume","Please resume execution for the updated acceptance criteria."));
+  await f.app.poll(); await f.app.waitForControl(); await f.app.waitForWork();
+  assert.equal(workRuns,1);
+  const events=f.ledger.events(taskId);
+  const resume=events.findLastIndex(e=>e.kind==="resume");
+  const start=events.findLastIndex(e=>e.kind==="start");
+  assert.ok(resume>=0 && start>resume);
+  assert.equal(f.ledger.tasks().length,1);
 });

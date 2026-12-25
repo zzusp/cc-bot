@@ -51,7 +51,7 @@ test("work, review and real delivery are separate durable facts", async t => {
   db.record("t", { kind: "work-complete", id: "attempt2", sessionId: "work", result: "confirmed cause", at: at(5) });
   db.record("t", { kind: "link-session", role: "review", sessionId: "review2" });
   assert.throws(() => db.record("t", { kind: "review", sessionId: "review2", workEventId: "attempt1", accepted: true }), /no matching/);
-  db.record("t", { kind: "review", sessionId: "review2", workEventId: "attempt2", accepted: true, at: at(6) });
+  db.record("t", { kind: "review", sessionId: "review2", workEventId: "attempt2", accepted: true, finalApproved: true, at: at(6) });
   assert.equal(db.task("t")?.phase, "running");
 
   db.recordReceipt({ id: "send", taskId: "t", source, outcome: "unknown", final: true, workEventId: "attempt2", at: at(7) });
@@ -213,7 +213,7 @@ test("delivery requires approval; a current final failure becomes a Router inter
     const workEventId = taskId + "-work";
     db.record(taskId, { kind: "work-complete", id: workEventId, sessionId: taskId, result: taskId, at: at(1) });
     if (taskId !== "unreviewed") db.record(taskId, {
-      kind: "review", sessionId: taskId + "-review", workEventId, accepted: taskId !== "returned", at: at(2)
+      kind: "review", sessionId: taskId + "-review", workEventId, accepted: taskId !== "returned", finalApproved: taskId !== "returned", at: at(2)
     });
     db.recordReceipt({ id: taskId + "-final", taskId, source, final: true, workEventId, outcome: "unknown", at: at(3) });
   }

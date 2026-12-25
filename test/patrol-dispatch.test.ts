@@ -55,6 +55,7 @@ test("service patrol serves independent Leads during a blocked inbox turn and cl
       return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"reply-" + sends.length};
     }}],
     run:withReplyReview(async ({role,resume,readOnlyProgress,abortController},turn) => {
+      if(role==="review" && turn.objective==="Independently review the proposed task ending") return decision("review",{accepted:true,finalApproved:true,reason:"The fixture task-specific result is verified; ending is warranted."});
       if (role === "router") {
         if (turn.message.startsWith("{")) {
           routerPatrols++;
@@ -119,6 +120,7 @@ test("patrol reserves each task through decision and starts at most four distinc
   const app = new CCApplication({
     dataDir:dir,workspace:dir,channels,ledger,
     run:withReplyReview(async ({role,resume},turn) => {
+      if(role==="review" && turn.objective==="Independently review the proposed task ending") return decision("review",{accepted:true,finalApproved:true,reason:"The fixture task-specific result is verified."});
       assert.equal(role,"work");
       assert.ok(resume?.startsWith("lead-"));
       const taskId = JSON.parse(turn.message).taskId as string;

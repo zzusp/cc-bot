@@ -36,10 +36,10 @@ const crashWorker = `
     if (options.role === "work") {
       observe?.({type:"system",subtype:"init",session_id:"sdk-original-work"});
       if (stage === "running") await checkpoint();
-      return result("sdk-original-work", "Saved Work result");
+      return result("sdk-original-work", stage.startsWith("delivery-") ? "Saved result" : "Saved Work result");
     }
     if (stage === "returned") await checkpoint();
-    return result("before-exit-review", "", {accepted:true, reason:"Verified"});
+    return result("before-exit-review", "", {accepted:true, ...(stage.startsWith("delivery-") && {finalApproved:true}), reason:"Verified"});
   }});
   if (stage === "delivery-not-started") {
     const send = service.channels.send.bind(service.channels);
@@ -85,7 +85,7 @@ for (const stage of ["running", "returned", "reviewed", "delivery-not-started", 
     assert.equal(original.phase, "running");
     assert.equal(original.review?.accepted, ["reviewed", "delivery-not-started", "delivery-started"].includes(stage) ? true : undefined);
     if (stage === "delivery-not-started" || stage === "delivery-started")
-      assert.equal(original.reviewDisposition?.decision.text, "Saved result");
+      assert.equal(original.review?.finalApproved, true);
     before.close();
 
     const calls: string[] = [];
@@ -114,11 +114,12 @@ for (const stage of ["running", "returned", "reviewed", "delivery-not-started", 
         assert.match(turn.evidence?.join("\n") ?? "", /unknown-effect/);
         return result("sdk-original-work", "Resumed from verified state");
       }
+      if (options.role === "review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The fixture internal result is fully verified."});
       if (options.role === "review") {
         calls.push("review");
         assert.equal(turn.message, "Start");
         assert.ok(!turn.evidence?.some(e=>e.includes("Assigned Work instruction:")));
-        return result("after-restart-review", "", {accepted:true,reason:"Verified"});
+        return result("after-restart-review", "", {accepted:true,reason:"Verified internal result, pending ending decision"});
       }
       if (turn.objective.startsWith("The attached work")) {
         calls.push("deliver");

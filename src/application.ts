@@ -127,7 +127,7 @@ const decisionSchema = {
     replyTo: { type: "string", description: "Exact messageId in the destination conversation to quote. Omit to quote the current message being answered; never infer a task's original message." },
     mentions: { type: "array", items: { type: "string" }, description: "Exact provider IDs of people to @ in this reply. Omit when no explicit mention is needed; do not derive mentions from the quoted message sender, task owner or recipient." },
     taskId: { type: "string" },
-    resume: { type: "boolean", description: "Set true only when the current message explicitly asks to resume/reopen this closed task; never infer it from task relevance, a status question, a historical receipt or a task_message." },
+    resume: { type: "boolean", description: "Set true when you determine from the current request and existing task that actual execution of the closed task must resume; not for status, history, factual updates or ordinary task discussion." },
     title: { type: "string", description: "New tasks only. A concise description of the actual goal from current and referenced messages. Do not use generic wording such as 这是你的工作 or merely copy an instruction." },
     operationGoal: {enum:["started","verified"], description:"For a Work assignment that explicitly asks you to cause an external effect (not research or status): use started only if the requested end point is initiation; otherwise require verified completion. Omit for a how-to question."},
     updatedTitle: { type: "string", description: "Only with work or controlAction=work on an existing task, when the current request clarifies its vague original title or materially changes its goal. Give a concise standalone title for the same task. Omit for status, ordinary evidence, routine follow-up and rework with unchanged goals." },
@@ -1114,8 +1114,10 @@ export class CCApplication {
     const notExecuted = (reason: string): ControlActionResult => ({ outcome: "not-executed", reason, task: taskIdentity(task) });
     try {
       if (action.action === "close" || action.action === "follow_up") {
+        if (action.action === "close" && !await this.#reviewEnding(task, action.reason ?? entry.message.text, entry.message.text))
+          return notExecuted("ending-not-approved");
         const updated = this.ledger.record(task.id, action.action === "close"
-          ? { id: eventId, kind: "close", reason: action.reason ?? entry.message.text }
+          ? { id: eventId, kind: "cancel", reason: action.reason ?? entry.message.text }
           : { id: eventId, kind: "follow-up", plan: action.plan });
         return { outcome: "applied", task: readback(updated) };
       }
@@ -1673,6 +1675,7 @@ export class CCApplication {
       const reason = decision.instruction?.trim() || decision.text?.trim();
       if (!reason && notice.kind !== "schedule") return notice;
       const event = { kind: "close", reason: reason || "No work remains" } as const;
+      if (!await this.#reviewEnding(task,event.reason,JSON.stringify(notice),notice.id)) return notice;
       if (notice.kind === "schedule") { this.ledger.applyScheduledTaskDecision(notice, event); return notice; }
       this.ledger.applyDueTaskDecision(notice, event);
       return notice;
@@ -1840,7 +1843,9 @@ export class CCApplication {
     } else if (selected.action === "close") {
       const summary = selected.text?.trim() || formatBlockedReply(selected);
       if (!summary) {
-        this.ledger.applyDueTaskDecision(notice,{kind:"close",reason:selected.instruction?.trim() || "The original Lead ended the follow-up without an outward report."});
+        const reason = selected.instruction?.trim() || "The original Lead ended the follow-up without an outward report.";
+        if (await this.#reviewEnding(current,reason,JSON.stringify(notice),notice.id))
+          this.ledger.applyDueTaskDecision(notice,{kind:"close",reason});
         return;
       }
       const privateSource = selected.reviewedSource ?? (holder && (request && inConversation(request,holder) ? holder :
@@ -1914,11 +1919,11 @@ export class CCApplication {
       // A final send belongs to its original round even when the Lead explicitly
       // settles that round with quiet_close or a follow-up rather than delivery.
       if (task?.settlement?.roundId === receipt.workEventId && task?.settlement?.decision?.kind === "quiet_close") {
-        this.#settleConfirmedReply(receipt.taskId,receipt.id);
+        await this.#settleConfirmedReply(receipt.taskId,receipt.id);
         continue;
       }
       if (task?.phase === "running" && (!task.settlement || task.settlement.decision?.kind === "complete") && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true &&
-          (task.settlement?.decision?.completionScope !== "task" || task.review.finalApproved === true) &&
+          task.review.finalApproved === true &&
           deliveryFulfillsRequest(task, receipt)) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
       }
@@ -1940,7 +1945,7 @@ export class CCApplication {
     this.#replyLedgerCursor = pendingReplies.length === limit ? pendingReplies.at(-1)!.id : "";
     for (const pending of pendingReplies) {
       const receipt = store.receipt(pending.id);
-      if (receipt) this.#observeReply(pending, receipt);
+      if (receipt) await this.#observeReply(pending, receipt);
     }
     const ids = store.pendingProviderReceipts(this.#replyCursor, limit);
     this.#replyCursor = ids.length === limit ? ids.at(-1)! : "";
@@ -1949,11 +1954,11 @@ export class CCApplication {
       const pending = this.ledger.receipt(id);
       if (pending && (pending.purpose !== "reply" || pending.final || pending.outcome !== "unknown")) continue;
       const receipt = await this.channels.refresh(id, this.#options.abortController?.signal);
-      if (receipt) this.#observeReply(pending, receipt);
+      if (receipt) await this.#observeReply(pending, receipt);
     }
   }
 
-  #observeReply(pending: Receipt | undefined, receipt: DeliveryReceipt) {
+  async #observeReply(pending: Receipt | undefined, receipt: DeliveryReceipt) {
     const state = receipt.state === "failed" ? "failed"
       : receipt.state === "sent" && receipt.messageId ? "sent" : undefined;
     if (!state) return;
@@ -1961,7 +1966,7 @@ export class CCApplication {
       ...pending, outcome: state, messageId: receipt.messageId, at: undefined
     });
     this.#observedReceipt(receipt.id, receipt.id.endsWith(":delivery") ? "delivery" : receipt.id.endsWith(":ack") ? "ack" : "reply", state, pending?.taskId);
-    if (pending && state==="sent") this.#settleConfirmedReply(pending.taskId,receipt.id);
+    if (pending && state==="sent") await this.#settleConfirmedReply(pending.taskId,receipt.id);
   }
 
   async waitForControl() {
@@ -2456,8 +2461,10 @@ export class CCApplication {
     }
     let decision:Decision=routed;
     const platformReply=this.channels.usesPlatformReplies(entry.message.channel);
+    const associated=decision.taskId && this.ledger.task(decision.taskId);
+    const terminal=associated && (associated.phase==="closed" || associated.phase==="delivered");
     if (platformReply && ["reply","task_message","task_progress","task_verify"].includes(decision.action))
-      decision={...decision,action:"work",instruction:decision.instruction ?? entry.message.text};
+      decision=terminal ? {...decision,action:"task_message"} : {...decision,action:"work",instruction:decision.instruction ?? entry.message.text};
     if (assistanceTask && decision.action !== "ignore") {
       // An exact reply from the notified recipient already has a task; the Router
       // still judges whether the reply is useful or needs any response.
@@ -2520,7 +2527,7 @@ export class CCApplication {
       task = this.ledger.record(task.id,{id:operation+":resume",kind:"resume"});
     }
     if (this.channels.usesPlatformReplies(source.channel) && (decision.action==="reply" || decision.action==="task_message"))
-      decision={...decision,action:"work",instruction:decision.instruction ?? text};
+      decision=task && (task.phase==="closed" || task.phase==="delivered") ? {...decision,action:"task_message"} : {...decision,action:"work",instruction:decision.instruction ?? text};
     if (decision.action === "task_message" && task) {
       this.channels.store.deferControl(entry.sequence,{taskId:task.id,leadMessage:true,instruction:entry.message.text,candidates:[]});
       this.#event("lead.message.handoff","Task message assigned to its original Lead","work",task.id,undefined,{traceId});
@@ -2596,6 +2603,10 @@ export class CCApplication {
         ? [...new Set(decision.closeTaskIds)].map(id => candidates.find(candidate => candidate.id === id))
         : [task];
       if (selected.some(item => !item)) return false;
+      for (const item of selected) {
+        if (item && item.phase !== "closed" && item.phase !== "delivered" &&
+            !await this.#reviewEnding(item,decision.instruction ?? text,text,traceId)) return false;
+      }
       if (decision.beforeCloseText?.trim() && selected.some(item => {
         const phase = item && (this.ledger.task(item.id) ?? item).phase;
         return phase && phase !== "closed" && phase !== "delivered";
@@ -2607,7 +2618,7 @@ export class CCApplication {
         if (!item) continue;
         const current = this.ledger.task(item.id) ?? item;
         closed.push(current.phase === "closed" || current.phase === "delivered" ? current :
-          this.ledger.record(item.id, { id: operation + ":close:" + item.id, kind: "close",
+          this.ledger.record(item.id, { id: operation + ":close:" + item.id, kind: "cancel",
             reason: decision.instruction ?? text }));
         const pending = workBatch?.get(item.id);
         if (pending && workBatch?.delete(item.id)) {
@@ -3137,6 +3148,23 @@ export class CCApplication {
     return [...people];
   }
 
+  async #reviewEnding(task: Task, reason: string, request: string, traceId?: string): Promise<boolean> {
+    const review = await this.#role("review", {
+      task: task.id, objective: "Independently review the proposed task ending",
+      message: request,
+      currentFacts: ["Original task: " + task.title, "Proposed ending: " + reason,
+        ...(task.work?.result ? ["Latest Lead result: " + task.work.result] : []),
+        ...(task.review?.reason ? ["Previous review: " + task.review.reason] : [])],
+      history: this.#linkedTaskHistory(task)
+    }, { taskId: task.id, traceId, schema: {...reviewSchema, properties:{...reviewSchema.properties,
+      finalApproved:{type:"boolean",description:"True only if this proposed ending is warranted. Ending without completion is not a successful task delivery."}}},
+      guidance: "Review the proposed ending, not just the wording. finalApproved is true only if the original objective and all acceptance criteria are fulfilled, or the actual request and facts justify ending without completion (explicit withdrawal or a definitive ending reason). A temporary blocker, pending dependency, partial acceptance or progress report is not a warranted ending; if work can still continue after a change, keep the original task active. Return accepted, finalApproved and reason." });
+    const verdict = review.output as {accepted?:boolean; finalApproved?:boolean};
+    const latest=this.ledger.task(task.id);
+    return verdict.accepted===true && verdict.finalApproved===true &&
+      latest?.phase===task.phase && latest.requirementEventId===task.requirementEventId && latest.candidateEventId===task.candidateEventId;
+  }
+
   async #reportAssistanceBlocker(task: Task, body: ReplyBody, operation: string, traceId?: string, reason?: string, ownerRef?: SourceRef,
     notice?: Exclude<DueNotice, {kind:"schedule"}>, requestedSource?: SourceRef, fromLead = false, statusEvidence?: readonly string[], alreadyReviewed=false) {
     const current = notice ? this.ledger.currentDueTask(notice) : this.ledger.task(task.id) ?? task;
@@ -3164,6 +3192,7 @@ export class CCApplication {
     }
     const reportState = target ? "" : "（无原始回复渠道）";
     const close = { id: operation + ":blocked-close", kind: "close", reason: (reason?.trim() || (typeof body === "string" ? body : body.text).trim()) + reportState, ...(reply && { reportReceiptId: reply.id }) } as const;
+    if (!await this.#reviewEnding(current,close.reason,typeof body === "string" ? body : body.text,traceId)) return false;
     if (notice) return this.ledger.applyDueTaskDecision(notice, close);
     this.ledger.record(task.id, close);
     return true;
@@ -3403,6 +3432,7 @@ export class CCApplication {
     if (!task || !decision || !current() || !this.#available()) return;
     if (decision.action === "work") {
       const next:Decision={action:"work",taskId,instruction:decision.instruction,
+        ...(task.phase==="closed" || task.phase==="delivered" ? {resume:true}:{}),
         updatedTitle:decision.kind === "change" || decision.kind === "clarification" ? decision.updatedTitle : undefined,
         operationGoal:decision.operationGoal};
       if (!this.#options.run) {
@@ -3797,11 +3827,9 @@ export class CCApplication {
   #workResultsRecovered = false;
   #deferredReviews = new Map<string, string>();
 
-  #closeQuietly(task:Task) {
+  async #closeQuietly(task:Task) {
     const s=task.settlement;
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
-        s.decision.completionScope && s.decision.completionScope!=="task" ||
-        s.decision.completionScope==="task" && (task.review?.accepted!==true || task.review.finalApproved!==true) ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
@@ -3809,10 +3837,12 @@ export class CCApplication {
     const needsFinal=!!final || !!task.review?.finalApproved && !!task.source &&
       !this.channels.usesPlatformReplies(task.source.channel);
     if (needsFinal && !final || receipt && receipt.outcome!=="sent") return;
+    if (!(task.review?.accepted===true && task.review.finalApproved===true) &&
+        !await this.#reviewEnding(task,s.decision.reason,s.decision.reason)) return "Independent Review did not approve ending the task. Preserve partial findings; continue the remaining work or set a genuine follow-up.";
     this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,reportReceiptId:receipt?.id});
   }
 
-  #settleConfirmedReply(taskId: string, receiptId: string) {
+  async #settleConfirmedReply(taskId: string, receiptId: string) {
     const task=this.ledger.task(taskId), s=task?.settlement;
     if (!task || !s || s.state!=="open" || task.work?.eventId!==s.roundId ||
         receiptId!==s.roundId+":delivery" && receiptId!==s.roundId+":round-outcome") return;
@@ -3824,7 +3854,7 @@ export class CCApplication {
       void execution.then(()=>this.#settleConfirmedReply(taskId,receiptId));
       return;
     }
-    this.#closeQuietly(task);
+    await this.#closeQuietly(task);
     this.ledger.checkLead(taskId,s.roundId,s.inputSeq);
   }
 
@@ -3832,7 +3862,7 @@ export class CCApplication {
     while (this.#available()) {
       const task=this.ledger.task(taskId), s=task?.settlement;
       if (!task || !s || s.roundId!==round || s.state!=="open" || s.requirement!==task.requirementEventId) return;
-      this.#closeQuietly(task);
+      const endingFinding=await this.#closeQuietly(task);
       const checked=this.ledger.checkLead(taskId,round,s.inputSeq);
       if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
       if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result") return;
@@ -3852,7 +3882,7 @@ export class CCApplication {
         currentFacts:["The stop check did not pass. Apply the settlement requirements and supply what is missing; do not repeat any send.",
           "Current external commitments and internal check: "+JSON.stringify({expectedAt:task.expectedAt,checkInAt:task.checkInAt}),
           s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
-          ...(claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
+          ...(endingFinding ? [endingFinding] : claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
             "The ledger has no confirmed, independently approved final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
           ] : []),
           "No active follow-up. Current time: "+new Date().toISOString()]
@@ -4584,6 +4614,10 @@ export class CCApplication {
       }
     }
     const verdict = judged.review!;
+    if (!this.#available()) {
+      this.#deferredReviews.set(task.id, work.eventId);
+      return;
+    }
     const reviewId = verdict.eventId ?? work.eventId + ":legacy-review:" + verdict.at;
     const handoff: PeerHandoff = { taskId: task.id, sessionId: verdict.sessionId, from: "review" };
     if (!verdict.accepted) {
@@ -4607,7 +4641,7 @@ export class CCApplication {
                 work.eventId + ":no-operation-progress", traceId, nextStep, undefined, undefined,
                 boundOperatorInput ? lastInput : undefined, true);
             } catch {
-              if (currentResult(true)) this.ledger.record(task.id, {kind:"close", reason:nextStep});
+              if (currentResult(true)) this.ledger.record(task.id, {kind:"interrupted",reason:"review-decision-missing",detail:nextStep});
             }
           }
           return;
@@ -4883,24 +4917,34 @@ export class CCApplication {
       const externalText = requesterReadyText(delivery.text ?? "");
       if (!attach && !externalText) return;
       const receipt = await this.#reply(source, {text:externalText,outline:delivery.outline}, deliveryId, current, true, attach ? file : undefined, traceId, undefined, undefined, false,
-        work.reviewOwner === "lead" && verdict.finalApproved === true, undefined, standalone, current);
+        work.reviewOwner === "lead" && verdict.finalApproved === true, undefined, standalone, current).catch(error=>{
+          if (!this.#available()) {
+            this.#deferredReviews.set(task.id, work.eventId);
+            return;
+          }
+          throw error;
+        });
+      if (!receipt) return;
       const after = this.ledger.task(task.id), confirmed = this.ledger.receipt(receipt.id);
       if (receipt.state === "sent" && after?.phase === "running" && after.candidateEventId === work.eventId &&
-          after.review?.accepted === true && confirmed && deliveryFulfillsRequest(after, confirmed))
+          after.review?.accepted === true && after.review.finalApproved === true && confirmed && deliveryFulfillsRequest(after, confirmed))
         this.ledger.record(task.id, { kind: "delivered", receiptId: receipt.id });
     } else if (delivery.action === "work" && delivery.instruction) {
       this.#startWork(judged, delivery.instruction, undefined, undefined, traceId,
         undefined, undefined, [], undefined, work.progressRequest, [], {workEventId:work.eventId, requirementEventId: judged.review?.requirementEventId});
     } else if (delivery.action === "close") {
+      const proposedEnding=delivery.instruction ?? delivery.text ?? verdict.reason ?? "Internal work complete";
+      const blockedReport = delivery.text?.trim() || formatBlockedReply(delivery);
       if (nativeReviewedReply && this.ledger.receipt(roundOutcomeId)) {
-        if (roundOutcomeSent) this.ledger.record(task.id,{kind:"close",reason:delivery.instruction ?? verdict.reason ?? "Reported",reportReceiptId:roundOutcomeId});
+        if (roundOutcomeSent && (verdict.finalApproved || await this.#reviewEnding(latest,proposedEnding,work.result,traceId)))
+          this.ledger.record(task.id,{kind:"close",reason:delivery.instruction ?? verdict.reason ?? "Reported",reportReceiptId:roundOutcomeId});
         return;
       }
+      if (!blockedReport && !verdict.finalApproved && !await this.#reviewEnding(latest,proposedEnding,work.result,traceId)) return;
       if (needsNextDecision && !delivery.text?.trim() && !formatBlockedReply(delivery)) {
         this.ledger.record(task.id,{kind:"close",reason:delivery.instruction?.trim() || verdict.reason || "Lead closed after reporting the blocker.",reportReceiptId:roundOutcomeId});
         return;
       }
-      const blockedReport = delivery.text?.trim() || formatBlockedReply(delivery);
       if (blockedReport) await this.#reportAssistanceBlocker(latest, {text:blockedReport,outline:delivery.outline}, work.eventId, traceId, delivery.instruction, delivery.blockedOwnerRef, undefined, bound?.source, true, ["Current Lead result: " + work.result, "Independent outcome review: " + verdict.reason],nativeReviewedReply);
       else this.ledger.record(task.id, {kind:"close",reason:delivery.instruction ?? delivery.text ?? "Internal work complete"});
     } else if (delivery.action === "follow_up" && delivery.followUp) {
@@ -5204,7 +5248,7 @@ export class CCApplication {
     }, true);
     const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
     this.#observedReceipt(receipt.id, delivery || nativeFinalWork ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
-    if (task && !delivery && observed==="sent") this.#settleConfirmedReply(task.id,receipt.id);
+    if (task && !delivery && observed==="sent") await this.#settleConfirmedReply(task.id,receipt.id);
     return receipt;
   }
 

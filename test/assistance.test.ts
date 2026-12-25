@@ -156,7 +156,7 @@ test("a reviewed blocker without a named contact reports to the original request
   const report = "已核对历史记录。剩余问题需要外部协助，目前没有能确认的联系人，故障本身尚未解决。";
   const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,guidance},turn)=>{
     if(role==="work")return {...decision(undefined),sessionId:"work",text:"Read-only checks done; cannot identify the helper."};
-    if(role==="review")return {...decision({accepted:true,reason:"Verified partial findings"}),sessionId:"review"};
+    if(role==="review")return {...decision(turn.objective==="Independently review the proposed task ending"?{accepted:true,finalApproved:true,reason:"No verified helper or evidence source is available; end this blocked attempt without claiming completion."}:{accepted:true,reason:"Verified partial findings"}),sessionId:"review"};
     assert.match(guidance??"",/When no suitable or usable communication route remains, address the configured fallback conversation directly/);
     if (turn.objective.includes("passed temporary review")) {
       assert.match(turn.objective,/choose close with blockedSummary/);
@@ -227,7 +227,7 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
   let ran=0;
   let leadCalls=0;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume,readOnlyProgress},turn)=>{
-    if(role==="review")return {...decision({accepted:true,reason:"Verified"}),sessionId:"review"};
+    if(role==="review")return {...decision({accepted:true,finalApproved:turn.objective==="Independently review the proposed task ending",reason:"The recorded response window ended; the fixture has no further action in this attempt."}),sessionId:"review"};
     assert.equal(role,"work");
     assert.equal(resume,"original-work");
     assert.equal(turn.objective,"Continue the original task.");
@@ -296,6 +296,7 @@ for (const found of [false,true,"reject","disconnect"] as const) test("the origi
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,
     resources:async()=>({indexes:[found?"Directory: Alice is reachable; Bob generally owns databases.":"Directory: Bob's profile does not cover this database."]}),
     run:withReplyReview(async(options,turn)=>{
+      if(options.role==="review" && turn.objective==="Independently review the proposed task ending") return decision({accepted:true,finalApproved:true,reason:"No reachable migration owner; end this attempt with the reported gap."});
       assert.equal(options.role,"work");assert.equal(options.resume,"original-lead");assert.equal(historyCalls,0);
       assert.match(JSON.stringify(turn.history),/Alice owns the migration database for this task/);
       assert.match(options.guidance??"",/Directory:/);
@@ -364,7 +365,7 @@ test("patrol preserves the predecessor wake for a plan recorded before the ID wa
       resumed = resume;
       return { sessionId: "original-work", text: "Verified result", durationMs: 1 };
     }
-    if (role === "review") return { ...decision({ accepted: true, reason: "Verified" }), sessionId: "review" };
+    if (role === "review") return { ...decision({ accepted: true, finalApproved:true, reason: "The prerequisite and dependent result are verified." }), sessionId: "review" };
     // The notice is the protocol; the wording of the Router objective can change.
     if (!turn.message.startsWith("{")) return decision({ action: "close" });
     const notice = JSON.parse(turn.message);
@@ -407,6 +408,7 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
     assistance:{channel:source.channel,conversationId:source.conversationId,nextStep:"Read help",checkAt:date(30),requestedAt:date(1)},at:date(1)});
   let pass=0;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume},turn)=>{
+    if(role==="review" && turn.objective==="Independently review the proposed task ending") return decision({accepted:true,finalApproved:true,reason:"No delivery confirmation or available path remains; end this audit as blocked."});
     assert.equal(role,assigned ? "work" : "router");
     if (assigned) assert.equal(resume,"the-original-lead");
     assert.equal(turn.objective,"Continue the original task.");

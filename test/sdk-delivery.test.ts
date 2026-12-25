@@ -760,13 +760,21 @@ test("an unsent native Thread handoff preserves the Lead result without approvin
   }finally{await app.close();store.close();ledger.close()}
 });
 
-test("the original Lead and Control exchange a scoped question and answer directly", {timeout:45000}, async t => {
+for (const partial of [false,true]) test("the original Lead and Control exchange a scoped question and answer directly; partial="+partial, {timeout:60000}, async t => {
   const question = "Check the current task source and delivery receipts.";
-  const finding = "Control confirmed the recorded source.";
-  let controlSawQuestion=false, leadSawFinding=false;
+  const finding = partial ? "One acceptance item passed; another item remains." : "Control confirmed the recorded source.";
+  let controlSawQuestion=false, leadSawFinding=false, endingReview=false;
   let lead="",review:{firstLine:string;to:string;waitFor:string};
   const f=await fixture(t,request=>{
     const system=JSON.stringify(request.system), last=JSON.stringify(request.messages.at(-1));
+    if(system.includes("Review the proposed ending, not just the wording")) {
+      endingReview=true;
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,finalApproved:!partial,reason:partial?"One item remains.":"The fixture has no further evidence source and may end."}};
+    }
+    if(partial && JSON.stringify(request.messages).includes("Independent Review did not approve ending the task")) {
+      if(JSON.stringify(request.messages).includes("toolu_facts_wait")) return {type:"text",text:"Waiting."};
+      return {type:"tool_use",id:"toolu_facts_wait",name:"StructuredOutput",input:{decision:{kind:"wait",reason:"Waiting for remaining evidence"},update:{action:"follow_up",plan:{kind:"time",assignee:"Lead",nextStep:"Verify remaining item",condition:"Remaining evidence becomes available",trigger:"automatic",checkAt:"2090-01-01T00:00:00Z"}}}};
+    }
     const prepared=preparedRouterSend(request,"toolu_facts_publish");
     if(prepared){
       lead=prepared.input.to;
@@ -812,7 +820,9 @@ test("the original Lead and Control exchange a scoped question and answer direct
     await app.poll(); await app.waitForWork();
     assert.ok(controlSawQuestion && leadSawFinding);
     assert.equal(ledger.tasks()[0]?.work?.result,finding);
-    assert.equal(ledger.tasks()[0]?.phase,"closed");
+    assert.equal(endingReview,true);
+    assert.equal(ledger.tasks()[0]?.phase,partial?"running":"closed");
+    if(partial) assert.equal(ledger.tasks()[0]?.followUp?.plan.kind,"time",JSON.stringify({task:ledger.tasks()[0],last:f.requests.slice(-4).map(r=>JSON.stringify(r.messages.at(-1)).slice(-1200))}));
     assert.ok(f.requests.every(r=>!JSON.stringify(r.system).includes("You are Router") || !JSON.stringify(r.messages).includes(question)));
   } finally { await app.close();store.close();ledger.close(); }
 });
