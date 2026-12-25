@@ -4029,7 +4029,7 @@ export class CCApplication {
         const active = this.ledger.task(task.id);
         if (active?.phase !== "running" || active.candidateEventId && active.candidateEventId !== workEventId) return;
         this.ledger.record(task.id, {kind:"link-session",role:"work",sessionId:result.sessionId});
-        const {rawOperation,roundMemory:_roundMemory,replySelection,leadDisposition:_leadDisposition,...candidate}=workCompletion(result.text, verified && !current.operationGoal);
+        const {rawOperation,roundMemory:_roundMemory,replySelection,recipientRef,replyTo:_replyTo,leadDisposition:_leadDisposition,...candidate}=workCompletion(result.text, verified && !current.operationGoal);
         const handedOff=verified && result.dispatchIntentSubmitted && (peerReview?.handedOffFinal ?? peerReview?.handedOffAssistance ?? (peerReview?.approvedRoute && reviewedWorkDraft(peerReview)));
         // After a matching native handoff the reviewed Lead draft, not the closing
         // assistant note, is the task result. Keep the exact route the Lead selected.
@@ -4054,7 +4054,12 @@ export class CCApplication {
         const reviewed=reviewedWorkDraft(peerReview);
         if (reviewed && reviewed.candidate===candidate.result.trim()) candidate.artifact??=reviewed.artifact;
         const route = peerReview?.handedOffFinal?.route ?? (peerReview?.handedOffAssistance ? undefined : peerReview?.approvedRoute ?? (peerReview?.received ? outwardDraft(peerReview.received.slice(peerReview.request.length+1))?.route : replySelection));
-        const resultRequest = route ? (peerReview?.approvedRoute ? this.#leadDestination(active,route) : this.#destination(active,route)) : undefined;
+        const explicitRecipientEntry = recipientRef && this.channels.allowsOutboundConversation(recipientRef.channel,recipientRef.conversationId)
+          ? this.channels.store.message(recipientRef.channel,recipientRef.conversationId,recipientRef.messageId,true)
+          : undefined;
+        const explicitRecipient = explicitRecipientEntry ? {source:recipientRef!,sequence:explicitRecipientEntry.sequence} : undefined;
+        const resultRequest = explicitRecipient ?? (route
+          ? (peerReview?.approvedRoute ? this.#leadDestination(active,route) : this.#destination(active,route)) : undefined);
         completed = this.ledger.record(task.id, {id:workEventId, kind:"work-complete", sessionId:result.sessionId,
           ...candidate, ...(peerReview && {reviewOwner:"lead" as const}), operation:operationCheckpoint((handedOff ? handedOff.operation : peerReview?.operation) ?? rawOperation,result.toolReceipts ?? []), instruction, memoryEvidence:result.memoryEvidence,
           permissionDenials:result.permissionDenials, toolReceipts:result.toolReceipts, progressRequest,
@@ -4231,6 +4236,7 @@ export class CCApplication {
         }, { resume: executionResume,
           ...(!this.#options.run && {settlementRound:workEventId,schema:settlementSchema}),
           ledgerReminder:ledgerContinuation, forkSession: forkVerification, taskId: task.id, traceId, handoff, guidance: workGuide + " " + leadReplyRouteGuide + " " + commitmentGuide + " " + userAuthorizationGuide + " " + requesterReplyGuide + " " +
+          "For every outward result, bind the destination explicitly to one observed recipientRef (JSON {channel,conversationId,messageId}) and one replyTo message ID in that same conversation; do not rely on the task's original source or an old reply route when the recipient was changed. Put these as <recipient-ref>JSON</recipient-ref> and <reply-to>messageId</reply-to> markers in the result. " +
           "For a missing handoff item, use the clarification address and first line to ask only for that item. The return reference is not an outward reply route. " +
           (peerReview ? nativeOperationReportGuide + " " : current.operationGoal && (continuation || discussesAuthorization(message)) ? operationReportGuide + " " : "") +
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. Read its question and current task facts, and use TASK.md and the runtime data index for original records as needed. "  : "") +
