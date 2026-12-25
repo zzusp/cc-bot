@@ -53,6 +53,7 @@ export function createWebSettings({ dataDir, workspace, skillsDir, env, model, w
     if (method === "PUT") {
       if (path === "/settings/provider") return {value:await settings.saveProvider(await body())};
       if (path === "/settings/role-model") return {value:await settings.saveRole(await body())};
+      if (path === "/settings/team-models") return {value:await settings.saveTeamModels(await body())};
       if (path === "/settings/secrets/model") return {value:await settings.saveSecret(await body())};
     }
     if (read && path === "/settings/deployment") return { value: await deployment() };

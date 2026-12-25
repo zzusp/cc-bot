@@ -39,6 +39,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
   shadowRouterCompaction?: boolean;
   channels: ChannelGateway;
   modelForRole?: (role: Role) => Pick<RoleRunOptions, "model" | "env" | "effort">;
+  modelForTeam?: () => RoleRunOptions["teamModels"];
   ledger: TaskLedger;
   findMemoryHints?: (message: string) => Promise<readonly string[]>;
   readMemoryIndex?: () => Promise<string>;
@@ -5605,6 +5606,7 @@ export class CCApplication {
           if (live) live.waiting=waiting;
         }}),
         role, workspace, dataDir, model, env, effort, autoCompactEnabled: role !== "router" || !this.#options.shadowRouterCompaction, teamLead: !!workTaskId && !input.readOnlyProgress && !!input.inTurnReview && !input.replyReview,
+        ...(workTaskId && !input.readOnlyProgress && !!input.inTurnReview && !input.replyReview && {teamModels:this.#options.modelForTeam?.()}),
         ...(workTaskId && !input.readOnlyProgress && !input.liveVerification && !input.replyReview && {
           thinkMember: {
             address:"cc-think-"+id([dataDir,workTaskId,"think"]).slice(0,32), task:workTaskId,

@@ -241,3 +241,38 @@ test("feedback drafts redact upstream and bridge credentials on creation, edit a
     assert.equal(value.body,"updated "+masked+" [redacted]");
   }
 });
+
+test("Team model profiles expose capability facts and use configured provider/model/effort on restart", async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cc-team-models-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const env={CC_BOT_MODEL:"lead-model",ANTHROPIC_BASE_URL:"https://lead.example.test",ANTHROPIC_AUTH_TOKEN:"lead-secret"};
+  const store=openModelSettings(dir,env);
+  const ver=()=>store.project().modelVersion;
+  await store.saveProvider({provider:"worker",action:"create",model:"fast",baseURL:"https://worker.example.test",expectedVersion:ver()});
+  await store.saveCatalog({provider:"worker",action:"edit",id:"fast",model:"fast",name:"Fast Worker",input:["text","image"],contextWindow:100000,reasoningEfforts:{low:"low",high:"high"},expectedVersion:ver()});
+  await store.saveSecret({provider:"worker",action:"replace",value:"worker-secret",confirm:true,expectedVersion:ver()});
+  const profiles=[{id:"fast",provider:"worker",model:"fast",reasoningEffort:"low",description:"Suitable for scoped implementation"},
+    {id:"deep",provider:"worker",model:"fast",reasoningEffort:"high",description:"Deep verification"}];
+  const web=createWebSettings({dataDir:dir,env,modelSettings:store});
+  const res=(await web.api({path:"/settings/team-models",method:"PUT",body:async()=>({models:profiles,expectedVersion:ver()}),query:new URLSearchParams(),base:"http://localhost",sessionId:"fixture"}))?.value as any;
+  assert.equal(res.ok,true);
+  assert.deepEqual(res.teamModels.saved,profiles);
+  assert.equal(res.teamModels.restartRequired,true);
+  assert.deepEqual(store.forTeam(),[]);
+  assert.equal(store.project().restartRequired,true);
+  assert.doesNotMatch(JSON.stringify(store.project()),/worker-secret|lead-secret/);
+  assert.deepEqual(store.catalog().providers.find(p=>p.provider==="worker")?.models[0]?.references,["team:fast","team:deep"]);
+  await assert.rejects(store.saveTeamModels({models:[{...profiles[0],reasoningEffort:"medium"}],expectedVersion:ver()}),/SETTINGS_INPUT_INVALID/);
+  const restarted=openModelSettings(dir,env),team=restarted.forTeam();
+  assert.equal(team[0]?.model,"fast");assert.equal(team[0]?.effort,"low");assert.equal(team[1]?.effort,"high");
+  assert.equal(team[0]?.description,"Suitable for scoped implementation");
+  assert.equal(team[0]?.contextWindow,100000);assert.deepEqual(team[0]?.input,["text","image"]);
+  assert.deepEqual(team[0]?.reasoningEfforts,["low","high"]);
+  assert.equal(team[0]?.env?.ANTHROPIC_BASE_URL,"https://worker.example.test");
+  assert.equal(team[0]?.env?.ANTHROPIC_API_KEY,"worker-secret");assert.equal(team[0]?.env?.ANTHROPIC_AUTH_TOKEN,undefined);
+  assert.equal(restarted.forRole("work").model,"lead-model");
+  assert.equal(restarted.project().restartRequired,false);
+  await restarted.saveTeamModels({models:[],expectedVersion:restarted.project().modelVersion});
+  assert.equal(restarted.forTeam().length,2);
+  assert.equal(openModelSettings(dir,env).forTeam().length,0);
+});

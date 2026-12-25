@@ -10,8 +10,13 @@ import { formatTurn, peerThinkingContext } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 import { nativePeerBodies, nativePeerMembers } from "./native-peer.ts";
 
+export type TeamModelOption = Pick<SessionOptions,"env"|"model"|"effort"> & {
+  id:string; provider:string; label:string; description?:string; input:("text"|"image")[]|null; contextWindow:number|null; reasoningEfforts:string[];
+};
+
 export type RoleRunOptions = Omit<SessionOptions, "input"> & {
   teamLead?: boolean;
+  teamModels?: readonly TeamModelOption[];
   thinkMember?: { address:string; task:string; resume?:string; context:Turn; guidance?:string; onSession:(sessionId:string)=>void };
   onLeadInput?: (id:string)=>void;
   onLeadWaiting?: (waiting:boolean)=>void;
@@ -145,11 +150,14 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
   if (lead) {
     const prefix = "cc-member-" + randomUUID().slice(0, 12) + "-";
     const memberAddresses = new Map<string,string>();
+    const teamModels = options.thinkingPeer ? [] : options.teamModels??[];
+    const profileFor = (name:string) => teamModels.find(p=>name.slice(prefix.length).endsWith("--"+p.id));
     let leadPeerAddress: string | undefined;
     const prepare = async (sessionName: string) => {
       const { workspace, dataDir, model, effort, env, abortController, resources } = options;
+      const selected = profileFor(sessionName);
       const member = openConversation({
-        role:"work", workspace, dataDir, model, effort, env, abortController, resources, sessionName,
+        role:"work", workspace, dataDir, model, effort, env, ...(selected&&{model:selected.model,effort:selected.effort,env:selected.env}), abortController, resources, sessionName,
         guidance: "You are an independent team member assigned only to " + lead +
           ". Your address is " + sessionName + "; members of this Team use addresses beginning with " + prefix +
           ". Accept this Lead's scoped assignments and keep responsibility for your part. " +
@@ -210,7 +218,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       " followed by a short role label (1-32 lowercase letters, digits or hyphens). The first assignment starts that session. " +
       "ListAgents only discovers sessions. Reuse the same name for follow-ups and add members as needed. Members may cooperate directly within this Team when their work has dependencies; collect their verified outcomes and decisions that need your involvement, rather than relaying every exchange. " +
       "If a send explicitly failed, confirm availability with ListAgents before retrying. Never replay an uncertain assignment. " +
-      "Wait for each member's evidence before assigning it more work. Sessions close with this turn."
+      "Wait for each member's evidence before assigning it more work. Sessions close with this turn.",
+      ...(teamModels.length ? ["Select an available model profile for each new Team member when its capabilities fit the assigned goal. For a member using a configured profile, use the exact native address "+prefix+"<short-role>--<profile-id>, for example "+prefix+"worker--"+teamModels[0]!.id+". Keep the combined role label, separator and profile ID within 32 characters. A name without a profile uses your own model. Reuse the exact same address after creation; the member retains its original model and reasoning effort. The message body is only the assignment. Evaluate the known capability facts and the operator description, rather than inferring unsupported capabilities just from a name. Available Team model profiles: "+JSON.stringify(teamModels.map(({id,provider,label,model,effort,description,input,contextWindow,reasoningEfforts})=>({id,provider,label,model,reasoningEffort:effort??"model-default",description,input,contextWindow,reasoningEfforts})))+"." ]:[])
     ].join("\n"), hooks:{ ...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
       { matcher:"^SendMessage$", hooks:[async event => {
         if (event.hook_event_name !== "PreToolUse" || event.agent_id || closed) return {};
@@ -219,6 +228,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         const name = memberAddresses.get(to) ?? to.split(" ")[0]!;
         if (!/^[a-z0-9-]{1,32}$/.test(name.slice(prefix.length)))
           return {decision:"block",reason:"Use a short lowercase role label after your team prefix."};
+        if (teamModels.length && name.slice(prefix.length).includes("--") && !profileFor(name))
+          return {decision:"block",reason:"The selected Team model profile is not configured; use a profile from the supplied list."};
         if (!memberStarts.has(name)) memberStarts.set(name, prepare(name));
         await memberStarts.get(name);
         assigned.set(event.tool_use_id, name);

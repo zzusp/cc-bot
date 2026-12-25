@@ -258,11 +258,14 @@ export function operationErrorText(error: unknown) {
 
 export type ModelRole = 'router'|'review'|'task';
 export interface RoleModelSelection {provider:string;model:string;reasoningEffort?:string}
+export interface TeamModelSelection extends RoleModelSelection {id:string;description?:string}
+export interface TeamModelState {saved:TeamModelSelection[];running:TeamModelSelection[];restartRequired:boolean}
+export interface TeamModelSaved {ok:true;changed:boolean;version:string;teamModels:TeamModelState;restartRequired:boolean}
 export interface RoleModelState {
  role:ModelRole;editable?:boolean;saved:RoleModelSelection;savedExplicit:boolean;running:RoleModelSelection;nextStart:RoleModelSelection|null;environmentError?:boolean;
  environmentOverrides:{name:string;source:string}[];restartRequired:boolean;
 }
-export interface RoleModelCatalog {provider:string;name:string;models:{id:string;name:string;reasoningEfforts:string[]}[]}
+export interface RoleModelCatalog {provider:string;name:string;models:{id:string;name:string;reasoningEfforts:string[];configuredContextWindow?:number|null;input?:('text'|'image')[]}[]}
 export interface RoleModelSaved {ok:true;changed:boolean;version:string;role:RoleModelState;restartRequired:boolean}
 export type ModelReasoningCapabilities = false | Record<string,string|null> | null;
 export type ModelInput = 'text'|'image';
@@ -275,7 +278,7 @@ export interface WorkLogSelection {enabled:boolean;time:string;timezone:string}
 export interface WorkLogState {version?:string;appliesImmediately?:boolean;lastRecorded?:string;saved:WorkLogSelection;running:WorkLogSelection;nextStart:WorkLogSelection|null;environmentOverrides:{name:string;source:string}[];restartRequired:boolean}
 export interface OperatorSettings {
  workLog?: WorkLogState;
- roleModels: {catalog:RoleModelCatalog[];roles:RoleModelState[]};
+ roleModels: {catalog:RoleModelCatalog[];roles:RoleModelState[];teamModels?:TeamModelState};
  modelVersion?: string;
  version: string; appearance: import('./components/AssistantBrand').AssistantBrand;
  model: {provider:string;model:string;api:string;baseURL:string;contextWindow?:number|null};

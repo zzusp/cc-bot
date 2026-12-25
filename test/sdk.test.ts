@@ -1133,3 +1133,39 @@ test("a failed native Team peer send does not leave an assignment waiting", {tim
   assert.equal(result.text,"No further assigned result");
   assert.equal(failed,true);
 });
+
+test("native Team member addresses select configured model profiles without changing Lead or peer messages", {timeout:60000},async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const lead="cc-model-team-lead-"+process.pid;
+  const f=await fixture(t,body=>{
+    const sys=JSON.stringify(body.system),history=JSON.stringify(body.messages);
+    if(sys.includes("independent team member")){
+      assert.doesNotMatch(sys,/Available Team model profiles:/);
+      const fast=sys.includes("--fast");
+      assert.equal(body.model,fast?"fixture-fast-team":"fixture-deep-team");
+      assert.equal(body.output_config?.effort,fast?"low":"high");
+      if(!history.includes("toolu_team_model_result"))return {type:"tool_use",id:"toolu_team_model_result",name:"SendMessage",input:{to:lead,message:fast?"fast result":"deep result",summary:"Verified goal completed"}};
+      return {type:"text",text:"Done"};
+    }
+    assert.equal(body.model,"local-fixture-model");
+    assert.match(sys,/Available Team model profiles:/);
+    assert.match(sys,/fixture-fast-team/);assert.match(sys,/text and image implementation/);assert.match(sys,/100000/);
+    assert.match(sys,/reasoningEffort.*(?:low|high)/);
+    const prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
+    if(!history.includes("toolu_team_model_fast"))return {type:"tool_use",id:"toolu_team_model_fast",name:"SendMessage",input:{to:prefix+"implementation--fast",message:"Implement bounded goal",summary:"Delegate implementation"}};
+    if(!history.includes("toolu_team_model_deep"))return {type:"tool_use",id:"toolu_team_model_deep",name:"SendMessage",input:{to:prefix+"analysis--deep",message:"Verify distinct goal",summary:"Delegate verification"}};
+    if(history.includes("fast result")&&history.includes("deep result"))return {type:"text",text:"Both profile-specific outcomes received"};
+    return {type:"text",text:"Waiting for member results"};
+  });
+  const runner=openRoleRunner({...f,role:"work",model:"local-fixture-model",teamLead:true,sessionName:lead,teamModels:[
+    {id:"fast",provider:"fixture",label:"Fast",description:"text and image implementation",input:["text","image"],contextWindow:100000,reasoningEfforts:["low"],model:"fixture-fast-team",effort:"low",env:f.env},
+    {id:"deep",provider:"fixture",label:"Deep",description:"complex analysis",input:["text"],contextWindow:200000,reasoningEfforts:["high"],model:"fixture-deep-team",effort:"high",env:f.env}
+  ]});
+  try{
+    const result=await runner.run({objective:"Delegate independent goals using appropriate profiles",message:"Execute both goals."});
+    assert.equal(result.text,"Both profile-specific outcomes received");
+    assert.ok(f.requests.some(r=>r.model==="fixture-fast-team"));
+    assert.ok(f.requests.some(r=>r.model==="fixture-deep-team"));
+    assert.ok(f.requests.some(r=>r.model==="local-fixture-model"));
+  }finally{await runner.close()}
+});

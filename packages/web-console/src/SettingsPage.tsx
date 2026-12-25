@@ -10,6 +10,7 @@ import {Confirm} from './components/ConfirmDialog';
 import {WorkLogEditor} from './components/WorkLogEditor';
 import {WorkPrinciplesEditor} from './components/WorkPrinciplesEditor';
 import {RoleModelEditor} from './components/RoleModelEditor';
+import {TeamModelEditor} from './components/TeamModelEditor';
 import {ModelCatalogEditor} from './components/ModelCatalogEditor';
 import {SecretEditor} from './components/SecretEditor';
 import {RiCpuLine, RiGitBranchLine, RiRobot2Line, RiCalendarCheckLine, RiFileTextLine, RiKey2Line, RiServerLine, RiCloseLine} from '@remixicon/react';
@@ -86,7 +87,7 @@ export default function SettingsPage({onClose,registerClose}:{onClose?:()=>void;
       <ModelCatalogEditor key={`catalog-${refreshKey}`} settingsVersion={query.data.modelVersion??query.data.version} defaultProvider={query.data.model.provider} onSaved={query.refresh} onStateChange={onRoleState}/>
      </ReadErrorVisibility></div>
      <div role="tabpanel" id="settings-panel-roles" aria-labelledby="settings-tab-roles" hidden={section!=='roles'} tabIndex={0}><ReadErrorVisibility active={section==='roles'}>
-      <div className="settings-role-stack">{[...(query.data.roleModels?.roles??[])].sort((a,b)=>roleOrder[a.role]-roleOrder[b.role]).map(role=><RoleModelEditor key={`${role.role}-${refreshKey}`} state={role} onStateChange={onRoleState} catalog={query.data!.roleModels.catalog} version={query.data!.modelVersion??query.data!.version} onSaved={query.refresh} onReload={reload} reloading={query.loading||busyRoles}/>)}</div></ReadErrorVisibility>
+      <div className="settings-role-stack">{[...(query.data.roleModels?.roles??[])].sort((a,b)=>roleOrder[a.role]-roleOrder[b.role]).map(role=><RoleModelEditor key={`${role.role}-${refreshKey}`} state={role} onStateChange={onRoleState} catalog={query.data!.roleModels.catalog} version={query.data!.modelVersion??query.data!.version} onSaved={query.refresh} onReload={reload} reloading={query.loading||busyRoles}/>) }{query.data.roleModels?.teamModels&&<TeamModelEditor key={`team-models-${refreshKey}`} state={query.data.roleModels.teamModels} catalog={query.data.roleModels.catalog} version={query.data.modelVersion??query.data.version} onSaved={query.refresh} onReload={reload} reloading={query.loading||busyRoles} onStateChange={onRoleState}/>}</div></ReadErrorVisibility>
      </div>
      <div role="tabpanel" id="settings-panel-principles" aria-labelledby="settings-tab-principles" hidden={section!=='principles'} tabIndex={0}><ReadErrorVisibility active={section==='principles'}>
       <WorkPrinciplesEditor active={section==='principles'} onStateChange={onRoleState}/>

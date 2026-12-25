@@ -12,10 +12,11 @@ type RoleName = keyof typeof roles;
 const supported = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = typeof supported[number];
 type Selection = { provider: string; model: string; reasoningEffort?: Effort };
+type TeamModel = Selection & { id: string; description?: string };
 type Model = { id: string; name: string | null; input: ("text" | "image")[] | null; contextWindow?: number | null; efforts: false | Record<string,string | null> | null };
 type Provider = { id: string; api?: "openai-completions" | "openai-responses"; useDefaultApi?: boolean; endpoint: string; secret?: string | null; models: Model[] };
 // Keep any older Control selection on disk for rollback, but do not use it for routing or active references.
-type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName | "control", Selection>> };
+type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName | "control", Selection>>; teamModels?: TeamModel[] };
 
 const invalid = () => webError(400, "SETTINGS_INPUT_INVALID");
 const effortSet = new Set<string>(supported);
@@ -68,7 +69,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     if (!route.models.some(m => m.id === bridgeModel)) route.models.push(entry(modelName(bridgeModel)));
     if (!existing) saved.providers.push(route);
   } else if (existing?.api) {
-    if ((Object.keys(roles) as RoleName[]).some(role => saved.roles[role]?.provider === bridgeId))
+    if ((Object.keys(roles) as RoleName[]).some(role => saved.roles[role]?.provider === bridgeId) || saved.teamModels?.some(s=>s.provider===bridgeId))
       throw new Error("A saved role still requires the OpenAI bridge");
     saved.providers = saved.providers.filter(p => p !== existing);
   }
@@ -80,7 +81,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       let p = config.providers.find(p=>p.id===id);
       if (!p) { p={id,api:"openai-responses",endpoint:account.kind==="codex"?"https://chatgpt.com/backend-api":"https://api.openai.com/v1",models:[]};config.providers.push(p); }
       // Preserve operator model metadata while using the account-specific catalog.
-      const selectedIds = Object.values(config.roles).filter(s=>s?.provider===id).map(s=>s!.model);
+      const selectedIds = [...Object.values(config.roles),...(config.teamModels??[])].filter(s=>s?.provider===id).map(s=>s!.model);
       const prior=p.models;
       p.models=account.models.map(m=>prior.find(x=>x.id===m.id)??{...entry(m.id),name:m.name,
         ...(m.contextWindow&&{contextWindow:m.contextWindow}),...(m.input&&{input:m.input}),...(m.efforts&&{efforts:m.efforts})});
@@ -108,8 +109,8 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   const getProvider = (config: Config, id: unknown) => config.providers.find(p=>p.id===id);
   const selection = (config: Config, role: RoleName): Selection =>
     config.roles[role] ?? (bridgeModel ? {provider:bridgeId, model:bridgeModel} : {provider: "claude", model: defaultModel});
-  const runtime = (config: Config, role: RoleName): Pick<SessionOptions,"env" | "model" | "effort"> => {
-    const s = selection(config,role), p = getProvider(config,s.provider)!;
+  const runtimeSelection = (config: Config, s: Selection): Pick<SessionOptions,"env" | "model" | "effort"> => {
+    const p = getProvider(config,s.provider)!;
     const modelWindow = p.models.find(m=>m.id===s.model)?.contextWindow;
     const runtimeEnv = modelWindow == null ? env : {...env, CLAUDE_CODE_AUTO_COMPACT_WINDOW:String(modelWindow)};
     if (p.id==="claude" && p.endpoint===defaultEndpoint && p.secret===undefined) return {env:runtimeEnv,model:s.model || undefined,effort:s.reasoningEffort};
@@ -131,12 +132,19 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     if (a) e[a.name]=a.value;
     return {env:e, model:s.model || undefined, effort:s.reasoningEffort};
   };
+  const runtime = (config: Config, role: RoleName) => runtimeSelection(config,selection(config,role));
+  const teamRuntime = (config: Config) => (config.teamModels??[]).map(s=>{
+    const p=getProvider(config,s.provider)!, m=p.models.find(m=>m.id===s.model);
+    return { id:s.id, provider:s.provider, label:m?.name??s.model, description:s.description, input:m?.input??null, contextWindow:m?.contextWindow??null, reasoningEfforts:Object.keys(effectiveEfforts(p,m??entry(s.model))||{}).filter(k=>effortSet.has(k)), ...runtimeSelection(config,s) };
+  });
+  const teamChanged = () => !comparable(teamRuntime(saved),teamRuntime(running));
   const affects = (r: RoleName) => !comparable(runtime(saved,r),runtime(running,r));
-  const restart = () => (Object.keys(roles) as RoleName[]).some(affects);
+  const restart = () => (Object.keys(roles) as RoleName[]).some(affects) || teamChanged();
   const secretState = (p: Provider) => ({configured:p.api==="openai-responses"?!!chatgpt?.auth.profiles().find(a=>a.id===profileId(p))?.connected:!!auth(p),writable:!p.api,source:auth(p)?.source ?? "not-configured"});
   const references = (config: Config, provider: string, id: string) => [
     ...(provider==="claude"&&id===defaultModel || provider===bridgeId&&id===bridgeModel ? ["default"] : []),
-    ...(Object.keys(roles) as RoleName[]).filter(role=>selection(config,role).provider===provider&&selection(config,role).model===id).map(role=>"role:"+role)
+    ...(Object.keys(roles) as RoleName[]).filter(role=>selection(config,role).provider===provider&&selection(config,role).model===id).map(role=>"role:"+role),
+    ...(config.teamModels??[]).filter(s=>s.provider===provider&&s.model===id).map(s=>"team:"+s.id)
   ];
   const entries = (config: Config) => config.providers.map(p=>({provider:p.id,name:p.api==="openai-responses"?(p.id.startsWith("codex-")?"Codex OAuth · ":"ChatGPT 订阅 · ")+(chatgpt?.auth.profiles().find(a=>a.id===profileId(p))?.email||(p.id.startsWith("codex-")?"Codex 账号":p.id)):p.api?"OpenAI Chat Completions":p.id==="claude"?"Claude Agent SDK":p.id,
     api:p.api??"anthropic-messages",useDefaultApi:p.useDefaultApi===true,baseURL:p.endpoint,baseURLConfigured:!!p.endpoint,secret:secretState(p),
@@ -152,7 +160,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     const limit=Number(runtime(running,"router").env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
     return { modelVersion:version(), model:{...route,api:provider.api??"anthropic-messages",baseURL:provider.endpoint,
       contextWindow:Number.isSafeInteger(limit)&&limit>0?limit:null},
-      roleModels:{catalog:entries(saved),roles:(Object.keys(roles) as RoleName[]).map(role)},
+      roleModels:{catalog:entries(saved),roles:(Object.keys(roles) as RoleName[]).map(role),teamModels:{saved:saved.teamModels??[],running:running.teamModels??[],restartRequired:teamChanged()}},
       secrets:{model:secretState(getProvider(saved,"claude")!),github:{configured:false,writable:false,source:"not-configured"}},
       restartRequired:restart() };
   }
@@ -240,20 +248,37 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       if(!prior)p.models.push(m);
     }));
   }
+  function checkedSelection(c:Config,b:Record<string,unknown>): Selection {
+    const p=getProvider(c,b.provider), m=p?.models.find(m=>m.id===b.model);
+    if(!p||!m) return invalid();
+    const selected:Selection={provider:p.id,model:m.id};
+    if(b.reasoningEffort&&b.reasoningEffort!=="model-default"){
+      if(typeof b.reasoningEffort!=="string"||!effortSet.has(b.reasoningEffort)||!Object.hasOwn(effectiveEfforts(p,m)||{},b.reasoningEffort)) return invalid();
+      selected.reasoningEffort=b.reasoningEffort as Effort;
+    }
+    return selected;
+  }
   async function saveRole(b: Record<string,unknown>) {
     if(typeof b.role!=="string"||!Object.hasOwn(roles,b.role)) return invalid();
     const r=b.role as RoleName;
     const changed=await change(b,c=>{
-      const p=getProvider(c,b.provider), m=p?.models.find(m=>m.id===b.model);
-      if(!p||!m) return invalid();
-      const selected:Selection={provider:p.id,model:m.id};
-      if(b.reasoningEffort&&b.reasoningEffort!=="model-default") {
-        if(typeof b.reasoningEffort!=="string"||!effortSet.has(b.reasoningEffort)||!Object.hasOwn(effectiveEfforts(p,m)||{},b.reasoningEffort)) return invalid();
-        selected.reasoningEffort=b.reasoningEffort as Effort;
-      }
-      c.roles[r]=selected;
+      c.roles[r]=checkedSelection(c,b);
     });
     return {...savedReceipt(changed),role:role(r)};
+  }
+  async function saveTeamModels(b:Record<string,unknown>) {
+    const changed=await change(b,c=>{
+      if(!Array.isArray(b.models)) return invalid();
+      const ids=new Set<string>();
+      const models:TeamModel[]=b.models.map(value=>{
+        if(!value||typeof value!=="object"||typeof value.id!=="string"||!/^[a-z][a-z0-9-]{0,15}$/.test(value.id)||value.id.includes("--")||ids.has(value.id)) return invalid();
+        ids.add(value.id);
+        if(value.description!==undefined&&typeof value.description!=="string") return invalid();
+        return {id:value.id,...checkedSelection(c,value),...(value.description?.trim()&&{description:value.description.trim()})};
+      });
+      if(models.length||(c.teamModels??[]).length)c.teamModels=models;
+    });
+    return {...savedReceipt(changed),teamModels:{saved:saved.teamModels??[],running:running.teamModels??[],restartRequired:teamChanged()}};
   }
   async function saveSecret(b: Record<string,unknown>) {
     const id=b.provider??"claude";
@@ -267,5 +292,5 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     return {ok:true,state:secretState(getProvider(saved,id)!)};
   }
   const knownSecrets = () => [...new Set([...([saved,running].flatMap(c=>c.providers.flatMap(p=>auth(p)?.value??[]))),...(chatgpt?.auth.knownSecrets()??[])])];
-  return { project,catalog,saveCatalog,saveProvider,saveRole,saveSecret,knownSecrets,chatgpt:chatgpt?.auth,forRole: (r: Role) => runtime(running,r==="work"?"task":r==="control"?"router":r) };
+  return { project,catalog,saveCatalog,saveProvider,saveRole,saveTeamModels,saveSecret,knownSecrets,chatgpt:chatgpt?.auth,forRole: (r: Role) => runtime(running,r==="work"?"task":r==="control"?"router":r), forTeam:()=>teamRuntime(running) };
 }

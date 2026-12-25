@@ -18,6 +18,12 @@ Router 按需启动的查证会话沿用 Router 的模型、路由和推理深�
 
 使用 OpenAI Chat Completions 一类端点时，不要把地址直接填到 Claude Messages 客户端。[模型桥接部署说明](https://github.com/zzusp/cc-bot/blob/main/docs/openai-chat-gateway.md)说明了私有兼容网关的配置。
 
+## Team 成员模型
+
+在「模型分工 → Team 成员模型」添加供 Lead 选择的模型方案：选择已配置的路由、模型与推理深度，并填写可选的能力与适用场景说明。Lead 能看到模型目录中的输入类型、上下文窗口和支持的推理档位，以及这些能力说明，根据子目标自主选择。未知能力不会被自动标记为已支持；说明应以实际模型能力为依据。
+
+保存并正常重启后，新创建的原生 Team 成员使用选定方案；同一个成员会话保留创建时的模型与推理深度，未选择方案时沿用 Lead 配置。成员间仍通过原生 SendMessage 通信，Lead、Router、Review 和 Think 的既有配置不受影响。
+
 ## Codex OAuth 与 ChatGPT 订阅 {#oauth}
 
 在「模型与 API」选择 Codex OAuth 登录，远程自托管可使用设备码登录。完成后读取账号的 Codex 模型列表，在「模型分工」为 Router、Lead、Review 选择需要的模型、推理档位，保存并按提示重启。

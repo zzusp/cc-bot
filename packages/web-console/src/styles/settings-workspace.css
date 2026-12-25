@@ -205,3 +205,6 @@
  .settings-modal .settings-card form.chatgpt-proxy-row:not(.settings-confirm form) { grid-template-columns:minmax(0,1fr) auto; gap:8px; }
  .settings-modal .settings-card form.chatgpt-proxy-row > label { grid-column:1/-1; }
 }
+
+.team-model-row { display:grid; gap:8px; grid-column:1 / -1; border-top:1px solid var(--board-border); padding-top:12px; }
+.team-model-row textarea { width:100%; min-width:0; box-sizing:border-box; resize:vertical; padding:8px 10px; border:1px solid var(--board-border); border-radius:var(--board-radius-control); background:var(--board-surface); color:var(--board-text); font:inherit; }

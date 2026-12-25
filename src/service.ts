@@ -66,7 +66,7 @@ export async function startService(options: ServiceOptions) {
   }
   const eventHistory = options.console ? new ConsoleHistory(join(dataDir, "console.sqlite")) : undefined;
   const app = new CCApplication({
-    dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, shadowRouterCompaction: options.shadowRouterCompaction, eventHistory, modelForRole: modelSettings.forRole,
+    dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, shadowRouterCompaction: options.shadowRouterCompaction, eventHistory, modelForRole: modelSettings.forRole, modelForTeam: modelSettings.forTeam,
     stageRouterMemory: knowledge.saveLessons,
     stageRouterContacts: knowledge.saveContacts,
     findMemoryHints: knowledge.findMemoryHints,
