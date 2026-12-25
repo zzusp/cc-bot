@@ -23,6 +23,39 @@ export interface Turn {
   evidence?: readonly string[];
 }
 
+export type RouterContextState = { memoryIndex?: string; history: Set<string>; evidence: Set<string>; memoryHints: Set<string> };
+
+/**
+ * A resident Router already has previous turns in its SDK transcript. Keep
+ * stable context incremental instead of serializing the same history,
+ * references and memory index on every turn. Current message fields are not
+ * touched; only values already present in the transcript are omitted.
+ */
+export function incrementalRouterContext(turn: Turn, state: RouterContextState): Turn {
+  const unseen = (values: readonly string[] | undefined, seen: Set<string>) => {
+    if (!values?.length) return undefined;
+    const next = values.filter(value => !seen.has(value));
+    for (const value of values) seen.add(value);
+    return next.length ? next : undefined;
+  };
+  // History and evidence are still emitted on each turn: they are the
+  // model-facing source context used by the Router's routing decision. Only
+  // duplicate lookup pointers are elided; transcript compaction can later
+  // summarize the source context without changing the decision input.
+  const history = turn.history;
+  const evidence = turn.evidence;
+  const memoryHints = unseen(turn.memoryHints, state.memoryHints);
+  const sharedMemoryIndex = turn.sharedMemoryIndex === state.memoryIndex ? undefined : turn.sharedMemoryIndex;
+  if (turn.sharedMemoryIndex !== undefined) state.memoryIndex = turn.sharedMemoryIndex;
+  return {
+    ...turn,
+    ...(history ? { history } : { history: undefined }),
+    ...(evidence ? { evidence } : { evidence: undefined }),
+    ...(memoryHints ? { memoryHints } : { memoryHints: undefined }),
+    ...(sharedMemoryIndex ? { sharedMemoryIndex } : { sharedMemoryIndex: undefined })
+  };
+}
+
 const encode = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 

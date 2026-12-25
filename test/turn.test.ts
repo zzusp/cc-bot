@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { missingOutline, outlinedBeforeText, outlineSchema } from "../src/reply-outline.ts";
-import { formatRoleGuidance, formatTurn, sessionMessage } from "../src/turn.ts";
+import { formatRoleGuidance, formatTurn, incrementalRouterContext, sessionMessage } from "../src/turn.ts";
 
 test("four role payloads separate host objectives from incoming text and supporting facts", () => {
   for (const role of ["router", "control", "work", "review"] as const) {
@@ -23,6 +23,31 @@ test("four role payloads separate host objectives from incoming text and support
   }
   assert.equal(formatTurn({ objective: "Look up", message: "What changed?" }),
     "<turn>\n<message>What changed?</message>\n</turn>");
+});
+
+test("Router context keeps current source context while appending memory pointers incrementally", () => {
+  const state = { history: new Set<string>(), evidence: new Set<string>(), memoryHints: new Set<string>() };
+  const first = incrementalRouterContext({
+    role: "router", objective: "route", message: "first message",
+    history: ["same channel history"], evidence: ["source:message-1"],
+    memoryHints: ["memory:contact-1"], sharedMemoryIndex: "stable-index"
+  }, state);
+  const second = incrementalRouterContext({
+    role: "router", objective: "route", message: "second message",
+    history: ["same channel history", "new channel message"],
+    evidence: ["source:message-1", "source:message-2"],
+    memoryHints: ["memory:contact-1", "memory:task-2"], sharedMemoryIndex: "stable-index"
+  }, state);
+  assert.deepEqual(first.history, ["same channel history"]);
+  assert.deepEqual(first.evidence, ["source:message-1"]);
+  assert.equal(first.sharedMemoryIndex, "stable-index");
+  assert.deepEqual(second.history, ["same channel history", "new channel message"]);
+  assert.deepEqual(second.evidence, ["source:message-1", "source:message-2"]);
+  assert.deepEqual(second.memoryHints, ["memory:task-2"]);
+  assert.equal(second.sharedMemoryIndex, undefined);
+  assert.equal(second.message, "second message");
+  assert.match(formatTurn(second), /<message>second message<\/message>/);
+  assert.match(formatTurn(second), /source:message-2/);
 });
 
 test("role guidance prioritizes current attachments over historical hypotheses", () => {

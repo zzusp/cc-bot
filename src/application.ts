@@ -29,7 +29,7 @@ import { workPermissionEvidence, type Role } from "./runtime.ts";
 import type { WriteReceipt, RouterMemoryChange, RouterContactChange } from "./knowledge/index.ts";
 import { memoryBodyGuidance } from "./knowledge/memory-body-guidance.ts";
 import { outlineSchema, missingOutline, outlinedBeforeText, outlineCorrection, type ReplyOutline } from "./reply-outline.ts";
-import { formatRoleGuidance, formatTurn, routerPublicationPrefix, peerTaskContext } from "./turn.ts";
+import { formatRoleGuidance, formatTurn, routerPublicationPrefix, peerTaskContext, incrementalRouterContext, type RouterContextState } from "./turn.ts";
 import { workCompletion } from "./work-result.ts";
 import { OperationEvidence, handoffFingerprint, operationCheckpoint, nativeOperationReportGuide, operationReportGuide, operationSummary } from "./operation-evidence.ts";
 import { reviewAgents } from "./review/roles.ts";
@@ -662,6 +662,13 @@ export class CCApplication {
   #routerSequence = 0;
   #routerQueued = 0;
   #routerShadow?: { base: string; baseSequence: number; old: ReturnType<typeof openRoleRunner>; coordinator: RouterShadowCoordinator; runner?: ReturnType<typeof openRoleRunner>; sessionId?: string; compacting?: Promise<void> };
+  // The resident Router already has prior turns in its SDK transcript. Keep a
+  // small projection of the stable context we have injected so each new turn
+  // carries only new history/evidence and a changed memory index. The original
+  // records remain available in the transcript and through the lookup pointers.
+  #routerContextState: RouterContextState = {
+    history: new Set(), evidence: new Set(), memoryHints: new Set()
+  };
 
   // 重启时旧 SDK 进程可能仍在注销；收信地址按实例隔离，历史仍由 router-session 恢复。
   readonly #routerAddress = "cc-" + randomUUID().replaceAll("-", "").slice(0, 12);
@@ -5273,6 +5280,10 @@ export class CCApplication {
       }
       if (contactFacts.length) turn = { ...turn, currentFacts: [...turn.currentFacts ?? [], ...contactFacts] };
     }
+    // A resident Router transcript already contains the previous stable
+    // history/evidence/index. Append only the incremental portion for this
+    // turn; the current message and newly generated source pointers remain.
+    if (role === "router" && !input.openResident) turn = incrementalRouterContext(turn, this.#routerContextState);
     if (preparingAt !== undefined) {
       this.#event("router.resources", "Application prepared Router resources", role, input.taskId,
         Math.round(performance.now() - preparingAt), { traceId: input.traceId });
@@ -5977,6 +5988,7 @@ export class CCApplication {
     this.#router = undefined;
     if (forgetSession) {
       this.#routerId = undefined;
+      this.#routerContextState = { history: new Set(), evidence: new Set(), memoryHints: new Set() };
       writeFileSync(join(this.#options.dataDir, "router-session"), "");
     }
   }
