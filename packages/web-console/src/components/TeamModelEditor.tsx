@@ -76,7 +76,7 @@ export function TeamModelEditor({state,catalog,version,onSaved,onReload,reloadin
        {model?.reasoningEfforts.map(e=><option key={e} value={e}>{e}</option>)}
       </BoardSelect></div>
      </div>
-     <p className="muted">{model?.configuredContextWindow?model.configuredContextWindow.toLocaleString('zh-CN')+' tokens':'上下文未配置'} · {model?.input?.length?model.input.join(' / '):'输入能力未配置'}</p>
+     <p className="muted">{model?.configuredContextWindow?model.configuredContextWindow.toLocaleString('zh-CN')+' tokens':'上下文未配置'} · {model?.input?.length?model.input.join(' / '):'输入能力未配置'}{model?.configuredReasoningEfforts==null&&!!model?.reasoningEfforts.length&&' · 推理档位为通用配置，模型能力未确认'}</p>
      <div className="settings-field"><label htmlFor={prefix+'-description'}>能力与适用场景（可选）</label><textarea id={prefix+'-description'} rows={2} value={row.description??''} disabled={disabled} onChange={e=>edit(index,{...row,description:e.target.value})} placeholder="例如复杂架构推理、长上下文分析、快速实现；填写已知能力"/></div>
      <div className="inline-actions"><Button type="button" disabled={disabled} onClick={()=>change(draft.filter((_,i)=>i!==index))}>移除方案</Button></div>
     </div>

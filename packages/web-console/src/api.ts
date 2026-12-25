@@ -265,7 +265,7 @@ export interface RoleModelState {
  role:ModelRole;editable?:boolean;saved:RoleModelSelection;savedExplicit:boolean;running:RoleModelSelection;nextStart:RoleModelSelection|null;environmentError?:boolean;
  environmentOverrides:{name:string;source:string}[];restartRequired:boolean;
 }
-export interface RoleModelCatalog {provider:string;name:string;models:{id:string;name:string;reasoningEfforts:string[];configuredContextWindow?:number|null;input?:('text'|'image')[]}[]}
+export interface RoleModelCatalog {provider:string;name:string;models:{id:string;name:string;reasoningEfforts:string[];configuredReasoningEfforts?:ModelReasoningCapabilities;configuredContextWindow?:number|null;input?:('text'|'image')[]}[]}
 export interface RoleModelSaved {ok:true;changed:boolean;version:string;role:RoleModelState;restartRequired:boolean}
 export type ModelReasoningCapabilities = false | Record<string,string|null> | null;
 export type ModelInput = 'text'|'image';

@@ -11,7 +11,7 @@ import type { Turn } from "./turn.ts";
 import { nativePeerBodies, nativePeerMembers } from "./native-peer.ts";
 
 export type TeamModelOption = Pick<SessionOptions,"env"|"model"|"effort"> & {
-  id:string; provider:string; label:string; description?:string; input:("text"|"image")[]|null; contextWindow:number|null; reasoningEfforts:string[];
+  id:string; provider:string; label:string; description?:string; input:("text"|"image")[]|null; contextWindow:number|null; reasoningEfforts:string[]|null;
 };
 
 export type RoleRunOptions = Omit<SessionOptions, "input"> & {
@@ -219,7 +219,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       "ListAgents only discovers sessions. Reuse the same name for follow-ups and add members as needed. Members may cooperate directly within this Team when their work has dependencies; collect their verified outcomes and decisions that need your involvement, rather than relaying every exchange. " +
       "If a send explicitly failed, confirm availability with ListAgents before retrying. Never replay an uncertain assignment. " +
       "Wait for each member's evidence before assigning it more work. Sessions close with this turn.",
-      ...(teamModels.length ? ["Select an available model profile for each new Team member when its capabilities fit the assigned goal. For a member using a configured profile, use the exact native address "+prefix+"<short-role>--<profile-id>, for example "+prefix+"worker--"+teamModels[0]!.id+". Keep the combined role label, separator and profile ID within 32 characters. A name without a profile uses your own model. Reuse the exact same address after creation; the member retains its original model and reasoning effort. The message body is only the assignment. Evaluate the known capability facts and the operator description, rather than inferring unsupported capabilities just from a name. Available Team model profiles: "+JSON.stringify(teamModels.map(({id,provider,label,model,effort,description,input,contextWindow,reasoningEfforts})=>({id,provider,label,model,reasoningEffort:effort??"model-default",description,input,contextWindow,reasoningEfforts})))+"." ]:[])
+      ...(teamModels.length ? ["Select an available model profile for each new Team member when its capabilities fit the assigned goal. For a member using a configured profile, use the exact native address "+prefix+"<short-role>--<profile-id>, for example "+prefix+"worker--"+teamModels[0]!.id+". Keep the combined role label, separator and profile ID within 32 characters. A name without a profile uses your own model. Reuse the exact same address after creation; the member retains its original model and reasoning effort. The message body is only the assignment. Evaluate the known capability facts and the operator description, rather than inferring unsupported capabilities just from a name. Null capability fields are unknown; reasoningEffort is the selected setting, not evidence that the model supports it. Available Team model profiles: "+JSON.stringify(teamModels.map(({id,provider,label,model,effort,description,input,contextWindow,reasoningEfforts})=>({id,provider,label,model,reasoningEffort:effort??"model-default",description,input,contextWindow,reasoningEfforts})))+"." ]:[])
     ].join("\n"), hooks:{ ...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
       { matcher:"^SendMessage$", hooks:[async event => {
         if (event.hook_event_name !== "PreToolUse" || event.agent_id || closed) return {};

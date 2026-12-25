@@ -171,6 +171,12 @@ test("model role selection keeps OAuth credentials outside SDK and browser",asyn
  assert.ok(settings.catalog().providers.find(p=>p.provider===provider));
  assert.doesNotMatch(JSON.stringify(web.project()),/access-fixture|refresh-fixture|existing-api-key/);
  assert.deepEqual(settings.catalog().providers.find(p=>p.provider===provider)!.models[0].reasoningEfforts,["low","medium","high","xhigh","max"]);
+ // The general selectable effort list is not proof of per-model capabilities.
+ const profileSelection={id:"oauth",provider,model:"gpt-fixture",reasoningEffort:"low"};
+ await settings.saveTeamModels({models:[profileSelection],expectedVersion:settings.catalog().version});
+ let team=openModelSettings(data,env,undefined,{auth,...bridge}).forTeam();
+ assert.equal(team[0]?.reasoningEfforts,null);
+ assert.equal(team[0]?.effort,"low");
  // A newly authorized account can select the effort directly, without editing individual models.
  await settings.saveRole({role:"router",provider,model:"gpt-fixture",reasoningEffort:"medium",expectedVersion:settings.catalog().version});
  await settings.saveRole({role:"router",provider:"claude",model:"existing",expectedVersion:settings.catalog().version});
@@ -180,6 +186,7 @@ test("model role selection keeps OAuth credentials outside SDK and browser",asyn
  assert.equal(settings.forRole("work").model,"existing");
  settings=openModelSettings(data,env,undefined,{auth,...bridge});
  assert.equal(settings.forRole("router").env?.ANTHROPIC_API_KEY,"existing-api-key");
+ team=settings.forTeam();assert.deepEqual(team[0]?.reasoningEfforts,["low"]);assert.equal(team[0]?.effort,"low");
  const work=settings.forRole("work");
  assert.equal(work.model,"gpt-fixture");
  assert.equal(work.env?.ANTHROPIC_AUTH_TOKEN,bridge.token);assert.equal(work.env?.ANTHROPIC_API_KEY,undefined);

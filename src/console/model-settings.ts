@@ -135,7 +135,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   const runtime = (config: Config, role: RoleName) => runtimeSelection(config,selection(config,role));
   const teamRuntime = (config: Config) => (config.teamModels??[]).map(s=>{
     const p=getProvider(config,s.provider)!, m=p.models.find(m=>m.id===s.model);
-    return { id:s.id, provider:s.provider, label:m?.name??s.model, description:s.description, input:m?.input??null, contextWindow:m?.contextWindow??null, reasoningEfforts:Object.keys(effectiveEfforts(p,m??entry(s.model))||{}).filter(k=>effortSet.has(k)), ...runtimeSelection(config,s) };
+    return { id:s.id, provider:s.provider, label:m?.name??s.model, description:s.description, input:m?.input??null, contextWindow:m?.contextWindow??null, reasoningEfforts:m?.efforts==null?null:Object.keys(m.efforts||{}).filter(k=>effortSet.has(k)), ...runtimeSelection(config,s) };
   });
   const teamChanged = () => !comparable(teamRuntime(saved),teamRuntime(running));
   const affects = (r: RoleName) => !comparable(runtime(saved,r),runtime(running,r));
