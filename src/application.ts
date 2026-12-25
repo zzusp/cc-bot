@@ -1915,7 +1915,8 @@ export class CCApplication {
         this.#settleConfirmedReply(receipt.taskId,receipt.id);
         continue;
       }
-      if (task?.phase === "running" && (!task.settlement || task.settlement.decision?.kind === "complete") && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true && task.review.finalApproved !== false &&
+      if (task?.phase === "running" && (!task.settlement || task.settlement.decision?.kind === "complete") && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true &&
+          (task.settlement?.decision?.completionScope !== "task" || task.review.finalApproved === true) &&
           deliveryFulfillsRequest(task, receipt)) {
         this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
       }
@@ -3798,7 +3799,7 @@ export class CCApplication {
     const s=task.settlement;
     if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
         s.decision.completionScope && s.decision.completionScope!=="task" ||
-        task.review?.accepted!==true || task.review.finalApproved===false ||
+        task.review?.accepted!==true || s.decision.completionScope==="task" && task.review.finalApproved!==true ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId ||
         !task.review?.finalApproved && this.ledger.receipt(s.roundId+":assistance")) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
