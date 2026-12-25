@@ -55,6 +55,23 @@ test("maintenance and reopening rediscover the canonical source headers without 
   assert.equal(index.match(/person-a\.md/g)?.length, 1);
 });
 
+test("structured contact corrections update the verified profile and contact index, not shared memory", async (t) => {
+  const dir = await instance(t);
+  const k = await openKnowledge(dir);
+  await writeFile(join(k.contactsEntriesDir, "atuo.md"), "# 阿拓\n\n> 数字员工平台助手。\n\n职责：待补充。\n");
+  await k.refreshIndexes();
+  const result = await k.saveContacts([{
+    entry: "people/atuo.md",
+    replace: "职责：待补充。",
+    text: "职责：数字员工平台、工具、权限、发版和跨团队协调；FX-1628 提供 User/Admin 构建回执。"
+  }]);
+  assert.equal(result[0]?.status, "updated");
+  assert.match(await readFile(join(k.contactsEntriesDir, "atuo.md"), "utf8"), /FX-1628/);
+  assert.match(await readFile(k.contactsIndexPath, "utf8"), /数字员工平台助手/);
+  assert.doesNotMatch(await readFile(k.memoryIndexPath, "utf8"), /阿拓|FX-1628/);
+  assert.equal((await k.saveContacts([{entry: "people/missing.md", text: "# Missing"}]))[0]?.status, "rejected");
+});
+
 test("native SDK updates both indexes after writing and reuses the same contact file after editing", { timeout: 45000 }, async (t) => {
   const data = await instance(t);
   const k = await openKnowledge(data);

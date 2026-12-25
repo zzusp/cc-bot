@@ -68,6 +68,7 @@ export async function startService(options: ServiceOptions) {
   const app = new CCApplication({
     dataDir, workspace, channels, ledger, abortController: stop, model: options.model, env: options.env, run: options.run, shadowRouterCompaction: options.shadowRouterCompaction, eventHistory, modelForRole: modelSettings.forRole,
     stageRouterMemory: knowledge.saveLessons,
+    stageRouterContacts: knowledge.saveContacts,
     findMemoryHints: knowledge.findMemoryHints,
     readMemoryIndex: knowledge.readMemoryIndex,
     resources: async role => {

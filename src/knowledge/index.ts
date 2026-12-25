@@ -11,6 +11,7 @@ import { validBody,entryPath,lessonPath } from "./review.ts";
 import { memoryBodyGuidance } from "./memory-body-guidance.ts";
 
 export type RouterMemoryChange = { entry: string; text: string; replace?: string; revision?: string };
+export type RouterContactChange = { entry: string; text: string; replace?: string; revision?: string };
 export type WriteReceipt = {entry:string; status:"created"|"updated"|"unchanged"|"conflict"|"failed"|"rejected"; revision?:string};
 export const revisionOf = (text:string) => createHash("sha256").update(text).digest("hex");
 
@@ -40,6 +41,7 @@ export interface Knowledge {
   refreshIndexes(): Promise<void>;
   saveLessons(changes:readonly RouterMemoryChange[]):Promise<WriteReceipt[]>;
   stageRouterMemory(changes: readonly RouterMemoryChange[]): Promise<WriteReceipt[]>;
+  saveContacts(changes: readonly RouterContactChange[]): Promise<WriteReceipt[]>;
   session(role: Role): SessionKnowledge;
 }
 
@@ -49,7 +51,7 @@ const routerLearningGuidance = "Learn from conversations in this turn: when an a
 const leadLearningGuidance = "Learn as you execute: when a native check verifies a reusable method, an actual failure cause or a confirmed correction, proactively save the minimum durable lesson in this turn, even while the task is still in progress, blocked or waiting. Cite the scope and condition that make the lesson apply. For a learning task, start from existing memory, then use the configured tools and primary sources the task actually needs. Reconcile conflicting messages and memory with original evidence and observed results: distinguish documented behavior, a successful probe and a verified effect. If the conflict is unresolved, do not replace the durable factual record. If a route fails, try a relevant configured alternative before declaring a gap. Save how to repeat a verified method, when it applies, a source to recheck, and when to choose another method. Merge corrections into the same topic rather than preserving contradictory directions. A newly verified operational workflow, the location of its durable configuration, and how to distinguish a successful effect from a probe are reusable facts. Record these together when applicable. Configuration location means the path and current client scope, never authorization contents. Do not save incident-specific output, current authentication status, credentials, guesses or routine progress. Do not delay work or its reply to look for a lesson. If the turn established or corrected a reusable lesson, you must either propose a structured correction with safe source clues or append a private <round-memory>{\"receiptId\":\"native evidence tool ID\",\"entry\":\"matching memory path\",\"replace\":\"exact old text, if correcting\",\"text\":\"new durable Markdown\"}</round-memory> after the result. This is the existing handoff for a required durable lesson, not an optional note. The host saves it separately without holding the reply. Omit replace for a genuinely new entry; omit the marker if nothing new was verified. Exclude links or codes used to approve an operation, and all credentials.";
 const contactGuidance = [
   "Use the private contacts index already in context; open only the profile you need. Distinguish contacts with the same display name using verified identity.",
-  "Maintain contacts while handling ordinary messages. When a lasting responsibility is explicitly assigned or corrected by an authorized user, or an authorized user establishes a contact preference, update the same verified profile in this turn with native Edit (or Read and Write to preserve the rest). Do not wait for delivery, a task to finish, an explicit request to remember, or a later memory round.",
+  "Maintain contacts while handling ordinary messages. When a lasting responsibility is explicitly assigned or corrected by an authorized user, or an authorized user establishes a contact preference, update the same verified profile in this turn. In a structured Router result, put the complete profile replacement or exact partial correction in contactChanges with the existing people/<file>.md path; do not put contact facts in memoryChanges. Native Edit remains valid when working directly in the profile.",
   "Record the scope, preferred channel when established, and a concise source clue. If a successful private send establishes a reusable route for that verified contact, record the route as available, not as a preference unless explicitly requested. Keep the lookup description current when these facts affect who to ask or how to reach them.",
   "Keep a one-off approval or assignment in its task, not the contact profile. A name match, planned send or one answer does not establish identity, delivery or responsibility. For reported changes that conflict with a contact record, verify the actual identity or responsibility before changing it; an authorized explicit assignment is evidence of the assignment itself. Keep raw conversations and private contact data out of outbound replies."
 ].join(" ");
@@ -448,6 +450,37 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
     }
     return results;
   }
+  async function saveContacts(changes: readonly RouterContactChange[]) {
+    const results: WriteReceipt[] = [];
+    const changed = new Set<string>();
+    for (const change of changes) {
+      const entry = change.entry.replace(/^contacts\//, "");
+      const reject = (status: WriteReceipt["status"]) => results.push({ entry: change.entry, status });
+      if (!/^people\/[a-z0-9][a-z0-9_-]{0,119}\.md$/u.test(entry) || !change.text.trim()) { reject("rejected"); continue; }
+      const path = resolve(contactsDir, entry);
+      if (relative(contactsDir, path).startsWith("..")) { reject("rejected"); continue; }
+      const before = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (before === undefined) { reject("rejected"); continue; }
+      if (change.revision && revisionOf(before) !== change.revision && before.trimEnd() !== change.text.trimEnd()) { reject("conflict"); continue; }
+      let next = change.text.trimEnd() + "\n";
+      if (change.replace !== undefined) {
+        const at = before.indexOf(change.replace);
+        if (at < 0 || at !== before.lastIndexOf(change.replace)) { reject("conflict"); continue; }
+        next = before.slice(0, at) + change.text + before.slice(at + change.replace.length);
+        if (!next.endsWith("\n")) next += "\n";
+      }
+      if (next !== before) await replaceFile(path, next);
+      const saved = await readFile(path, "utf8");
+      if (saved !== next) { reject("conflict"); continue; }
+      results.push({ entry: change.entry, status: before === saved ? "unchanged" : "updated", revision: revisionOf(saved) });
+      changed.add(path);
+    }
+    if (changed.size) await refreshContacts();
+    return results;
+  }
   let memoryTail: Promise<void> = Promise.resolve();
   function stageRouterMemory(changes: readonly RouterMemoryChange[]) {
     const next = memoryTail.then(async () => {
@@ -503,7 +536,7 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
     memoryDir, memoryEntriesDir, memoryIndexPath, contactsDir, contactsEntriesDir, contactsIndexPath,
     findMemoryHints,
     readMemoryIndex: () => readFile(memoryIndexPath, "utf8"),
-    skillsDir, refreshIndexes, saveLessons, stageRouterMemory, readContactsIndex, observeContactSenders, readPrinciples: () => readPrinciples(principlesPath),
+    skillsDir, refreshIndexes, saveLessons, saveContacts, stageRouterMemory, readContactsIndex, observeContactSenders, readPrinciples: () => readPrinciples(principlesPath),
     readSkillUsage: () => skillUsage?.snapshot(),
     readMemoryUsage: () => usage?.snapshot(),
     readMemoryEntryUsage: path => usage?.snapshotEntry(path),

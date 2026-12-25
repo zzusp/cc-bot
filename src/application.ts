@@ -26,7 +26,7 @@ import { historicalFinalReply, nativeReplyText, nativeSavedReviewDraft, nativeTr
 import type { OperationCheckpoint, WorkToolReceipt } from "./ledger/types.ts";
 import type { PeerPublisherProgress, RoleRunOptions, RoleResult } from "./role-runner.ts";
 import { workPermissionEvidence, type Role } from "./runtime.ts";
-import type { WriteReceipt, RouterMemoryChange } from "./knowledge/index.ts";
+import type { WriteReceipt, RouterMemoryChange, RouterContactChange } from "./knowledge/index.ts";
 import { memoryBodyGuidance } from "./knowledge/memory-body-guidance.ts";
 import { outlineSchema, missingOutline, outlinedBeforeText, outlineCorrection, type ReplyOutline } from "./reply-outline.ts";
 import { formatRoleGuidance, formatTurn, routerPublicationPrefix, peerTaskContext } from "./turn.ts";
@@ -45,6 +45,7 @@ export interface ApplicationOptions extends Omit<RoleRunOptions, "role" | "resum
   resources?: (role: Role) => Promise<{ sdk: RoleRunOptions["resources"]; indexes?: string[]; hooks?: RoleRunOptions["hooks"]; principles?: readonly RolePrinciple[]; botProfile?: string; memoryDirectory?: string; contactFacts?: (message: string) => readonly string[] }>;
   run?: typeof runRole;
   stageRouterMemory?: (changes: readonly RouterMemoryChange[]) => Promise<void|WriteReceipt[]>;
+  stageRouterContacts?: (changes: readonly RouterContactChange[]) => Promise<void|WriteReceipt[]>;
   eventHistory?: ConsoleHistory;
 }
 
@@ -214,7 +215,7 @@ type RouteContext = { candidates: Task[]; exact: Task[]; quote: Task[]; named?: 
 type QueuedBatchWork = { task: Task; requests: { entry: InboxEntry; instruction: string }[] };
 
 type RouterBatch = { action: "batch"; decisions: { position: number; decision: Decision }[] };
-type RouterMemory = { memoryChanges?: RouterMemoryChange[] };
+type RouterMemory = { memoryChanges?: RouterMemoryChange[]; contactChanges?: RouterContactChange[] };
 
 const memoryChangeListSchema = {
       type: "array", items: {
@@ -227,12 +228,24 @@ const memoryChangeListSchema = {
       }
     };
 
+const contactChangeListSchema = {
+  type: "array", items: {
+    type: "object", required: ["entry", "text"], additionalProperties: false,
+    properties: {
+      entry: { type: "string", description: "Existing verified contact profile path relative to the contacts root, such as people/atuo.md. Do not use a shared-memory categories path." },
+      text: { type: "string", description: "Complete replacement Markdown for the verified contact profile, preserving unrelated facts." },
+      replace: { type: "string", description: "For a partial correction only, exact original text to replace in that profile." }
+    }
+  }
+};
+
 const routerSchema = {
   ...decisionSchema,
   properties: {
     ...decisionSchema.properties,
     action: { enum: [...decisionSchema.properties.action.enum, "batch"] },
     memoryChanges: memoryChangeListSchema,
+    contactChanges: contactChangeListSchema,
     decisions: {
       type: "array", items: {
         type: "object", required: ["position", "decision"], additionalProperties: false,
@@ -274,7 +287,7 @@ const { controlAction:_controlAction,controlChecks:_controlChecks,progressText:_
 const residentAction={enum:decisionSchema.properties.action.enum.filter(action=>action!=="control")};
 const residentDecisionSchema={...decisionSchema,properties:{...residentFields,action:residentAction}};
 const residentRouterSchema={...routerSchema,properties:{...residentFields,action:{enum:[...residentAction.enum,"batch"]},
-  memoryChanges:memoryChangeListSchema,decisions:{...routerSchema.properties.decisions,items:{...routerSchema.properties.decisions.items,
+  memoryChanges:memoryChangeListSchema,contactChanges:contactChangeListSchema,decisions:{...routerSchema.properties.decisions,items:{...routerSchema.properties.decisions.items,
     properties:{position:{type:"integer"},decision:residentDecisionSchema}}}}};
 const routerSingleSchema = { ...routerSchema, properties: { ...routerSchema.properties, action: decisionSchema.properties.action } };
 const routerBatchSchema = { ...routerSchema, required: ["action", "decisions"], properties: { ...routerSchema.properties, action: { enum: ["batch"] } } };
@@ -3694,6 +3707,11 @@ export class CCApplication {
           const saved=await this.#options.stageRouterMemory(changes);
           if(saved)this.ledger.learning?.recordConversation("conversation",saved);
           if(saved?.some(x=>!["created","updated","unchanged"].includes(x.status)))throw new Error("Memory update not confirmed");
+        }
+        const contacts = (result.output as RouterMemory | undefined)?.contactChanges;
+        if (Array.isArray(contacts) && contacts.length && this.#options.stageRouterContacts) {
+          const saved=await this.#options.stageRouterContacts(contacts);
+          if(saved?.some(x=>!["updated","unchanged"].includes(x.status)))throw new Error("Contact update not confirmed");
         }
         this.#routerId = result.sessionId;
         writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
