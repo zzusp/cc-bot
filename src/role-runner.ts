@@ -152,7 +152,9 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         role:"work", workspace, dataDir, model, effort, env, abortController, resources, sessionName,
         guidance: "You are an independent team member assigned only to " + lead +
           ". Your address is " + sessionName + "; members of this Team use addresses beginning with " + prefix +
-          ". Accept this Lead's scoped assignments and keep responsibility for your part. When actual dependencies require cooperation, use native ListAgents to discover existing members of this Team and SendMessage to collaborate with them directly. Share only a new fact, decision, request or correction that advances the work; do not repeat known information or ask for redundant confirmation. A one-way fact does not require a reply. Keep working on your own goal, and once it is achieved, send the verified outcome directly to the Lead; send matters requiring the Lead's decision directly as well. Do not contact sessions outside this Team, perform external actions, review outward replies or delegate further."
+          ". Accept this Lead's scoped assignments and keep responsibility for your part. " +
+          (options.thinkingPeer ? "Your assignment supports Think's independent advice: investigate the scoped question, challenge assumptions and return useful analysis or evidence, rather than carrying out the underlying business task. " : "") +
+          "When actual dependencies require cooperation, use native ListAgents to discover existing members of this Team and SendMessage to collaborate with them directly. Share only a new fact, decision, request or correction that advances the work; do not repeat known information or ask for redundant confirmation. A one-way fact does not require a reply. Keep working on your own goal, and once it is achieved, send the verified outcome directly to the Lead; send matters requiring the Lead's decision directly as well. Do not contact sessions outside this Team, perform external actions, review outward replies or delegate further."
       });
       members.push(member);
       drains.push((async () => {
@@ -217,48 +219,99 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       }] }
     ] } };
   }
-  // Think is a fixed, task-linked native peer. Opening a connection is transport,
-  // not an approval step: the Lead decides when to ask and which findings matter.
+  // Think is an optional advisor, not a task decision gate. Once consulted,
+  // reuse the native member lifecycle until its actual work and advice return.
   const think = options.thinkMember;
   const leadAddress = options.sessionName;
+  let thinkPeerAddress: string | undefined;
+  let thinkLeadAddress: string | undefined;
+  let thinkIdle = false;
+  let thinkRequests = 0;
+  let thinkAdviceSent = 0;
+  let thinkAdviceReceived = 0;
+  const isThink = (member: {name?:string;from?:string}) => !!think &&
+    (member.name===think.address || !!thinkPeerAddress && member.from===thinkPeerAddress);
+  const releaseThink = (failed = false) => {
+    if (!think) return;
+    const requests = [...assigned].filter(([,name])=>name===think.address);
+    if (!failed && (!thinkIdle || thinkRequests<requests.length || thinkAdviceReceived<thinkAdviceSent)) return;
+    for(const [id] of requests) assigned.delete(id);
+    thinkRequests=thinkAdviceSent=thinkAdviceReceived=0;
+    const turn=pending;
+    if(turn?.memberResult && !assigned.size && !turn.dependencies.size && !turn.nativeWakePending?.size && !turn.supplements?.size) {
+      take();
+      turn.resolve(turn.memberResult);
+    }
+  };
+  const advisors: ReturnType<typeof openRoleRunner>[] = [];
   if (think && leadAddress) {
     let started: Promise<void> | undefined;
     const prepareThink = async () => {
       const { workspace, dataDir, model, effort, env, abortController, resources } = options;
-      const member = openConversation({
-        role:"work", thinkingPeer:true, workspace, dataDir, model, effort, env, abortController, resources,
+      thinkLeadAddress=await namedPeerReady(handle.session, options, leadAddress);
+      const member = openRoleRunner({
+        role:"work", thinkingPeer:true, teamLead:true, workspace, dataDir, model, effort, env, abortController, resources,
         sessionName:think.address, resume:think.resume,
         guidance: ["Task Thread: " + think.task + ". Your current Lead address is " + leadAddress + ".",
           think.guidance].filter(Boolean).join("\n")
       });
-      members.push(member);
-      drains.push((async () => {
-        for await (const event of member.session) {
-          if (event.type === "system" && event.subtype === "init") {
-            think.resume=event.session_id;
-            think.onSession(event.session_id);
-          }
+      advisors.push(member);
+      const calls=new Set<string>();
+      const observeThink: Observer = event => {
+        if (event.type === "system" && event.subtype === "init") {
+          think.resume=event.session_id;
+          think.onSession(event.session_id);
         }
-      })().catch(() => {}).finally(() => {
-        member.close();
+        if(event.type==="user" && event.origin?.kind==="peer") {
+          thinkRequests+=nativePeerMembers(event.origin).filter(p=>p.name===leadAddress || p.from===thinkLeadAddress).length;
+          thinkIdle=false;
+        }
+        if(event.type==="assistant" && !event.parent_tool_use_id)
+          for(const block of event.message.content) if(block.type==="tool_use" && block.name==="SendMessage") {
+            const to=(block.input as {to?:string}).to;
+            if(to===leadAddress || to===thinkLeadAddress) calls.add(block.id);
+          }
+        if(event.type==="user" && Array.isArray(event.message.content))
+          for(const block of event.message.content) if(block.type==="tool_result" && calls.delete(block.tool_use_id) && !block.is_error &&
+            (event.tool_use_result as {success?:boolean}|undefined)?.success===true) thinkAdviceSent++;
+      };
+      // No second host message: the existing native peer receiver waits for the
+      // real consultation. Its team handling is the same as the Lead's.
+      let ready!:()=>void;
+      const listening=new Promise<void>(resolve=>{ready=resolve;});
+      drains.push((async () => {
+        while(!closed && !member.isClosed()) {
+          await member.receivePeer([],async()=>{ready();},observeThink);
+          thinkIdle=true;
+          releaseThink();
+        }
+      })().catch(() => {}).finally(async () => {
+        ready();
         started=undefined;
+        thinkPeerAddress=undefined;
+        releaseThink(true);
+        await member.close();
       }));
-      try { await namedPeerReady(member.session, options, think.address); }
-      catch (error) { member.close(); throw error; }
+      try {
+        thinkPeerAddress=await member.peerAddress();
+        await listening;
+      } catch (error) { await member.close(); throw error; }
     };
     options = { ...options, guidance: [options.guidance,
       "Think is your fixed independent thinking member in this Thread at " + think.address + ". " +
-      "Consult Think by native SendMessage when deeper understanding of a request or its consequences would help, including requests that appear clear. The first message opens or resumes its session. " +
-      "Ask early when useful and continue independent, well-understood work while Think investigates. Discuss findings and follow-up questions with the same Think. Consider its evidence and alternatives before making decisions that depend on them. " +
-      "You own the decision: whether to change the plan, ask the requester, mention a concern, or proceed. Think is not an approval or mandatory step."
+      "Consult Think by native SendMessage when a problem would benefit from deeper independent thought. Give your objective, understanding, relevant facts and open questions, not just a request to repeat a lookup. " +
+      "Ask early when useful and continue independently achievable work while Think investigates. Discuss significant findings and follow-up questions with the same Think. Consider its evidence and alternatives when making decisions that depend on them. " +
+      "You own the decision: whether to change the plan, ask the requester, mention a concern, or proceed. Think is an advisor, not an approval or mandatory step."
     ].join("\n"), hooks: {...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
       {matcher:"^SendMessage$",hooks:[async event=>{
         if (event.hook_event_name!=="PreToolUse" || event.agent_id || closed) return {};
         const packet=event.tool_input as {to?:string;message?:string};
-        if (packet.to!==think.address) return {};
+        if (packet.to!==think.address && (!thinkPeerAddress || packet.to!==thinkPeerAddress)) return {};
         const first=!started;
         started ??= prepareThink();
         try { await started; } catch { started=undefined; return {}; }
+        if(closed || !thinkPeerAddress) return {};
+        assigned.set(event.tool_use_id,think.address);
         if (!first) return {};
         // Preserve the Lead's message and attach the original task input as data.
         return {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{
@@ -342,9 +395,22 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           const receipt = event.tool_use_result;
           const failed = receipt && typeof receipt === "object" && "success" in receipt && receipt.success === false;
           if (Array.isArray(event.message.content)) for (const block of event.message.content)
-            if (block.type === "tool_result" && (block.is_error || failed)) assigned.delete(block.tool_use_id);
+            if (block.type === "tool_result" && (block.is_error || failed)) {
+              const failedThink=!!think && assigned.get(block.tool_use_id)===think.address;
+              assigned.delete(block.tool_use_id);
+              if(failedThink) releaseThink();
+            }
+          if (event.origin?.kind === "peer") {
+            const thinkMessages=nativePeerMembers(event.origin).filter(isThink).length;
+            if(thinkMessages) {
+              thinkAdviceReceived+=thinkMessages;
+              turn.memberResult=undefined;
+              options.onLeadInput?.(event.uuid ?? think!.address);
+              releaseThink();
+            }
+          }
           if (event.origin?.kind === "peer") for (const [id,name] of assigned)
-            if (nativePeerMembers(event.origin).some(member=>member.name === name)) {
+            if (name!==think?.address && nativePeerMembers(event.origin).some(member=>member.name === name)) {
               assigned.delete(id);
               turn.memberResult=undefined;
               options.onLeadInput?.(event.uuid ?? id);
@@ -524,6 +590,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       ));
     } finally {
       for (const member of members) member.close();
+      await Promise.all(advisors.map(member=>member.close()));
       await Promise.all(drains);
       clearTimeout(standaloneDrain);
     }
@@ -627,6 +694,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       });
     },
     initialization: () => handle.session.initializationResult(),
+    peerAddress: ():Promise<string> => namedPeerReady(handle.session,options,options.sessionName!),
     isClosed: () => !!closed,
     completion: () => done,
     async close() {

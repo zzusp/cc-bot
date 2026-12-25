@@ -483,6 +483,87 @@ test("native peer messaging Think investigates during Lead work and resumes the 
   try{assert.equal((await runner.run(simple)).text,"Handled directly");}finally{await runner.close();}
 });
 
+for(const mode of ["multiple", "no-advice", "failed-send", "disconnected", "follow-up", "team"] as const) test("Think lifecycle after Lead yields: "+mode, {timeout:60000}, async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const lead="cc-think-yield-lead-"+mode+"-"+process.pid, address="cc-think-yield-"+mode+"-"+process.pid;
+  const leadYield=Promise.withResolvers<void>(), firstAdviceYield=Promise.withResolvers<void>();
+  let leadYields=0, thinkCompleted=false;
+  const f=await fixture(t,body=>{
+    const system=JSON.stringify(body.system), history=JSON.stringify(body.messages);
+    const send=(id:string,to:string,message:string,wait?:Promise<void>)=>({type:"tool_use" as const,name:"SendMessage",id,input:{to,message,summary:"Return useful evidence"},wait});
+    if(system.includes("independent team member")){
+      const member=system.match(/Your address is (cc-member-[a-z0-9-]+)/)![1];
+      const prefix=member.replace(/(?:evidence|alternatives)$/u,"");
+      if(member.endsWith("evidence")) {
+        if(history.includes("toolu_think_team_final_a")) return {type:"text",text:"Evidence complete"};
+        if(history.includes("Independent alternative: compare original event")) return send("toolu_think_team_final_a",address,"Team evidence: historical report omits original event");
+        if(!history.includes("toolu_think_team_ask")) return send("toolu_think_team_ask",prefix+"alternatives","What alternative source avoids circular evidence?");
+        return {type:"text",text:"Waiting for independent alternative"};
+      }
+      if(!history.includes("What alternative source avoids circular evidence?")) return {type:"text",text:"Awaiting evidence question"};
+      if(!history.includes("toolu_think_team_reply")) return send("toolu_think_team_reply",prefix+"evidence","Independent alternative: compare original event");
+      if(!history.includes("toolu_think_team_final_b")) return send("toolu_think_team_final_b",address,"Team alternative: compare original event directly");
+      return {type:"text",text:"Alternative complete"};
+    }
+    if(system.includes("You are Think, the independent thinking member")){
+      if(mode==="no-advice") {thinkCompleted=true;return {type:"text",text:"No additional useful insight",wait:leadYield.promise};}
+      if(mode==="failed-send") {
+        if(!history.includes("toolu_think_failed_advice")) return send("toolu_think_failed_advice","cc-unavailable-peer-"+process.pid,"This native send will fail",leadYield.promise);
+        const receipt=body.messages.flatMap((m:any)=>m.content).find((x:any)=>x.tool_use_id==="toolu_think_failed_advice");
+        assert.ok(receipt?.is_error || /fail|not found|not reachable|no live|not running|no session/i.test(JSON.stringify(receipt)),JSON.stringify(receipt));
+        thinkCompleted=true;return {type:"text",text:"Could not return advice"};
+      }
+      if(mode==="disconnected") {
+        const wait=leadYield.promise.then(()=>{
+          const dir=join(f.dataDir,"claude","sessions");
+          const registered=readdirSync(dir).filter(x=>x.endsWith(".json")).map(x=>JSON.parse(readFileSync(join(dir,x),"utf8"))).find(row=>row.name===address);
+          assert.ok(registered?.pid);
+          thinkCompleted=true;process.kill(registered.pid);
+        });
+        return {type:"text",text:"Advisor lost",wait};
+      }
+      if(mode==="follow-up"){
+        if(!history.includes("toolu_think_initial_advice")) return send("toolu_think_initial_advice",lead,"First material insight",leadYield.promise);
+        if(!history.includes("Follow-up consultation")) return {type:"text",text:"First consultation finished"};
+        if(!history.includes("toolu_think_second_advice")) return send("toolu_think_second_advice",lead,"Second independent material insight",firstAdviceYield.promise);
+        thinkCompleted=true;return {type:"text",text:"Follow-up finished"};
+      }
+      if(mode==="team"){
+        const prefix=system.match(/cc-member-[a-f0-9-]+-/)![0];
+        if(!history.includes("toolu_think_team_start_b")) return send("toolu_think_team_start_b",prefix+"alternatives","Investigate independent alternatives",leadYield.promise);
+        if(!history.includes("toolu_think_team_start_a")) return send("toolu_think_team_start_a",prefix+"evidence","Challenge the evidence");
+        if(!history.includes("Team evidence: historical report omits original event") || !history.includes("Team alternative: compare original event directly")) return {type:"text",text:"Yield to member evidence"};
+        if(!history.includes("toolu_think_team_advice")) return send("toolu_think_team_advice",lead,"Think synthesized the two member outcomes");
+        thinkCompleted=true;return {type:"text",text:"Advisor finished"};
+      }
+      if(!history.includes("toolu_think_initial_advice")) return send("toolu_think_initial_advice",lead,"First material insight",leadYield.promise);
+      if(!history.includes("toolu_think_second_advice")) return send("toolu_think_second_advice",lead,"Second independent material insight",firstAdviceYield.promise);
+      thinkCompleted=true;return {type:"text",text:"Advisor finished"};
+    }
+    if(!history.includes("toolu_consult_yield")) return send("toolu_consult_yield",address,"Challenge the objective and verify alternatives");
+    if(history.includes("Second independent material insight")) return {type:"text",text:"Lead integrated both insights"};
+    if(mode==="follow-up" && history.includes("First material insight") && !history.includes("toolu_consult_followup")) {
+      const dir=join(f.dataDir,"claude","sessions");
+      const registered=readdirSync(dir).filter(x=>x.endsWith(".json")).map(x=>JSON.parse(readFileSync(join(dir,x),"utf8"))).find(row=>row.name===address);
+      assert.ok(registered?.messagingSocketPath);
+      return send("toolu_consult_followup","uds:"+registered.messagingSocketPath,"Follow-up consultation");
+    }
+    if(history.includes("Think synthesized the two member outcomes")) return {type:"text",text:"Lead integrated team advice"};
+    return {type:"text",text:history.includes("First material insight")?"Lead integrated first insight only":"Lead advanced independently and yielded"};
+  });
+  const turn={objective:"Advise without blocking independent work",message:"Check underlying goal",task:"fixture-think"};
+  const runner=openRoleRunner({...f,role:"work",sessionName:lead,thinkMember:{address,task:turn.task,context:turn,onSession:()=>{}}});
+  try{
+    const result=await runner.run(turn,event=>{
+      if(event.type==="result" && event.subtype==="success" && event.result?.includes("Lead advanced independently")){leadYields++;leadYield.resolve();}
+      if(event.type==="result" && event.subtype==="success" && event.result?.includes("Lead integrated first insight only")){leadYields++;firstAdviceYield.resolve();}
+    });
+    assert.ok(thinkCompleted,"Lead must allow Think's actual work to complete: "+result.text+"\n"+f.requests.map(r=>[JSON.stringify(r.system).includes("independent team member")?"member":JSON.stringify(r.system).includes("You are Think,")?"think":"lead",JSON.stringify(r.messages.at(-1)).slice(-450)]).map(x=>x.join(": ")).join("\n"));
+    assert.equal(result.text,(mode==="multiple" || mode==="follow-up")?"Lead integrated both insights":mode==="team"?"Lead integrated team advice":"Lead advanced independently and yielded");
+    assert.equal(leadYields,(mode==="multiple" || mode==="follow-up")?2:1);
+  }finally{await runner.close();}
+});
+
 test("native peer messaging connects two live SDK sessions in both directions", { timeout: 40000 }, async (t) => {
   const routerName = "cc-router-" + process.pid;
   const controlName = "cc-control-" + process.pid;
