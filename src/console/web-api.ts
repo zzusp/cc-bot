@@ -102,7 +102,7 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
   const status = task.phase === "closed" ? "closed" : task.phase === "delivered" ? "delivered"
     : recovering ? "running" : task.interruption ? "interrupted" : task.phase;
   const lifecycleStage = recovering ? "recovering" : task.interruption ? "attention" : task.phase === "queued" ? "queued"
-    : task.phase === "running" && !waiting ? task.candidateEventId && !owned ? "recovering" : "executing" : undefined;
+    : task.phase === "running" && !waiting ? "executing" : undefined;
   return {
     taskId: task.id, title: task.title, state: status, lifecycleStage, createdAt: task.createdAt, updatedAt: task.updatedAt,
     responsiblePerson: task.responsiblePerson?.name,
@@ -116,7 +116,7 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
       ...(waiting.kind === "prerequisite" && { waitKind: "prerequisite", waitingFor: waiting.taskId }) },
     closeReason: closeReason && closeReason + reportStatus, closedAt: task.closure?.at,
     result: projectTaskResult(task),
-    session: task.sessions.work && { sessionId: task.sessions.work, role: "execution", status: recovering || task.phase === "running" && !waiting && !task.interruption ? "running" : "idle" },
+    session: task.sessions.work && { sessionId: task.sessions.work, role: "execution", status: recovering || owned ? "running" : "idle" },
     durations: {
       observedAt: new Date().toISOString(),
       total: { milliseconds: end ? Date.parse(end) - Date.parse(task.createdAt) : 0, activeSince: end ? null : task.createdAt },

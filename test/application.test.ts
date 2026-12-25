@@ -2995,6 +2995,23 @@ test("a live breakpoint recovery updates detail and lists without clearing the l
   assert.equal((await get("/overview")).interrupted?.total,1);
 });
 
+test("a completed Lead turn with no active runner is not projected as recovering", async t => {
+  const f=await fixture(t,async options=>result(options.role,"idle"));
+  const id="idle-completed-lead", source={channel:"fixture",conversationId:"test-room",messageId:"idle-source"};
+  f.ledger.createTask({id,title:"Idle completed Lead",source});
+  f.ledger.record(id,{kind:"start"});
+  f.ledger.record(id,{kind:"link-session",role:"work",sessionId:"idle-lead"});
+  f.ledger.record(id,{kind:"work-complete",sessionId:"idle-lead",result:"Recorded result."});
+  const {api}=createWebAPI({
+    app:f.app,channels:f.channels,ledger:f.ledger,history:{leadExecutionMilliseconds:()=>null},
+    dataDir:".",workspace:".",knowledge:{skillsDir:"."},adapters:[],options:{}
+  } as unknown as Parameters<typeof createWebAPI>[0]);
+  const row=(await api({path:"/tasks/"+id,query:new URLSearchParams(),method:"GET",base:"http://127.0.0.1",sessionId:"test",body:async()=>({})}))?.value as
+    {lifecycleStage?:string;session?:{status:string}};
+  assert.equal(row.lifecycleStage,"executing");
+  assert.equal(row.session?.status,"idle");
+});
+
 test("Router receives the verified human turn only, even when a Bot echo arrives first", async t => {
   const turns:string[]=[];
   const f=await fixture(t, async(o,turn)=>{
