@@ -108,9 +108,11 @@ function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?:
   if (!Number.isFinite(since)) throw new Error("DingTalk recoverFrom must be a timestamp, for example 2026-01-01T12:00:00Z.");
   const recover = "conversationId" in subscription
     ? () => recovery.recover(() => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since)) : undefined;
+  let streamConnected = false;
   void ding.adapter.listen(subscription, message => { service.channels.receive(message); }, {
     recover, exactTarget: receiveOnly, signal: service.signal,
     onConnection: connected => {
+      streamConnected = connected;
       connection.set(subscription, connected);
       if (connected && "conversationId" in subscription) loadDingTalkName(subscription.conversationId);
     },
@@ -134,6 +136,12 @@ function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?:
       if (service.signal.aborted) return;
       setTimeout(() => {
         if (service.signal.aborted) return;
+        // Let the subscription finish its initial stream connection before
+        // competing with startup for the same DWS personal-stream bus.
+        if (!streamConnected) {
+          schedule(pollEvery);
+          return;
+        }
         void recovery.recover(async () => {
           const through = Date.now();
           const signal = AbortSignal.any([service.signal, AbortSignal.timeout(12_000)]);
