@@ -483,10 +483,11 @@ test("native peer messaging Think investigates during Lead work and resumes the 
   try{assert.equal((await runner.run(simple)).text,"Handled directly");}finally{await runner.close();}
 });
 
-for(const mode of ["multiple", "no-advice", "failed-send", "disconnected", "follow-up", "team"] as const) test("Think lifecycle after Lead yields: "+mode, {timeout:60000}, async t=>{
+for(const mode of ["multiple", "no-advice", "failed-send", "disconnected", "follow-up", "team", "team-early"] as const) test("Think lifecycle after Lead yields: "+mode, {timeout:60000}, async t=>{
   const {openRoleRunner}=await import("../src/role-runner.ts");
   const lead="cc-think-yield-lead-"+mode+"-"+process.pid, address="cc-think-yield-"+mode+"-"+process.pid;
   const leadYield=Promise.withResolvers<void>(), firstAdviceYield=Promise.withResolvers<void>();
+  const evidenceConsumed=Promise.withResolvers<void>(), alternativeConsumed=Promise.withResolvers<void>(), firstMemberYield=Promise.withResolvers<void>();
   let leadYields=0, thinkCompleted=false;
   const f=await fixture(t,body=>{
     const system=JSON.stringify(body.system), history=JSON.stringify(body.messages);
@@ -496,13 +497,16 @@ for(const mode of ["multiple", "no-advice", "failed-send", "disconnected", "foll
       const prefix=member.replace(/(?:evidence|alternatives)$/u,"");
       if(member.endsWith("evidence")) {
         if(history.includes("toolu_think_team_final_a")) return {type:"text",text:"Evidence complete"};
-        if(history.includes("Independent alternative: compare original event")) return send("toolu_think_team_final_a",address,"Team evidence: historical report omits original event");
+        if(history.includes("Independent alternative: compare original event")) return send("toolu_think_team_final_a",address,"Team evidence: historical report omits original event",mode==="team-early"?alternativeConsumed.promise:undefined);
         if(!history.includes("toolu_think_team_ask")) return send("toolu_think_team_ask",prefix+"alternatives","What alternative source avoids circular evidence?");
         return {type:"text",text:"Waiting for independent alternative"};
       }
-      if(!history.includes("What alternative source avoids circular evidence?")) return {type:"text",text:"Awaiting evidence question"};
+      if(!history.includes("What alternative source avoids circular evidence?")) {
+        firstMemberYield.resolve();
+        return {type:"text",text:"Awaiting evidence question"};
+      }
       if(!history.includes("toolu_think_team_reply")) return send("toolu_think_team_reply",prefix+"evidence","Independent alternative: compare original event");
-      if(!history.includes("toolu_think_team_final_b")) return send("toolu_think_team_final_b",address,"Team alternative: compare original event directly");
+      if(!history.includes("toolu_think_team_final_b")) return send("toolu_think_team_final_b",address,"Team alternative: compare original event directly",mode==="team"?evidenceConsumed.promise:undefined);
       return {type:"text",text:"Alternative complete"};
     }
     if(system.includes("You are Think, the independent thinking member")){
@@ -528,10 +532,12 @@ for(const mode of ["multiple", "no-advice", "failed-send", "disconnected", "foll
         if(!history.includes("toolu_think_second_advice")) return send("toolu_think_second_advice",lead,"Second independent material insight",firstAdviceYield.promise);
         thinkCompleted=true;return {type:"text",text:"Follow-up finished"};
       }
-      if(mode==="team"){
+      if(mode==="team" || mode==="team-early"){
         const prefix=system.match(/cc-member-[a-f0-9-]+-/)![0];
         if(!history.includes("toolu_think_team_start_b")) return send("toolu_think_team_start_b",prefix+"alternatives","Investigate independent alternatives",leadYield.promise);
-        if(!history.includes("toolu_think_team_start_a")) return send("toolu_think_team_start_a",prefix+"evidence","Challenge the evidence");
+        if(!history.includes("toolu_think_team_start_a")) return send("toolu_think_team_start_a",prefix+"evidence","Challenge the evidence",firstMemberYield.promise);
+        if(history.includes("Team evidence: historical report omits original event")) evidenceConsumed.resolve();
+        if(history.includes("Team alternative: compare original event directly")) alternativeConsumed.resolve();
         if(!history.includes("Team evidence: historical report omits original event") || !history.includes("Team alternative: compare original event directly")) return {type:"text",text:"Yield to member evidence"};
         if(!history.includes("toolu_think_team_advice")) return send("toolu_think_team_advice",lead,"Think synthesized the two member outcomes");
         thinkCompleted=true;return {type:"text",text:"Advisor finished"};
@@ -559,7 +565,7 @@ for(const mode of ["multiple", "no-advice", "failed-send", "disconnected", "foll
       if(event.type==="result" && event.subtype==="success" && event.result?.includes("Lead integrated first insight only")){leadYields++;firstAdviceYield.resolve();}
     });
     assert.ok(thinkCompleted,"Lead must allow Think's actual work to complete: "+result.text+"\n"+f.requests.map(r=>[JSON.stringify(r.system).includes("independent team member")?"member":JSON.stringify(r.system).includes("You are Think,")?"think":"lead",JSON.stringify(r.messages.at(-1)).slice(-450)]).map(x=>x.join(": ")).join("\n"));
-    assert.equal(result.text,(mode==="multiple" || mode==="follow-up")?"Lead integrated both insights":mode==="team"?"Lead integrated team advice":"Lead advanced independently and yielded");
+    assert.equal(result.text,(mode==="multiple" || mode==="follow-up")?"Lead integrated both insights":(mode==="team" || mode==="team-early")?"Lead integrated team advice":"Lead advanced independently and yielded");
     assert.equal(leadYields,(mode==="multiple" || mode==="follow-up")?2:1);
   }finally{await runner.close();}
 });
@@ -1051,43 +1057,53 @@ for(const bySocket of [false,true]) test("native Team members exchange dependent
   } finally {release.resolve();await runner.close();}
 });
 
-test("native Team one-way facts do not require a peer reply before normal Lead outcomes", {timeout:45000}, async t=>{
+test("native Team one-way facts wake an idle member repeatedly without requiring a reply", {timeout:45000}, async t=>{
   const {openRoleRunner}=await import("../src/role-runner.ts");
   const lead="cc-team-oneway-"+process.pid;
-  const fact="Verified the schema uses a stable key.";
-  const aDone="A completed its schema check.";
   const bDone="B completed its independent evidence check.";
-  const observed=Promise.withResolvers<void>();
-  let prefix="", factConsumed=false;
+  let phase=1, prefix="", factConsumed=0, receiverFinished=0;
+  let observed=Promise.withResolvers<void>(), leadResult=Promise.withResolvers<void>();
   const send=(id:string,to:string,message:string)=>({type:"tool_use",id,name:"SendMessage",input:{to,message,summary:"Return useful evidence"}});
   const f=await fixture(t,body=>{
     const sys=JSON.stringify(body.system),history=JSON.stringify(body.messages);
+    const fact="Verified schema fact "+phase+" uses a stable key.";
+    const aDone="A completed schema check "+phase+".";
     if(sys.includes("independent team member")){
       assert.match(sys,/A one-way fact does not require a reply/);
       if(sys.includes("Your address is "+prefix+"receiver")){
-        if(history.includes(fact)){factConsumed=true;observed.resolve();return {type:"text",text:"Fact noted; no response needed."};}
+        if(history.includes(fact)){
+          factConsumed++;
+          observed.resolve();
+          return {type:"text",text:"Fact noted; no response needed.",wait:leadResult.promise.then(()=>{receiverFinished++;})};
+        }
         if(!history.includes("toolu_receiver_done")) return send("toolu_receiver_done",lead,bDone);
         return {type:"text",text:"My outcome is returned."};
       }
-      if(!history.includes("toolu_oneway_fact")) return send("toolu_oneway_fact",prefix+"receiver",fact);
-      if(!history.includes("toolu_sender_done")) return {...send("toolu_sender_done",lead,aDone),wait:observed.promise};
+      if(!history.includes("toolu_oneway_fact_"+phase)) return send("toolu_oneway_fact_"+phase,prefix+"receiver",fact);
+      if(!history.includes("toolu_sender_done_"+phase)) return {...send("toolu_sender_done_"+phase,lead,aDone),wait:observed.promise};
       return {type:"text",text:"My outcome is returned."};
     }
     prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
     if(!history.includes("toolu_assign_receiver")) return send("toolu_assign_receiver",prefix+"receiver","Check the independent evidence.");
     if(!history.includes(bDone))return {type:"text",text:"Waiting for receiver outcome."};
-    if(!history.includes("toolu_assign_sender")) return send("toolu_assign_sender",prefix+"sender","Check the schema; share relevant findings with receiver.");
+    if(!history.includes("toolu_assign_sender_"+phase)) return send("toolu_assign_sender_"+phase,prefix+"sender","Check the schema; share relevant findings with receiver.");
     if(!history.includes(aDone))return {type:"text",text:"Waiting for sender outcome."};
-    return {type:"text",text:"Both independent outcomes verified"};
+    return {type:"text",text:"Both independent outcomes verified "+phase};
   });
   const runner=openRoleRunner({...f,role:"work",teamLead:true,sessionName:lead});
   try {
-    const result=await runner.run({objective:"Verify two independent items",message:"Check the fixture."});
-    assert.equal(result.text,"Both independent outcomes verified");
-    assert.equal(factConsumed,true);
+    for(phase=1;phase<=2;phase++){
+      observed=Promise.withResolvers<void>();leadResult=Promise.withResolvers<void>();
+      const result=await runner.run({objective:"Verify two independent items",message:"Check fixture phase "+phase},event=>{
+        if(event.type==="result" && event.subtype==="success" && event.result==="Both independent outcomes verified "+phase) leadResult.resolve();
+      });
+      assert.equal(result.text,"Both independent outcomes verified "+phase);
+      assert.equal(factConsumed,phase);
+      assert.equal(receiverFinished,phase,"A completed Lead outcome must not close an already woken member before its native result");
+    }
     const leadRequests=f.requests.filter(r=>!JSON.stringify(r.system).includes("independent team member"));
-    assert.ok(!leadRequests.some(r=>JSON.stringify(r.messages).includes(fact)));
-  } finally {observed.resolve();await runner.close();}
+    assert.ok(!leadRequests.some(r=>JSON.stringify(r.messages).includes("Verified schema fact")));
+  } finally {observed.resolve();leadResult.resolve();await runner.close();}
 });
 
 test("a failed native Team peer send does not leave an assignment waiting", {timeout:45000}, async t=>{

@@ -162,6 +162,12 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         let sentPeerMessage=false;
         for await (const event of member.session) {
           if (event.type === "user" && event.origin?.kind === "peer") {
+            // A teammate may wake a member whose earlier assignment has already
+            // finished. Track this actual native turn, just like a Lead assignment.
+            // No reservation is made merely because a peer attempted a send.
+            if (![...assigned.values()].includes(sessionName) && nativePeerMembers(event.origin).some(peer=>
+              !!peer.name && memberStarts.has(peer.name) || !!peer.from && memberAddresses.has(peer.from)))
+              assigned.set(event.uuid ?? randomUUID(),sessionName);
             peerCalls.clear();sentPeerMessage=false;
           }
           if(event.type==="assistant" && !event.parent_tool_use_id)
