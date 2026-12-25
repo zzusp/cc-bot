@@ -2235,15 +2235,10 @@ export class CCApplication {
           await running;
         }
         else if (senderFinished && onFailed) {
-          const active = (decision.action === "work" || decision.action === "task_message") &&
-            this.ledger.task(task?.id??operation);
-          const leadNotification = decision.action === "task_message";
-          if ((!sent||sendFailed) && active && active.phase==="running" &&
-              (leadNotification || (decision.action === "work" && !active.candidateEventId))) {
-            this.ledger.record(active.id,{kind:"interrupted",reason:"handoff-not-sent",
-              detail:leadNotification ? "router-lead-message-not-sent" : "router-handoff-not-sent",
-              unsentAssignment:{source,revision:entry.message.revision,instruction:decision.instruction??entry.message.text,
-                action:(["work","task_message","task_progress","task_verify"] as const).includes(decision.action as "work"|"task_message"|"task_progress"|"task_verify") ? decision.action as "work"|"task_message"|"task_progress"|"task_verify" : undefined}});
+          const active = decision.action === "work" && this.ledger.task(task?.id??operation);
+          if ((!sent||sendFailed) && active && active.phase==="running" && !active.candidateEventId) {
+            this.ledger.record(active.id,{kind:"interrupted",reason:"handoff-not-sent",detail:"router-handoff-not-sent",
+              unsentAssignment:{source,revision:entry.message.revision,instruction:decision.instruction??entry.message.text}});
           }
           onFailed(sent&&!sendFailed ? new RoleRunError("unknown-effect") : undefined);
         } else signal.abort();
@@ -3374,8 +3369,6 @@ export class CCApplication {
     if (failure) throw failure;
     const task = this.ledger.task(taskId);
     if (!task || !decision || !current() || !this.#available()) return;
-    if (task.interruption?.detail === "router-lead-message-not-sent")
-      this.ledger.record(taskId,{kind:"lead-message-received",id:operation+":lead-received"});
     if (decision.action === "work") {
       const next:Decision={action:"work",taskId,instruction:decision.instruction,
         updatedTitle:decision.kind === "change" || decision.kind === "clarification" ? decision.updatedTitle : undefined,
@@ -3675,11 +3668,6 @@ export class CCApplication {
     const usage = result.contextUsage;
     const threshold = usage?.autoCompactThreshold ?? (usage?.maxTokens ? Math.floor(usage.maxTokens * 0.8) : undefined);
     if (!usage || threshold === undefined || usage.totalTokens < threshold || this.#routerShadow) return;
-    // The result event UUID is not necessarily the last chain entry. Forking at
-    // it can be rejected by the SDK (or copy the pre-result transcript), which
-    // leaves the foreground session running without a shadow successor.
-    const transcriptEntryId = await runner.latestTranscriptEntry().catch(() => result.transcriptEntryId);
-    if (!transcriptEntryId) return;
     const coordinator = new RouterShadowCoordinator();
     const baseSequence = this.#routerSequence;
     coordinator.begin(result.sessionId, baseSequence);
@@ -3687,7 +3675,15 @@ export class CCApplication {
       base: string; baseSequence: number; old: ReturnType<typeof openRoleRunner>; coordinator: RouterShadowCoordinator;
       runner?: ReturnType<typeof openRoleRunner>; sessionId?: string; compacting?: Promise<void>;
     };
-    state.compacting = runner.shadowCompact(transcriptEntryId).then(shadow => {
+    // The result event UUID is not necessarily the last chain entry. Forking at
+    // it can be rejected by the SDK (or copy the pre-result transcript), which
+    // leaves the foreground session running without a shadow successor. Reserve
+    // the slot before the async lookup so adjacent turns cannot fork twice.
+    const transcriptEntry = runner.latestTranscriptEntry().catch(() => result.transcriptEntryId);
+    state.compacting = transcriptEntry.then(transcriptEntryId => {
+      if (!transcriptEntryId) throw new RoleRunError("shadow-fork-unavailable", undefined, result.sessionId);
+      return runner.shadowCompact(transcriptEntryId);
+    }).then(shadow => {
       if (this.#routerShadow !== state) { void shadow.runner.close(); return; }
       state.runner = shadow.runner;
       state.sessionId = shadow.sessionId;
