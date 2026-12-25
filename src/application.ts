@@ -735,7 +735,7 @@ export class CCApplication {
     // still use the patrol reservation because they have no Lead session.
     const task = this.ledger.task(taskId);
     return task?.sessions.work
-      ? this.#liveWork.has(taskId) || this.#inFlight.has(taskId)
+      ? this.#liveWork.has(taskId)
       : this.#inFlight.has(taskId) || this.#patrolTasks.has(taskId);
   }
 
