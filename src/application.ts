@@ -79,6 +79,7 @@ export type Decision = {
   replyTo?: string;
   mentions?: string[];
   taskId?: string;
+  resume?: boolean;
   closeTaskIds?: string[];
   beforeCloseText?: string;
   blockedReport?: string;
@@ -126,6 +127,7 @@ const decisionSchema = {
     replyTo: { type: "string", description: "Exact messageId in the destination conversation to quote. Omit to quote the current message being answered; never infer a task's original message." },
     mentions: { type: "array", items: { type: "string" }, description: "Exact provider IDs of people to @ in this reply. Omit when no explicit mention is needed; do not derive mentions from the quoted message sender, task owner or recipient." },
     taskId: { type: "string" },
+    resume: { type: "boolean", description: "Set true only when the current message explicitly asks to resume/reopen this closed task; never infer it from task relevance, a status question, a historical receipt or a task_message." },
     title: { type: "string", description: "New tasks only. A concise description of the actual goal from current and referenced messages. Do not use generic wording such as 这是你的工作 or merely copy an instruction." },
     operationGoal: {enum:["started","verified"], description:"For a Work assignment that explicitly asks you to cause an external effect (not research or status): use started only if the requested end point is initiation; otherwise require verified completion. Omit for a how-to question."},
     updatedTitle: { type: "string", description: "Only with work or controlAction=work on an existing task, when the current request clarifies its vague original title or materially changes its goal. Give a concise standalone title for the same task. Omit for status, ordinary evidence, routine follow-up and rework with unchanged goals." },
@@ -2513,7 +2515,7 @@ export class CCApplication {
     let task = candidates.find(candidate => candidate.id === (explicit ? explicit.taskId : decision.taskId));
     if (task) task = this.ledger.task(task.id) ?? task;
     const operation = operationOf(entry), traceId = traceOf(entry);
-    if (task && decision.action==="work" &&
+    if (task && decision.action==="work" && decision.resume === true &&
         (task.phase==="closed" || task.phase==="delivered")) {
       task = this.ledger.record(task.id,{id:operation+":resume",kind:"resume"});
     }
