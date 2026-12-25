@@ -3665,7 +3665,10 @@ export class CCApplication {
   }
 
   async #startRouterShadow(result: RoleResult, runner: ReturnType<typeof openRoleRunner>) {
-    const usage = result.contextUsage;
+    // The RoleResult usage is captured while the SDK result is being emitted and
+    // can lag the runner's post-turn transcript. Read the resident runner again
+    // so a turn that crosses the threshold actually starts its shadow fork.
+    const usage = await runner.contextUsage().catch(() => result.contextUsage);
     const threshold = usage?.autoCompactThreshold ?? (usage?.maxTokens ? Math.floor(usage.maxTokens * 0.8) : undefined);
     if (!usage || threshold === undefined || usage.totalTokens < threshold || this.#routerShadow) return;
     const coordinator = new RouterShadowCoordinator();
