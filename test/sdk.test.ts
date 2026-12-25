@@ -881,3 +881,133 @@ for(const configured of [200000,272000]) test("native SDK applies 80 percent aut
     assert.fail("SDK did not initialize");
   }finally{q.close();}
 });
+
+test("native Team members exchange dependent evidence directly and return verified outcomes to Lead", {timeout:60000}, async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const lead="cc-team-peer-lead-"+process.pid;
+  const request="Please provide the verified source digest for my comparison.";
+  const answer="Verified source digest sha256:fixture-alpha; compare against this value.";
+  const resultA="Member A verified the matching digest after receiving source evidence.";
+  const resultB="Member B verified the source digest.";
+  const leadWaiting=Promise.withResolvers<void>(), memberWaiting=Promise.withResolvers<void>(), peerReceived=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  let prefix="", aReceived=false, bReceived=false, listed=false;
+  const send=(id:string,to:string,message:string)=>({type:"tool_use",id,name:"SendMessage",input:{to,message,summary:"Coordinate dependent evidence"}});
+  const f=await fixture(t,body=>{
+    const sys=JSON.stringify(body.system), history=JSON.stringify(body.messages);
+    if(sys.includes("independent team member")){
+      assert.match(sys,/use native ListAgents to discover existing members of this Team and SendMessage to collaborate with them directly/);
+      assert.match(sys,/Share only a new fact, decision, request or correction that advances the work/);
+      if(sys.includes("Your address is "+prefix+"source")){
+        if(history.includes(request)){
+          bReceived=true;peerReceived.resolve();
+          if(!history.includes("toolu_source_final")) return {...send("toolu_source_final",lead,resultB),wait:release.promise};
+          if(!history.includes("toolu_peer_answer")) return send("toolu_peer_answer",prefix+"compare",answer);
+          return {type:"text",text:"Source outcome returned."};
+        }
+        assert.ok(history.includes("verify-source"));
+        return {type:"text",text:"Source ready to coordinate."};
+      }
+      assert.ok(sys.includes("Your address is "+prefix+"compare"));
+      if(history.includes(answer)){
+        aReceived=true;
+        if(!history.includes("toolu_compare_final")) return send("toolu_compare_final",lead,resultA);
+        return {type:"text",text:"Comparison outcome returned."};
+      }
+      if(!history.includes("toolu_member_discover"))
+        return {type:"tool_use",id:"toolu_member_discover",name:"ListAgents",input:{}};
+      if(!history.includes("toolu_peer_request")){
+        listed=body.messages.flatMap((m:any)=>m.content).some((c:any)=>c.tool_use_id==="toolu_member_discover"&&JSON.stringify(c).includes(prefix+"source"));
+        assert.ok(listed,"ListAgents discovers the existing native team member");
+        return send("toolu_peer_request",prefix+"source",request);
+      }
+      memberWaiting.resolve();
+      return {type:"text",text:"Waiting for the source member's reply."};
+    }
+    prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
+    if(history.includes(resultA)&&history.includes(resultB)) return {type:"text",text:"Verified combined team outcome"};
+    if(!history.includes("toolu_assign_source")) return send("toolu_assign_source",prefix+"source","verify-source");
+    if(!history.includes("toolu_assign_compare")) return send("toolu_assign_compare",prefix+"compare","verify-comparison; coordinate directly with source for its digest");
+    leadWaiting.resolve();
+    return {type:"text",text:"Waiting for the two verified member outcomes."};
+  });
+  const runner=openRoleRunner({...f,role:"work",teamLead:true,sessionName:lead});
+  try {
+    const running=runner.run({objective:"Verify source and comparison using independent team members",message:"Verify the fixture."});
+    await Promise.all([leadWaiting.promise,memberWaiting.promise,peerReceived.promise]);
+    // Both Lead and requesting member yielded while the second member is still working.
+    const endedEarly=await Promise.race([running.then(()=>true),new Promise<boolean>(resolve=>setTimeout(()=>resolve(false),1500))]);
+    assert.equal(endedEarly,false,"Lead must not finish before its member's peer dependency is resolved");
+    release.resolve();
+    const out=await running;
+    assert.equal(out.text,"Verified combined team outcome");
+    assert.equal(listed,true);
+    assert.equal(aReceived,true);
+    assert.equal(bReceived,true);
+    const leadRequests=f.requests.filter(r=>!JSON.stringify(r.system).includes("independent team member"));
+    assert.ok(leadRequests.some(r=>JSON.stringify(r.messages).includes(resultA)&&JSON.stringify(r.messages).includes(resultB)));
+    assert.ok(!leadRequests.some(r=>JSON.stringify(r.messages).includes(request)||JSON.stringify(r.messages).includes(answer)),"peer conversation does not pass through Lead");
+  } finally {release.resolve();await runner.close();}
+});
+
+test("native Team one-way facts do not require a peer reply before normal Lead outcomes", {timeout:45000}, async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const lead="cc-team-oneway-"+process.pid;
+  const fact="Verified the schema uses a stable key.";
+  const aDone="A completed its schema check.";
+  const bDone="B completed its independent evidence check.";
+  const observed=Promise.withResolvers<void>();
+  let prefix="", factConsumed=false;
+  const send=(id:string,to:string,message:string)=>({type:"tool_use",id,name:"SendMessage",input:{to,message,summary:"Return useful evidence"}});
+  const f=await fixture(t,body=>{
+    const sys=JSON.stringify(body.system),history=JSON.stringify(body.messages);
+    if(sys.includes("independent team member")){
+      assert.match(sys,/A one-way fact does not require a reply/);
+      if(sys.includes("Your address is "+prefix+"receiver")){
+        if(history.includes(fact)){factConsumed=true;observed.resolve();return {type:"text",text:"Fact noted; no response needed."};}
+        if(!history.includes("toolu_receiver_done")) return send("toolu_receiver_done",lead,bDone);
+        return {type:"text",text:"My outcome is returned."};
+      }
+      if(!history.includes("toolu_oneway_fact")) return send("toolu_oneway_fact",prefix+"receiver",fact);
+      if(!history.includes("toolu_sender_done")) return {...send("toolu_sender_done",lead,aDone),wait:observed.promise};
+      return {type:"text",text:"My outcome is returned."};
+    }
+    prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
+    if(!history.includes("toolu_assign_receiver")) return send("toolu_assign_receiver",prefix+"receiver","Check the independent evidence.");
+    if(!history.includes(bDone))return {type:"text",text:"Waiting for receiver outcome."};
+    if(!history.includes("toolu_assign_sender")) return send("toolu_assign_sender",prefix+"sender","Check the schema; share relevant findings with receiver.");
+    if(!history.includes(aDone))return {type:"text",text:"Waiting for sender outcome."};
+    return {type:"text",text:"Both independent outcomes verified"};
+  });
+  const runner=openRoleRunner({...f,role:"work",teamLead:true,sessionName:lead});
+  try {
+    const result=await runner.run({objective:"Verify two independent items",message:"Check the fixture."});
+    assert.equal(result.text,"Both independent outcomes verified");
+    assert.equal(factConsumed,true);
+    const leadRequests=f.requests.filter(r=>!JSON.stringify(r.system).includes("independent team member"));
+    assert.ok(!leadRequests.some(r=>JSON.stringify(r.messages).includes(fact)));
+  } finally {observed.resolve();await runner.close();}
+});
+
+test("a failed native Team peer send does not leave an assignment waiting", {timeout:45000}, async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const lead="cc-team-failed-peer-"+process.pid;
+  let prefix="", failed=false;
+  const f=await fixture(t,body=>{
+    const sys=JSON.stringify(body.system),history=JSON.stringify(body.messages);
+    if(sys.includes("independent team member")){
+      if(!history.includes("toolu_unknown_peer"))return {type:"tool_use",id:"toolu_unknown_peer",name:"SendMessage",input:{to:prefix+"not-started",message:"Check a possible dependency.",summary:"Check unavailable peer"}};
+      const toolResult=body.messages.flatMap((m:any)=>m.content).find((c:any)=>c.tool_use_id==="toolu_unknown_peer");
+      assert.ok(toolResult);
+      assert.equal(JSON.parse(toolResult.content[0].text).success,false);
+      failed=true;
+      return {type:"text",text:"No peer is reachable; no message returned."};
+    }
+    prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
+    if(!history.includes("toolu_assign_failed_peer"))return {type:"tool_use",id:"toolu_assign_failed_peer",name:"SendMessage",input:{to:prefix+"check",message:"Verify the available evidence.",summary:"Check fixture"}};
+    return {type:"text",text:"No further assigned result"};
+  });
+  const runner=openRoleRunner({...f,role:"work",teamLead:true,sessionName:lead});
+  const result=await runner.run({objective:"Verify available evidence",message:"Check fixture."}).finally(()=>runner.close());
+  assert.equal(result.text,"No further assigned result");
+  assert.equal(failed,true);
+});

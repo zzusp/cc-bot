@@ -149,28 +149,32 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       const member = openConversation({
         role:"work", workspace, dataDir, model, effort, env, abortController, resources, sessionName,
         guidance: "You are an independent team member assigned only to " + lead +
-          ". Accept only this Lead's scoped assignments. Return evidence or blockers to it via SendMessage. Do not contact other sessions, perform external actions, review outward replies or delegate further."
+          ". Your address is " + sessionName + "; members of this Team use addresses beginning with " + prefix +
+          ". Accept this Lead's scoped assignments and keep responsibility for your part. When actual dependencies require cooperation, use native ListAgents to discover existing members of this Team and SendMessage to collaborate with them directly. Share only a new fact, decision, request or correction that advances the work; do not repeat known information or ask for redundant confirmation. A one-way fact does not require a reply. Keep working on your own goal, and once it is achieved, send the verified outcome directly to the Lead; send matters requiring the Lead's decision directly as well. Do not contact sessions outside this Team, perform external actions, review outward replies or delegate further."
       });
       members.push(member);
       drains.push((async () => {
-        const replyCalls=new Set<string>();
-        let replied=false;
+        const peerCalls=new Set<string>();
+        let sentPeerMessage=false;
         for await (const event of member.session) {
           if (event.type === "user" && event.origin?.kind === "peer") {
-            replyCalls.clear();replied=false;
+            peerCalls.clear();sentPeerMessage=false;
           }
           if(event.type==="assistant" && !event.parent_tool_use_id)
-            for(const block of event.message.content) if(block.type==="tool_use" && block.name==="SendMessage" &&
-              (block.input as {to?:string}).to===lead) replyCalls.add(block.id);
+            for(const block of event.message.content) if(block.type==="tool_use" && block.name==="SendMessage") {
+              const to=(block.input as {to?:string}).to;
+              if(to===lead || to && memberStarts.has(to)) peerCalls.add(block.id);
+            }
           if(event.type==="user" && Array.isArray(event.message.content) &&
             (event.tool_use_result as {success?:boolean}|undefined)?.success===true)
-            for(const block of event.message.content) if(block.type==="tool_result" && !block.is_error && replyCalls.has(block.tool_use_id)) replied=true;
+            for(const block of event.message.content) if(block.type==="tool_result" && !block.is_error && peerCalls.has(block.tool_use_id)) sentPeerMessage=true;
           if (event.type === "result") {
             if (event.subtype !== "success" || event.is_error)
               throw new RoleRunError("team-member-failed", undefined, sessionId);
-            // If the member genuinely finished without returning a message, there is
-            // no native reply to await. Preserve the Lead's result; do not invent one.
-            if(!replied) {
+            // A confirmed same-Team handoff can wake the member with a dependency's
+            // result later; yielding the native turn does not finish its assignment.
+            // Preserve the existing no-message completion path when no such handoff occurred.
+            if(!sentPeerMessage) {
               for(const [id,name] of assigned) if(name===sessionName) assigned.delete(id);
               const turn=pending;
               if(turn?.memberResult && !assigned.size && !turn.dependencies.size && !turn.nativeWakePending?.size && !turn.supplements?.size) {
@@ -192,7 +196,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       "Your own address is " + lead + ". Choose how many independent members you need, including none. " +
       "To enlist one, use SendMessage with a new name starting with " + prefix +
       " followed by a short role label (1-32 lowercase letters, digits or hyphens). The first assignment starts that session. " +
-      "ListAgents only discovers sessions. Reuse the same name for follow-ups and add members as needed. " +
+      "ListAgents only discovers sessions. Reuse the same name for follow-ups and add members as needed. Members may cooperate directly within this Team when their work has dependencies; collect their verified outcomes and decisions that need your involvement, rather than relaying every exchange. " +
       "If a send explicitly failed, confirm availability with ListAgents before retrying. Never replay an uncertain assignment. " +
       "Wait for each member's evidence before assigning it more work. Sessions close with this turn."
     ].join("\n"), hooks:{ ...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
