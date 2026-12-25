@@ -5,7 +5,7 @@ const object = (properties: Record<string, unknown>, required = Object.keys(prop
   ({type:"object", properties, required, additionalProperties:false});
 const kinds = ["wait","blocked","complete","quiet_close"];
 export const settlementSchema = object({
-  decision:object({kind:{type:"string",enum:kinds},reason:text}),
+  decision:object({kind:{type:"string",enum:kinds},reason:text,completionScope:{type:"string",enum:["task","round","partial"]}},["kind","reason"]),
   update:object({action:{type:"string",enum:["follow_up"]},plan:object({
     kind:{type:"string",enum:["time","person"]},assignee:text,nextStep:text,checkAt:text,
     trigger:{type:"string",enum:["automatic","agreed"]},condition:text,receiptId:text
@@ -27,7 +27,8 @@ const present=(s:unknown):s is string=>typeof s==="string" && !!s.trim();
 export function parseSettlement(value:unknown): {decision:Decision; plan?:FollowUp} | undefined {
   if (!fields(value,["decision","update"])) return;
   const {decision,update}=value;
-  if (!fields(decision,["kind","reason"]) || !present(decision.kind) || !kinds.includes(decision.kind) || !present(decision.reason)) return;
+  if (!fields(decision,["kind","reason","completionScope"]) || !present(decision.kind) || !kinds.includes(decision.kind) || !present(decision.reason) ||
+      decision.completionScope !== undefined && !["task","round","partial"].includes(decision.completionScope as string)) return;
   const result=decision as Decision;
   if (result.kind==="complete" || result.kind==="quiet_close") return update===undefined ? {decision:result} : undefined;
   if (!fields(update,["action","plan"]) || update.action!=="follow_up") return;

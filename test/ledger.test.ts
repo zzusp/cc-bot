@@ -10,6 +10,20 @@ import type { SourceRef } from "../src/ledger/index.ts";
 const at = (minutes: number) => new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString();
 const source: SourceRef = { channel: "demo", conversationId: "room", messageId: "question" };
 
+test("closed task requires an explicit resume before new sources or sessions", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-bot-ledger-resume-"));
+  const db = new TaskLedger(join(dir, "tasks.sqlite"));
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  db.createTask({ id: "closed", title: "Closed task", source });
+  db.record("closed", { kind: "close", reason: "done" });
+  assert.throws(() => db.record("closed", { kind: "add-source", source: { ...source, messageId: "new" } }), /Resume/);
+  assert.throws(() => db.record("closed", { kind: "link-session", role: "work", sessionId: "late" }), /Resume/);
+  db.record("closed", { kind: "resume" });
+  assert.equal(db.task("closed")?.phase, "queued");
+  db.record("closed", { kind: "add-source", source: { ...source, messageId: "new" } });
+  db.record("closed", { kind: "link-session", role: "work", sessionId: "late" });
+});
+
 test("work, review and real delivery are separate durable facts", async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-bot-ledger-"));
   const path = join(dir, "tasks.sqlite");
@@ -113,7 +127,7 @@ test("only the three real follow-ups wake Router, one oldest unacknowledged noti
   assert.ok(db.task("dependent")?.followUp);
 
   // An unrelated update to the predecessor does not re-notify the dependency.
-  db.record("prerequisite", { kind: "add-source", source: { ...source, messageId: "extra" }, at: at(6) });
+  assert.throws(() => db.record("prerequisite", { kind: "add-source", source: { ...source, messageId: "extra" }, at: at(6) }), /Resume/);
   const p = db.nextDue(at(7))!;
   assert.equal(p.id, "follow-up:assistance:ask");
   db.acknowledgeDue(p);
