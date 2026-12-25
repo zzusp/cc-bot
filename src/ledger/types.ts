@@ -7,6 +7,16 @@ export interface SourceRef {
   conversationId: string;
   messageId: string;
 }
+/** One outward delivery decision shared by Router, Lead, Review and delivery. */
+export type DeliveryTarget = {
+  channel: string;
+  conversationId: string;
+  conversationKind: "private" | "group" | "fixer";
+  recipientId?: string;
+  recipientName?: string;
+  replyTo?: { messageId: string };
+  mentions?: string[];
+};
 
 type FollowUpDetails = { nextStep: string; assignee: string; checkAt: string };
 export type FollowUp = FollowUpDetails & (
@@ -18,7 +28,7 @@ export type RecordedFollowUp = FollowUp | (FollowUpDetails & {kind:"prerequisite
 export type InterruptionReason = "handoff-not-sent" | "disconnected" | "model-unavailable" | "model-quota" | "refused" | "unknown-effect" | "assistance-failed" | "assistance-unconfirmed" | "delivery-failed" | "review-decision-missing" | "unreviewed-result" | "review-requirements-changed" | "reply-review-rejected";
 
 export type UnsentLeadAssignment = { source: SourceRef; revision: string; instruction: string };
-export type WorkProgressRequest = { source: SourceRef; sequence: number };
+export type WorkProgressRequest = { source: SourceRef; sequence: number; deliveryTarget?: DeliveryTarget };
 export type OperationStage = "not-started" | "started" | "verified";
 export type AuthorizationHandoff = {
   verificationUrl: string; userCode: string; expiresAt: string;
@@ -29,7 +39,7 @@ export type OperationGoal = Exclude<OperationStage, "not-started">;
 export type WorkArtifact = { name: string; kind: "image" | "file" };
 export type ResultDelivery = { kind: "artifact" | "text"; source: SourceRef; revision: string };
 
-export type ReviewDecision = Pick<import("../application.ts").Decision, "action" | "outline" | "text" | "artifact" | "instruction" | "followUp" | "assistance" | "blockedReport" | "blockedSummary" | "blockedOwnerRef">;
+export type ReviewDecision = Pick<import("../application.ts").Decision, "action" | "outline" | "text" | "artifact" | "instruction" | "followUp" | "assistance" | "blockedReport" | "blockedSummary" | "blockedOwnerRef" | "deliveryTarget">;
 
 export interface LeadSettlement {
   roundId: string;
@@ -65,7 +75,7 @@ export interface Task {
   expectedAt?: string;
   checkInAt?: string;
   candidateEventId?: string;
-  work?: { eventId: string; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; reviewOwner?: "lead"; memoryEvidence?: WorkMemoryEvidence; toolReceipts?: WorkToolReceipt[]; operation?: OperationCheckpoint; permissionDenials?: WorkPermissionDenial[]; progressRequest?: WorkProgressRequest; resultRequest?: WorkProgressRequest; responseRequest?: WorkProgressRequest; operationInputSequence?: number; verificationReceiptId?: string; replySelection?: string; transcriptEntryId?: string; at: string };
+  work?: { eventId: string; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; reviewOwner?: "lead"; memoryEvidence?: WorkMemoryEvidence; toolReceipts?: WorkToolReceipt[]; operation?: OperationCheckpoint; permissionDenials?: WorkPermissionDenial[]; progressRequest?: WorkProgressRequest; resultRequest?: WorkProgressRequest; responseRequest?: WorkProgressRequest; deliveryTarget?: DeliveryTarget; operationInputSequence?: number; verificationReceiptId?: string; replySelection?: string; transcriptEntryId?: string; at: string };
   review?: { eventId?: string; requirementEventId?: string; requirements?: string; sessionId: string; accepted: boolean; reason?: string; artifact?: WorkArtifact; finalApproved?: boolean; authorizationHandoffApproved?: boolean; requesterReply?: string; verifiedBy?: "lead"; at: string };
   reviewDisposition?: { workEventId: string; reviewId: string; requirements: string; decision: ReviewDecision; nativeReviewedText?: string };
   delivery?: { eventId: string; receiptId: string; at: string };
@@ -96,7 +106,7 @@ export type TaskEvent = (
   | { kind: "estimate"; expectedAt: string; progressOnly?: true }
   | { kind: "commitments"; commitments: ReplyCommitments }
   | { kind: "restore-review-candidate"; workEventId:string; result:string; reviewEvidence?:string; receiptEntry?:string }
-  | { kind: "work-complete"; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; reviewOwner?: "lead"; memoryEvidence?: WorkMemoryEvidence; toolReceipts?: WorkToolReceipt[]; operation?: OperationCheckpoint; permissionDenials?: WorkPermissionDenial[]; progressRequest?: WorkProgressRequest; resultRequest?: WorkProgressRequest; responseRequest?: WorkProgressRequest; operationInputSequence?: number; verificationReceiptId?: string; replySelection?: string; transcriptEntryId?: string }
+  | { kind: "work-complete"; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; reviewOwner?: "lead"; memoryEvidence?: WorkMemoryEvidence; toolReceipts?: WorkToolReceipt[]; operation?: OperationCheckpoint; permissionDenials?: WorkPermissionDenial[]; progressRequest?: WorkProgressRequest; resultRequest?: WorkProgressRequest; responseRequest?: WorkProgressRequest; deliveryTarget?: DeliveryTarget; operationInputSequence?: number; verificationReceiptId?: string; replySelection?: string; transcriptEntryId?: string }
   | { kind: "review"; sessionId: string; accepted: boolean; reason?: string; artifact?: WorkArtifact; workEventId?: string; requirements?: string; finalApproved?: boolean; authorizationHandoffApproved?: boolean; requesterReply?: string; verification?: OperationCheckpoint }
   | { kind: "lead-verified"; sessionId: string; workEventId: string; requirements?: string }
   | ({ kind: "review-disposition" } & NonNullable<Task["reviewDisposition"]>)

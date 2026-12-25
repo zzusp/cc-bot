@@ -1015,6 +1015,7 @@ export class TaskLedger {
           ...(event.progressRequest && { progressRequest: event.progressRequest }),
           ...(event.resultRequest && { resultRequest: event.resultRequest }),
           ...(event.responseRequest && { responseRequest: event.responseRequest }),
+          ...(event.deliveryTarget && { deliveryTarget: event.deliveryTarget }),
           ...(event.operationInputSequence !== undefined && { operationInputSequence: event.operationInputSequence }),
           ...(event.verificationReceiptId && { verificationReceiptId: event.verificationReceiptId }),
           ...(event.replySelection && { replySelection: event.replySelection }),
