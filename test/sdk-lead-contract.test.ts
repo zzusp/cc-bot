@@ -208,6 +208,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(scenario==="help-report") {
         assert.match(sys,/Continue any independently achievable task work while a verdict, delivery check or internal cooperation is pending/);
         assert.match(sys,/Only when the outstanding result is a real dependency and nothing else can advance/);
+        assert.match(sys,/cross-session handoff reference is not a channel receipt identifier/);
       }
       if(scenario==="plan"&&planWake){
         const newest=request.messages.slice().reverse().map(m=>typeof m.content==="string"?m.content:m.content.map(b=>b.text??"").join("\n")).find(v=>v.includes("<event>ledger-notice</event>"));
