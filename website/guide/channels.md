@@ -35,3 +35,7 @@
 准备自己的飞书应用 ID 和 Secret，按需开启消息事件与权限。长连接模式设置 `CC_FEISHU_MODE=websocket`；HTTP 回调模式配置验证令牌、HTTPS 回调和需要的加密选项。两种方式选其一，按实例部署边界配置。
 
 完整变量、补拉和回执语义见[渠道接入参考](https://github.com/zzusp/cc-bot/blob/main/docs/channels.md)。已有账号或渠道切换实例时，先对齐交接点，不复用旧实例数据库。
+
+## 统一接入指导
+
+渠道配置和运行说明之外，新增平台接入请遵守 [渠道接入指导](https://github.com/zzusp/cc-bot/blob/main/docs/channel-integration-guide.md) 中的单渠道单会话模型。

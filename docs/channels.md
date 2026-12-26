@@ -77,3 +77,7 @@ Feishu user messages can contain `image_key` (image) or `file_key` (file, audio,
 Use `type=image` for `image_key`; use `type=file` for `file_key`, including Feishu files, audio and video. This is the message-resource API, not the Drive `file_token` download API. The application must enable the bot and have the published message/resource permissions required by the tenant, including the `im:resource` scope for resource access, plus `im:message` or `im:message:readonly` to read the private message. A receive-event permission alone can deliver the message while still denying its image or file resource.
 
 The same adapter supports outbound Feishu files: it uploads with `POST /open-apis/im/v1/files`, then sends the returned `file_key` as a `file` message. Images use the corresponding image upload and `image` message flow.
+
+## 统一接入指导
+
+本文档保留运行时渠道参考；新增渠道应先遵守 [渠道接入指导](https://github.com/zzusp/cc-bot/blob/main/docs/channel-integration-guide.md) 中的单渠道单会话模型和验收清单。

@@ -126,3 +126,7 @@ npm test
 ## License
 
 [MIT](LICENSE)
+
+## 渠道接入
+
+渠道实现、单会话绑定、钉钉配置、收发回执、恢复和新适配器验收，见 [渠道接入指导](https://github.com/zzusp/cc-bot/blob/main/docs/channel-integration-guide.md)。
