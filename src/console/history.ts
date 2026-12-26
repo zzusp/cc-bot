@@ -15,6 +15,7 @@ export class ConsoleHistory {
   readonly #trace: StatementSync;
   readonly #event: StatementSync;
   readonly #receiptEvents: StatementSync;
+  readonly #tokenUsage: StatementSync;
   readonly #scope: StatementSync;
   readonly #scopeTask: StatementSync;
   readonly #contextScope: StatementSync;
@@ -98,6 +99,14 @@ export class ConsoleHistory {
     this.#event = this.#db.prepare("SELECT event FROM console_events WHERE id = ?");
     this.#receiptEvents = this.#db.prepare(`SELECT id, json_extract(event, '$.kind') AS kind, json_extract(event, '$.at') AS at
       FROM console_events WHERE id GLOB 'receipt:*' ORDER BY seq DESC LIMIT 400`);
+    this.#tokenUsage = this.#db.prepare(`SELECT id,
+      COALESCE(json_extract(event, '$.requestId'), id) AS requestId,
+      json_extract(event, '$.usage.source') AS source,
+      json_extract(event, '$.usage.inputTokens') AS inputTokens,
+      json_extract(event, '$.usage.outputTokens') AS outputTokens,
+      json_extract(event, '$.usage.cacheReadTokens') AS cacheReadTokens,
+      json_extract(event, '$.usage.cacheWriteTokens') AS cacheWriteTokens
+      FROM console_events WHERE json_extract(event, '$.usage.source') IS NOT NULL`);
   }
 
   append(events: readonly ConsoleEvent[]) {
@@ -155,6 +164,35 @@ export class ConsoleHistory {
     const compact = taskId ? this.#compactTask.get(taskId, role) : this.#compactScope.get(role);
     if (compact) rows.push(compact);
     return rows.map(row => JSON.parse(row.event as string) as ConsoleEvent);
+  }
+
+  tokenUsage() {
+    type Source = "provider" | "sdk" | "estimated";
+    type Row = { id: string; requestId: string; source: Source; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null };
+    type Request = { source: Source; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
+    const requests = new Map<string, Request>();
+    let recordedEvents = 0;
+    for (const row of this.#tokenUsage.all() as Row[]) {
+      if (!(row.source === "provider" || row.source === "sdk" || row.source === "estimated")) continue;
+      recordedEvents++;
+      const key = row.source + ":" + row.requestId;
+      const previous = requests.get(key) ?? { source: row.source, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      for (const field of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const) {
+        if (Number.isSafeInteger(row[field]) && row[field]! >= 0) previous[field] = Math.max(previous[field], row[field]!);
+      }
+      requests.set(key, previous);
+    }
+    const source = (["provider", "sdk", "estimated"] as const).find(candidate => [...requests.values()].some(row => row.source === candidate)) ?? null;
+    const selected = [...requests.values()].filter(row => row.source === source);
+    const totals = selected.reduce((sum, row) => ({
+      inputTokens: sum.inputTokens + row.inputTokens,
+      outputTokens: sum.outputTokens + row.outputTokens,
+      cacheReadTokens: sum.cacheReadTokens + row.cacheReadTokens,
+      cacheWriteTokens: sum.cacheWriteTokens + row.cacheWriteTokens
+    }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    return { status: "ready" as const, basis: "retained-console-history" as const, source,
+      ...totals, totalTokens: totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens,
+      requests: selected.length, recordedEvents };
   }
 
   recentReceipts(): NonNullable<ConsoleSnapshot["receipts"]> {

@@ -11,9 +11,10 @@ import {WorkLogEditor} from './components/WorkLogEditor';
 import {WorkPrinciplesEditor} from './components/WorkPrinciplesEditor';
 import {RoleModelEditor} from './components/RoleModelEditor';
 import {TeamModelEditor} from './components/TeamModelEditor';
+import {UsageStats} from './components/UsageStats';
 import {ModelCatalogEditor} from './components/ModelCatalogEditor';
 import {SecretEditor} from './components/SecretEditor';
-import {RiCpuLine, RiGitBranchLine, RiRobot2Line, RiCalendarCheckLine, RiFileTextLine, RiKey2Line, RiServerLine, RiCloseLine} from '@remixicon/react';
+import {RiCpuLine, RiGitBranchLine, RiRobot2Line, RiCalendarCheckLine, RiFileTextLine, RiKey2Line, RiServerLine, RiBarChart2Line, RiCloseLine} from '@remixicon/react';
 import './styles/settings-workspace.css';
 
 const sections = [
@@ -24,6 +25,7 @@ const sections = [
  {id:'worklog',label:'工作日志',icon:RiCalendarCheckLine},
  {id:'credentials',label:'访问凭据',icon:RiKey2Line},
  {id:'deployment',label:'部署信息',icon:RiServerLine},
+ {id:'usage',label:'用量统计',icon:RiBarChart2Line},
 ] as const;
 type Section = typeof sections[number]['id'];
 const roleOrder = {router:0, task:1, review:2};
@@ -102,6 +104,7 @@ export default function SettingsPage({onClose,registerClose}:{onClose?:()=>void;
       <SecretEditor key={`github-${refreshKey}`} kind="github" state={query.data.secrets.github} version={query.data.version} onSaved={query.refresh} onStateChange={onRoleState}/>
      </ReadErrorVisibility></div>
      <div role="tabpanel" id="settings-panel-deployment" aria-labelledby="settings-tab-deployment" hidden={section!=='deployment'} tabIndex={0}><ReadErrorVisibility active={section==='deployment'}><DeploymentInfo active={section==='deployment'}/></ReadErrorVisibility></div>
+     <div role="tabpanel" id="settings-panel-usage" aria-labelledby="settings-tab-usage" hidden={section!=='usage'} tabIndex={0}><ReadErrorVisibility active={section==='usage'}><UsageStats active={section==='usage'}/></ReadErrorVisibility></div>
     </div>
    </div>
   </>:null}

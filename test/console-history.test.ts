@@ -6,8 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { consoleHistoryLimit } from "../src/console/history.ts";
-import { eventPageSize, type ConsoleHistoryPage, type ConsoleSnapshot } from "../src/console/index.ts";
+import { ConsoleHistory, consoleHistoryLimit } from "../src/console/history.ts";
+import { eventPageSize, type ConsoleEvent, type ConsoleHistoryPage, type ConsoleSnapshot } from "../src/console/index.ts";
 import { startService, type ServiceOptions } from "../src/service.ts";
 
 test("service restart keeps bounded console event history and a stable indexed cursor", async t => {
@@ -95,4 +95,20 @@ test("service restart keeps bounded console event history and a stable indexed c
   const nextPage = await (await fetch(service.consoleUrl + "/api/events?before=" + encodeURIComponent(firstPage.nextCursor!))).json() as ConsoleHistoryPage;
   assert.equal(nextPage.events.length, eventPageSize);
   assert.equal(nextPage.events.some(event => firstPage.events.some(item => item.id === event.id)), false);
+});
+
+
+test("token usage aggregates the selected source once per model request", () => {
+  const history = new ConsoleHistory(":memory:");
+  const event = (id: string, source: "provider" | "sdk", usage: ConsoleEvent["usage"]): ConsoleEvent => ({
+    id, kind: "model.output", label: id, at: new Date().toISOString(), requestId: "request-1", usage
+  });
+  history.append([
+    event("response", "provider", {source: "provider", inputTokens: 10, cacheReadTokens: 4, cacheWriteTokens: 2}),
+    event("output", "provider", {source: "provider", inputTokens: 10, outputTokens: 7, cacheReadTokens: 4, cacheWriteTokens: 2}),
+    event("sdk", "sdk", {source: "sdk", inputTokens: 100, outputTokens: 100})
+  ]);
+  assert.deepEqual(history.tokenUsage(), {status: "ready", basis: "retained-console-history", source: "provider",
+    inputTokens: 10, outputTokens: 7, cacheReadTokens: 4, cacheWriteTokens: 2, totalTokens: 23, requests: 1, recordedEvents: 3});
+  history.close();
 });

@@ -274,6 +274,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
     const settings = await operatorSettings.api(request);
     if (settings) return settings;
     if (path === "/settings/appearance" && method === "PUT") return ok(await appearance.save(await body()));
+    if (get && path === "/usage") return ok(history.tokenUsage());
     if (get && path === "/overview") {
       const tasks = ledger.tasks();
       const recent = tasks.toSorted((a, b) => Number(isExecuting(b)) - Number(isExecuting(a)) || latestFirst(a, b));
