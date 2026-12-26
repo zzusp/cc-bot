@@ -120,31 +120,61 @@ function loadDingTalkName(id: string) {
   }).catch(() => {}).finally(() => loadingNames.delete(id));
 }
 
-// DingTalk's dws client serializes token/bus access. Keep listener startup and
-// history recovery on the same single queue, and only start the next listener
-// after the previous one has reported ready.
+// DingTalk's DWS personal stream is shared by the account. Use one listener
+// for all configured groups and one for all configured private chats, then filter
+// messages by the subscribed conversation locally.
 const recovery = channelRecovery(service.signal, { batch: 1, spacingMs: 0 });
 const dingTalkStartupAt = Date.now();
+type DingTalkStreamKind = "group" | "direct";
+type ConfiguredDingTalkSubscription = DingTalkSubscription & { recoverFrom?: string };
+const streamConnected = new Map<DingTalkStreamKind, boolean>();
+const kindOf = (subscription: DingTalkSubscription): DingTalkStreamKind => subscription.kind === "direct" ? "direct" : "group";
+const matchingSubscriptions = (kind: DingTalkStreamKind) => subscriptions().filter(subscription =>
+  (kind === "direct" ? subscription.kind === "direct" : subscription.kind === "group"));
+const setDingTalkConnection = (kind: DingTalkStreamKind, connected: boolean) => {
+  streamConnected.set(kind, connected);
+  for (const subscription of matchingSubscriptions(kind)) connection.set(subscription, connected);
+};
+const recoveryStart = (subscription: DingTalkSubscription): number => {
+  if ("conversationId" in subscription) {
+    const deployed = ding?.subscriptions.find(row => "conversationId" in row && row.conversationId === subscription.conversationId) as ConfiguredDingTalkSubscription | undefined;
+    if (deployed?.recoverFrom) {
+      const parsed = Date.parse(deployed.recoverFrom);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    const saved = dingConfig?.rows().find(row => row.subscription.conversationId === subscription.conversationId);
+    if (saved?.savedAt) {
+      const parsed = Date.parse(saved.savedAt);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return dingTalkStartupAt;
+};
 
-async function startDingTalkListener(subscription: DingTalkSubscription, recoverFrom?: string, receiveOnly = false) {
+async function startDingTalkListener(subscription: Extract<DingTalkSubscription, { kind: "all-group" | "all-direct" }>) {
   if (!ding) return;
-  const since = recoverFrom === undefined ? dingTalkStartupAt : Date.parse(recoverFrom);
-  if (!Number.isFinite(since)) throw new Error("DingTalk recoverFrom must be a timestamp, for example 2026-01-01T12:00:00Z.");
-  const recover = "conversationId" in subscription
-    ? () => recovery.recover(() => service.channels.catchUp(ding.adapter.id, subscription.conversationId, since)) : undefined;
-  let streamConnected = false;
+  const kind: DingTalkStreamKind = subscription.kind === "all-direct" ? "direct" : "group";
+  const recover = () => recovery.recover(async () => {
+    for (const room of matchingSubscriptions(kind)) {
+      if (!("conversationId" in room)) continue;
+      await service.channels.catchUp(ding.adapter.id, room.conversationId, recoveryStart(room));
+    }
+  });
   const initialReady = Promise.withResolvers<void>();
   let reportedReady = false;
-  void ding.adapter.listen(subscription, message => { service.channels.receive(message); }, {
-    recover, exactTarget: receiveOnly, signal: service.signal,
+  void ding.adapter.listen(subscription, message => {
+    if (matchingSubscriptions(kind).some(room => "conversationId" in room && room.conversationId === message.conversationId))
+      service.channels.receive(message);
+  }, {
+    recover, exactTarget: false, signal: service.signal,
     onConnection: connected => {
-      streamConnected = connected;
-      connection.set(subscription, connected);
+      setDingTalkConnection(kind, connected);
       if (connected && !reportedReady) {
         reportedReady = true;
         initialReady.resolve();
       }
-      if (connected && "conversationId" in subscription) loadDingTalkName(subscription.conversationId);
+      if (connected) for (const room of matchingSubscriptions(kind))
+        if ("conversationId" in room) loadDingTalkName(room.conversationId);
     },
     onDisconnect: error => {
       const detail = error instanceof Error && error.message.match(/^DingTalk event connection closed: (HTTP [45]\d\d|E[A-Z]+|spawn failed|exit (?:null|\d+))$/)?.[1];
@@ -152,52 +182,18 @@ async function startDingTalkListener(subscription: DingTalkSubscription, recover
     },
     onRecoveryError: () => console.error("DingTalk history recovery failed")
   }).catch(() => { if (!service.signal.aborted) console.error("DingTalk stream stopped"); });
-  // Match dingwatch's ready gate: a failed or unavailable listener must not
-  // hold startup forever, but healthy listeners are started one at a time.
   await Promise.race([initialReady.promise, delay(60_000)]);
-  if ("conversationId" in subscription) {
-    loadDingTalkName(subscription.conversationId);
-    const adapter = ding.adapter;
-    const target = { channel: adapter.id, conversationId: subscription.conversationId };
-    const pollEvery = 15_000;
-    const started = dingTalkStartupAt;
-    let checkedThrough = started;
-    let failed = false;
-    // Independent of Router, and independent of pushes: a standalone card must also be received.
-    // Stagger rooms and keep at most one history request in flight per subscription.
-    const schedule = (delay: number) => {
-      if (service.signal.aborted) return;
-      setTimeout(() => {
-        if (service.signal.aborted) return;
-        // Let the subscription finish its initial stream connection before
-        // competing with startup for the same DWS personal-stream bus.
-        if (!streamConnected) {
-          schedule(pollEvery);
-          return;
-        }
-        void recovery.recover(async () => {
-          const through = Date.now();
-          const signal = AbortSignal.any([service.signal, AbortSignal.timeout(12_000)]);
-          await service.channels.recoverForwarded(target, Math.max(started, checkedThrough - 30_000), through, signal);
-          checkedThrough = through;
-        }).then(() => { failed = false; })
-          .catch(() => {
-            if (!service.signal.aborted && !failed) console.error("DingTalk forwarded chat recovery failed");
-            failed = true;
-          }).finally(() => schedule(pollEvery));
-      }, delay).unref();
-    };
-    schedule(3_000 + Math.floor(Math.random() * (pollEvery - 3_000)));
-  }
 }
 
-if (ding) for (const subscription of ding.subscriptions)
-  recovery.start(() => startDingTalkListener(subscription, "conversationId" in subscription ? subscription.recoverFrom : undefined));
-dingConfig?.start(row => {
+if (dingConfig) dingConfig.start(row => {
   if (row.resolvedName) conversationNames.set(row.subscription.conversationId, row.resolvedName);
-  recovery.start(() => startDingTalkListener(row.subscription, row.savedAt, true));
+  const connected = streamConnected.get(kindOf(row.subscription));
+  if (connected !== undefined) connection.set(row.subscription, connected);
 });
-
+if (ding) for (const kind of ["group", "direct"] as const) {
+  if (!matchingSubscriptions(kind).length) continue;
+  recovery.start(() => startDingTalkListener({kind: kind === "group" ? "all-group" : "all-direct"}));
+}
 console.log("CC Bot running at", service.consoleUrl);
 const close = async () => {
   if (callback) await new Promise<void>(resolveClose => callback!.close(() => resolveClose()));

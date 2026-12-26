@@ -258,10 +258,12 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const savedVersion = revisionOf(JSON.stringify([channelId, intake.pausedAt ?? null]));
       return { channelId, savedVersion, configurationSource: "runtime", type: web ? "web-console" : channelId === "dingtalk" ? "dingtalk-dws" : channelId,
         name: web ? custom[webKey] || "Web" : channelId === "dingtalk" ? "DingTalk" : channelId === "feishu" ? "Feishu" : channelId,
-        enabled: true, connected: web || runtime?.connected || undefined,
-        connectionState: intake.paused ? "paused" : web || runtime?.connected ? "ready" : runtime?.degraded ? "error" : "unknown",
+        enabled: true, connected: web ? true : runtime?.connected,
+        connectionState: intake.paused ? "paused" : web ? "ready" : runtime?.connected === true ? "ready"
+          : runtime?.connected === false ? "recovering" : runtime?.degraded ? "error" : "unknown",
         ingress: { supported: !web, available: !web, backfill: adapter.history && configuredRooms(channelId).length ? "history" : "none",
-          requestedPaused: intake.paused, state: issue ? "error" : intake.paused ? "paused" : web ? "unavailable" : "receiving",
+          requestedPaused: intake.paused, state: issue ? "error" : intake.paused ? "paused" : web ? "unavailable"
+            : runtime?.connected === false ? "recovering" : runtime?.degraded ? "error" : "receiving",
           errorCode: issue ? "CHANNEL_HISTORY_RECOVERY_FAILED" : null } };
     });
   };
