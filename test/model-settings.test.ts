@@ -7,7 +7,7 @@ import {openModelSettings} from "../src/console/model-settings.ts";
 import {createWebSettings} from "../src/console/web-settings.ts";
 import {createWebAPI} from "../src/console/web-api.ts";
 
-test("model settings persist route credentials and role assignments; activation is on restart", async t=>{
+test("model settings persist route credentials and role assignments; activation is live for new sessions", async t=>{
   const dataDir=await mkdtemp(join(tmpdir(),"cc-model-settings-"));
   t.after(()=>rm(dataDir,{recursive:true,force:true}));
   const oldKey="fixture-primary-original-key", nextKey="fixture-secondary-current-key";
@@ -27,8 +27,8 @@ test("model settings persist route credentials and role assignments; activation 
   await api("/settings/role-model",{role:"router",provider:"fixture-2",model:"fast",reasoningEffort:"low",expectedVersion:ver()});
   await assert.rejects(api("/settings/role-model",{role:"review",provider:"fixture-2",model:"fast",expectedVersion:previous}),/SETTINGS_VERSION_CONFLICT/);
   await api("/settings/role-model",{role:"review",provider:"fixture-2",model:"fast",expectedVersion:ver()});
-  assert.equal(store.forRole("control").model,"original");
-  assert.equal(web.project().roleModels.roles.find(x=>x.role==="router")?.restartRequired,true);
+  assert.equal(store.forRole("control").model,"fast");
+  assert.equal(web.project().roleModels.roles.find(x=>x.role==="router")?.restartRequired,false);
   assert.doesNotMatch(JSON.stringify(await api("/settings/model-catalog")),/fixture-(?:primary|secondary)/);
   const restarted=openModelSettings(dataDir,env);
   assert.equal(restarted.forRole("router").model,"fast");
@@ -85,7 +85,7 @@ test("adds a text and image model with custom effort from both catalog forms", a
   assert.equal(store.forRole("router").model,"cortex-cowork");
 });
 
-test("context window is saved per model and becomes the selected role's effective SDK window on restart", async t => {
+test("context window is saved per model and becomes the selected role's effective SDK window immediately", async t => {
   const dataDir=await mkdtemp(join(tmpdir(),"cc-model-context-window-"));
   t.after(()=>rm(dataDir,{recursive:true,force:true}));
   const env={CC_BOT_MODEL:"default-router",CLAUDE_CODE_AUTO_COMPACT_WINDOW:"472000"};
@@ -95,8 +95,8 @@ test("context window is saved per model and becomes the selected role's effectiv
   await store.saveRole({role:"task",provider:"claude",model:"other-model",expectedVersion:store.catalog().version});
   await edit({action:"edit",id:"default-router",model:"default-router",contextWindow:272000});
   assert.equal(store.catalog().providers[0]?.models.find(m=>m.id==="default-router")?.configuredContextWindow,272000);
-  assert.equal(store.project().model.contextWindow,472000);
-  assert.equal(store.project().restartRequired,true);
+  assert.equal(store.project().model.contextWindow,272000);
+  assert.equal(store.project().restartRequired,false);
   await assert.rejects(edit({action:"edit",id:"default-router",model:"default-router",contextWindow:0}),/SETTINGS_INPUT_INVALID/);
   assert.equal(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,"472000");
   const reopened=openModelSettings(dataDir,env);
@@ -242,7 +242,7 @@ test("feedback drafts redact upstream and bridge credentials on creation, edit a
   }
 });
 
-test("Team model profiles expose capability facts and use configured provider/model/effort on restart", async t=>{
+test("Team model profiles expose capability facts and apply configured provider/model/effort to new members", async t=>{
   const dir=await mkdtemp(join(tmpdir(),"cc-team-models-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const env={CC_BOT_MODEL:"lead-model",ANTHROPIC_BASE_URL:"https://lead.example.test",ANTHROPIC_AUTH_TOKEN:"lead-secret"};
@@ -257,9 +257,9 @@ test("Team model profiles expose capability facts and use configured provider/mo
   const res=(await web.api({path:"/settings/team-models",method:"PUT",body:async()=>({models:profiles,expectedVersion:ver()}),query:new URLSearchParams(),base:"http://localhost",sessionId:"fixture"}))?.value as any;
   assert.equal(res.ok,true);
   assert.deepEqual(res.teamModels.saved,profiles);
-  assert.equal(res.teamModels.restartRequired,true);
-  assert.deepEqual(store.forTeam(),[]);
-  assert.equal(store.project().restartRequired,true);
+  assert.equal(res.teamModels.restartRequired,false);
+  assert.equal(store.forTeam().length,2);
+  assert.equal(store.project().restartRequired,false);
   assert.doesNotMatch(JSON.stringify(store.project()),/worker-secret|lead-secret/);
   assert.deepEqual(store.catalog().providers.find(p=>p.provider==="worker")?.models[0]?.references,["team:fast","team:deep"]);
   await assert.rejects(store.saveTeamModels({models:[{...profiles[0],reasoningEffort:"medium"}],expectedVersion:ver()}),/SETTINGS_INPUT_INVALID/);
@@ -273,6 +273,6 @@ test("Team model profiles expose capability facts and use configured provider/mo
   assert.equal(restarted.forRole("work").model,"lead-model");
   assert.equal(restarted.project().restartRequired,false);
   await restarted.saveTeamModels({models:[],expectedVersion:restarted.project().modelVersion});
-  assert.equal(restarted.forTeam().length,2);
+  assert.equal(restarted.forTeam().length,0);
   assert.equal(openModelSettings(dir,env).forTeam().length,0);
 });

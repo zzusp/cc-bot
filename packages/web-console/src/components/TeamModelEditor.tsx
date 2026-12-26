@@ -44,11 +44,11 @@ export function TeamModelEditor({state,catalog,version,onSaved,onReload,reloadin
   inFlight.current=true;setBusy(true);setError('');setFeedback('');
   try{
    const chosen=normalized(draft),receipt=await api<TeamModelSaved>('/settings/team-models',{method:'PUT',body:{models:chosen,expectedVersion:draftVersion}});
-   if(receipt?.ok!==true||typeof receipt.changed!=='boolean'||!receipt.version||!receipt.teamModels||!same(receipt.teamModels.saved,chosen))throw Error('UNKNOWN_SAVE');
+   if(receipt?.ok!==true||typeof receipt.changed!=='boolean'||receipt.liveApplied!==true||!receipt.version||!receipt.teamModels||!same(receipt.teamModels.saved,chosen))throw Error('UNKNOWN_SAVE');
    const latest=await api<OperatorSettings>('/settings'),saved=latest.roleModels?.teamModels;
    if((latest.modelVersion??latest.version)!==receipt.version||!saved||!same(saved.saved,chosen))throw Error('UNKNOWN_SAVE');
    if(!mounted.current)return;pendingBase.current=draftVersion;setDraft(saved.saved);setDraftVersion(receipt.version);setDirty(false);setPendingVersion(receipt.version);
-   setFeedback(receipt.changed?'Team 模型分工已保存，正常重启后生效。':'Team 模型分工未变化。');onSaved();
+   setFeedback(receipt.changed?'Team 模型分工已保存，新建成员立即生效。':'Team 模型分工未变化。');onSaved();
   }catch(cause){if(!mounted.current)return;const rejected=cause instanceof ApiError&&cause.status===400;setLocked(!rejected);setError(rejected?errorText(cause):'无法确认保存结果，请重新读取配置后再试。');}
   finally{inFlight.current=false;if(mounted.current)setBusy(false)}
  };

@@ -95,7 +95,9 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
   const version = () => revisionOf(JSON.stringify([
     saved.version, defaultEndpoint, defaultModel, bridgeModel, bridgeModel ? bridgeURL : undefined, chatgpt?.auth.profiles()
   ]));
-  const running = structuredClone(saved);
+  // New sessions read the current runtime selections. Existing SDK sessions
+  // keep the environment they started with.
+  let running = structuredClone(saved);
   let queue = Promise.resolve();
   const auth = (p: Provider): {name: "ANTHROPIC_API_KEY" | "ANTHROPIC_AUTH_TOKEN"; value: string; source: string} | undefined => {
     if (p.api==="openai-responses") return chatgpt && {name:"ANTHROPIC_AUTH_TOKEN",value:chatgpt.token,source:p.id.startsWith("codex-")?"codex-oauth":"chatgpt-oauth"};
@@ -176,12 +178,13 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       try { await writeFile(tmp,JSON.stringify(draft),{encoding:"utf8",mode:0o600,flag:"wx"}); await rename(tmp,file); }
       finally { await unlink(tmp).catch(()=>{}); }
       saved=draft;
+      running=structuredClone(draft);
       return true;
     });
     queue=next.then(()=>{},()=>{});
     return next;
   }
-  const savedReceipt = (changed: boolean) => ({ok:true,changed,checkOnly:false,version:version(),restartRequired:restart(),liveApplied:false});
+  const savedReceipt = (changed: boolean) => ({ok:true,changed,checkOnly:false,version:version(),restartRequired:restart(),liveApplied:true});
   async function saveProvider(b: Record<string,unknown>) {
     return savedReceipt(await change(b,c=>{
       if (typeof b.provider!=="string"||!(/^[a-z][a-z0-9-]{0,63}$/).test(b.provider)) return invalid();

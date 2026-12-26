@@ -56,7 +56,7 @@ export function ModelCatalogEditor({settingsVersion,defaultProvider,onSaved,onSt
   let acknowledged=false;
   try{
    const receipt=await api<ModelCatalogSaved>('/settings/model-catalog',{method:'PUT',body});
-   if(receipt?.ok!==true||typeof receipt.changed!=='boolean'||typeof receipt.version!=='string'||typeof receipt.restartRequired!=='boolean'||receipt.liveApplied!==false)throw new Error('UNKNOWN_SAVE');
+   if(receipt?.ok!==true||typeof receipt.changed!=='boolean'||typeof receipt.version!=='string'||typeof receipt.restartRequired!=='boolean'||receipt.liveApplied!==true)throw new Error('UNKNOWN_SAVE');
    acknowledged=true;
    const latest=await api<ModelCatalog>('/settings/model-catalog');
    const entries=latest.providers.find(row=>row.provider===body.provider)?.models;
@@ -65,7 +65,7 @@ export function ModelCatalogEditor({settingsVersion,defaultProvider,onSaved,onSt
    if(latest.version!==receipt.version||!entries||(body.action==='remove'?entries.some(row=>row.id===body.id):!entry||!inputMatches||(entry.configuredName??'')!==body.name||body.contextWindow!==undefined&&(entry.configuredContextWindow??null)!==body.contextWindow||body.reasoningEfforts!==undefined&&JSON.stringify(entry.configuredReasoningEfforts??null)!==JSON.stringify(body.reasoningEfforts)||body.action==='edit'&&body.id!==body.model&&entries.some(row=>row.id===body.id)))throw new Error('UNKNOWN_SAVE');
    if(!mounted.current)return;
    setDraft(null);setPendingVersion(latest.version);setPage(0);setFilter('');
-   setFeedback(receipt.changed?`模型已${body.action==='remove'?'删除':body.action==='add'?'添加':'保存'}。正常重启后生效，不中断当前执行。`:'模型配置未变化。');
+   setFeedback(receipt.changed?`模型已${body.action==='remove'?'删除':body.action==='add'?'添加':'保存'}，新会话立即生效。`:'模型配置未变化。');
    query.refresh();onSaved();focusAdd();
   }catch(cause){
    if(!mounted.current)return;
@@ -121,6 +121,6 @@ export function ModelCatalogEditor({settingsVersion,defaultProvider,onSaved,onSt
   {(stale||locked||connectionLocked||!!pendingVersion&&!query.loading)&&<Button variant="secondary" disabled={busy||connectionBusy||query.loading} onClick={()=>{if(draft||locked||connectionDirty||connectionLocked||creating)setResetConfirmation(true);else reset()}}>核对已保存配置</Button>}
   {resetConfirmation&&<Confirm title="重新读取配置" actionLabel="替换草稿" onClose={()=>setResetConfirmation(false)} onConfirm={reset}><p>未保存的修改将被替换为已保存配置。</p></Confirm>}
   {remove&&<Confirm title="删除模型" actionLabel="确认删除" onClose={()=>setRemove(null)} onConfirm={()=>void save({action:'remove',provider:remove.provider,id:remove.entry.id,expectedVersion:remove.version,confirm:true})}><p>从 {remove.provider} 删除模型 {remove.entry.name}（{remove.entry.id}）。不会删除 API 凭据或历史任务；正常重启后不再可选。</p></Confirm>}
-  {saveConfirmation&&<Confirm title="保存模型" onClose={()=>setSaveConfirmation(null)} onConfirm={()=>void save(saveConfirmation)}><p>在 {providerId} 中{saveConfirmation.action==='add'?'添加':'保存'}模型 {saveConfirmation.model}。共用此路由现有 API 地址与凭据，不会调用模型验证。输入能力：{saveConfirmation.input?inputText(saveConfirmation.input):'跟随默认'}。正常重启后生效，不中断当前执行。</p></Confirm>}
+  {saveConfirmation&&<Confirm title="保存模型" onClose={()=>setSaveConfirmation(null)} onConfirm={()=>void save(saveConfirmation)}><p>在 {providerId} 中{saveConfirmation.action==='add'?'添加':'保存'}模型 {saveConfirmation.model}。共用此路由现有 API 地址与凭据，不会调用模型验证。输入能力：{saveConfirmation.input?inputText(saveConfirmation.input):'跟随默认'}。新会话立即生效，不中断当前执行。</p></Confirm>}
  </section>;
 }
