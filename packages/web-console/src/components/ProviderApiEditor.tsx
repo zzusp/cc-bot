@@ -31,12 +31,12 @@ export function ProviderApiEditor({provider,version,onSaved,onStateChange,disabl
   if(inFlight.current||blocked)return;inFlight.current=true;setBusy(true);setError('');setFeedback('');let acknowledged=false;
   try{
    const receipt=await api<ModelCatalogSaved>('/settings/provider',{method:'PUT',body:snapshot.body});
-   if(receipt?.ok!==true||typeof receipt.changed!=='boolean'||typeof receipt.version!=='string'||typeof receipt.restartRequired!=='boolean'||receipt.liveApplied!==false)throw new Error('UNKNOWN_SAVE');acknowledged=true;
+   if(receipt?.ok!==true||typeof receipt.changed!=='boolean'||typeof receipt.version!=='string'||typeof receipt.restartRequired!=='boolean'||receipt.liveApplied!==true)throw new Error('UNKNOWN_SAVE');acknowledged=true;
    const latest=await api<ModelCatalog>('/settings/model-catalog'),saved=latest.providers.find(row=>row.provider===snapshot.body.provider);
    const expectedURL=snapshot.body.baseURL?new URL(snapshot.body.baseURL).href.replace(/\/$/,''):'';
    if(latest.version!==receipt.version||!saved||snapshot.body.api!==undefined&&selectedApi(saved)!==snapshot.body.api||snapshot.body.baseURL!==undefined&&saved.baseURL!==expectedURL||creating&&!saved.models.some(row=>row.id===snapshot.body.model))throw new Error('UNKNOWN_SAVE');
    if(!mounted.current)return;
-   pendingVersion.current=latest.version;setDirty(false);setDraftVersion(latest.version);setBase({...snapshot.draft,api:selectedApi(saved),baseURL:saved.baseURL});setDraft({...snapshot.draft,api:selectedApi(saved),baseURL:saved.baseURL});setFeedback(receipt.changed?(receipt.restartRequired?'API 配置已保存，正常重启后生效。':'API 配置已保存。'):'API 配置未变化。');onSaved(creating?saved.provider:undefined);
+   pendingVersion.current=latest.version;setDirty(false);setDraftVersion(latest.version);setBase({...snapshot.draft,api:selectedApi(saved),baseURL:saved.baseURL});setDraft({...snapshot.draft,api:selectedApi(saved),baseURL:saved.baseURL});setFeedback(receipt.changed?'API 配置已保存，新会话立即生效。':'API 配置未变化。');onSaved(creating?saved.provider:undefined);
   }catch(cause){if(!mounted.current)return;const rejected=!acknowledged&&cause instanceof ApiError&&(cause.status===400||cause.status===409&&cause.code==='SETTINGS_MODEL_EXISTS');setLocked(!rejected);setError(rejected?(creating&&cause instanceof ApiError&&cause.code==='SETTINGS_MODEL_EXISTS'?'此路由标识已存在，请使用其它标识。':errorText(cause)):`${cause instanceof ApiError&&cause.code==='SETTINGS_VERSION_CONFLICT'?errorText(cause):'无法确认最新保存结果。'} 草稿已保留，不会自动重试。请重新读取路由配置并核对。`)}finally{inFlight.current=false;if(mounted.current)setBusy(false)}
  };
  return <section className="provider-api" aria-label={creating?'添加路由':'模型 API'}>
@@ -51,6 +51,6 @@ export function ProviderApiEditor({provider,version,onSaved,onStateChange,disabl
    {error&&<p id="provider-api-error" className="field-error" role="alert">{error}</p>}{feedback&&<p role="status">{feedback}</p>}
    <div className="inline-actions provider-form-actions"><Button type="submit" variant="primary" busy={busy} disabled={blocked||!creating&&!dirty}>{creating?'创建路由':'保存 API 配置'}</Button>{onCancel&&<Button disabled={busy||locked} onClick={onCancel}>取消添加路由</Button>}</div>
   </form>
-  {confirmation&&<Confirm title={creating?'创建路由':'保存 API 配置'} onClose={()=>setConfirmation(null)} onConfirm={()=>void save(confirmation)}><p>路由：{confirmation.draft.provider}。{confirmation.body.baseURL!==undefined?`地址：${confirmation.draft.baseURL||'服务商默认地址'}。`:'保留当前地址。'}{creating?'创建后需为此路由配置凭据。':'此路由的已有凭据将用于保存后的地址。'}{managed?'当前路由使用 OpenAI Chat Completions，保存偏好不会切换模型。':'正常重启后生效，不中断当前执行，不会调用模型验证。'}</p></Confirm>}
+  {confirmation&&<Confirm title={creating?'创建路由':'保存 API 配置'} onClose={()=>setConfirmation(null)} onConfirm={()=>void save(confirmation)}><p>路由：{confirmation.draft.provider}。{confirmation.body.baseURL!==undefined?`地址：${confirmation.draft.baseURL||'服务商默认地址'}。`:'保留当前地址。'}{creating?'创建后需为此路由配置凭据。':'此路由的已有凭据将用于保存后的地址。'}{managed?'当前路由使用 OpenAI Chat Completions，保存偏好不会切换模型。':'新会话立即生效，不中断当前执行，不会调用模型验证。'}</p></Confirm>}
  </section>;
 }

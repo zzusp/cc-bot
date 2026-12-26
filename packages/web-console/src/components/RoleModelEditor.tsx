@@ -27,14 +27,14 @@ export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloadin
   inFlight.current=true;setBusy(true);setError('');setFeedback('');
   try {
    const receipt=await api<RoleModelSaved>('/settings/role-model',{method:'PUT',body:{role:state.role,...draft,reasoningEffort:effort,expectedVersion:draftVersion}});
-   if(!receipt||receipt.ok!==true||typeof receipt.changed!=='boolean'||typeof receipt.version!=='string'||typeof receipt.restartRequired!=='boolean'||receipt.role?.role!==state.role||!same(receipt.role.saved,draft)||!Array.isArray(receipt.role.environmentOverrides))throw new Error('UNKNOWN_SAVE');
+   if(!receipt||receipt.ok!==true||typeof receipt.changed!=='boolean'||typeof receipt.version!=='string'||typeof receipt.restartRequired!=='boolean'||receipt.liveApplied!==true||receipt.role?.role!==state.role||!same(receipt.role.saved,draft)||!Array.isArray(receipt.role.environmentOverrides))throw new Error('UNKNOWN_SAVE');
    // A write acknowledgement alone does not prove this is still the saved version.
    const latest=await api<import('../api').OperatorSettings>('/settings');
    const saved=latest.roleModels?.roles.find(row=>row.role===state.role);
    if((latest.modelVersion??latest.version)!==receipt.version||!saved||!same(saved.saved,draft))throw new Error('UNKNOWN_SAVE');
    if(!mounted.current)return;
    pendingBaseVersion.current=draftVersion;setDirty(false);setDraftVersion(receipt.version);setPendingVersion(receipt.version);
-   setFeedback(saved.environmentError?`${label}配置已保存，但与当前环境变量不兼容。请修改或移除环境变量后再重启。`:receipt.role.environmentOverrides.length?`${label}配置已保存。环境变量仍会覆盖对应字段，请修改或移除环境变量后正常重启。`:receipt.changed?`${label}配置已保存，正常重启后生效。`:`${label}配置未变化。${saved.restartRequired?'仍需正常重启后生效。':''}`);
+   setFeedback(saved.environmentError?`${label}配置已保存，但与当前环境变量不兼容。请修改或移除环境变量。`:receipt.role.environmentOverrides.length?`${label}配置已保存。环境变量仍会覆盖对应字段，请修改或移除环境变量。`:receipt.changed?`${label}配置已保存，新会话立即生效。`:`${label}配置未变化。`);
    onSaved();
   } catch(cause) {
    if(!mounted.current)return;
@@ -76,6 +76,6 @@ export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloadin
    <Button type="submit" variant="primary" busy={busy} disabled={disabled||invalid}>{`保存${label}配置`}</Button>
    {(locked||stale)&&<Button disabled={busy||reloading} busy={reloading} onClick={onReload}>重新读取设置并替换草稿</Button>}
   </form>
-  {confirm&&<Confirm title={`保存${label}配置`} onClose={()=>setConfirm(false)} onConfirm={()=>void save()}><p>{label}将保存为 {describe(draft,catalog)}。正常重启后生效，不中断当前执行；不会调用模型验证。</p>{state.environmentOverrides.length>0&&<p>当前存在环境变量覆盖。只保存网页配置不会移除覆盖，需修改或移除环境变量。</p>}</Confirm>}
+  {confirm&&<Confirm title={`保存${label}配置`} onClose={()=>setConfirm(false)} onConfirm={()=>void save()}><p>{label}将保存为 {describe(draft,catalog)}。新会话立即生效，不中断当前执行；不会调用模型验证。</p>{state.environmentOverrides.length>0&&<p>当前存在环境变量覆盖。只保存网页配置不会移除覆盖，需修改或移除环境变量。</p>}</Confirm>}
  </section>;
 }
