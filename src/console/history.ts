@@ -3,6 +3,14 @@ import { eventPageSize, projectEvent, type ConsoleEvent, type ConsoleHistoryPage
 
 export const consoleHistoryLimit = 2_000;
 
+  const beijingOffsetMs = 8 * 60 * 60 * 1000;
+  const beijingBucketKey = (timestamp: number, unit: "hour" | "day") => {
+    const local = new Date(timestamp + beijingOffsetMs);
+    const date = local.toISOString();
+    return unit === "hour" ? date.slice(0, 13) + ":00:00+08:00" : date.slice(0, 10);
+  };
+
+
 export class ConsoleHistory {
   readonly #db: DatabaseSync;
   readonly #insert: StatementSync;
@@ -195,23 +203,23 @@ export class ConsoleHistory {
     const daily = new Map<string, number>();
     for (const row of selected) {
       const total = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens;
-      const date = new Date(row.at);
-      if (Number.isNaN(date.getTime())) continue;
-      const hour = date.toISOString().slice(0, 13) + ":00:00Z";
-      const day = date.toISOString().slice(0, 10);
+      const timestamp = Date.parse(row.at);
+      if (!Number.isFinite(timestamp)) continue;
+      const hour = beijingBucketKey(timestamp, "hour");
+      const day = beijingBucketKey(timestamp, "day");
       hourly.set(hour, (hourly.get(hour) ?? 0) + total);
       daily.set(day, (daily.get(day) ?? 0) + total);
     }
     const anchor = selected.map(row => Date.parse(row.at)).filter(Number.isFinite).reduce((max, value) => Math.max(max, value), Date.now());
     const filledBuckets = (values: Map<string, number>, count: number, unit: "hour" | "day") => {
-      const date = new Date(anchor);
+      const local = new Date(anchor + beijingOffsetMs);
       const end = unit === "hour"
-        ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours())
-        : Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+        ? Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), local.getUTCHours()) - beijingOffsetMs
+        : Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - beijingOffsetMs;
       const step = unit === "hour" ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
       return Array.from({length: count}, (_, index) => {
-        const at = new Date(end - (count - index - 1) * step);
-        const key = unit === "hour" ? at.toISOString().slice(0, 13) + ":00:00Z" : at.toISOString().slice(0, 10);
+        const timestamp = end - (count - index - 1) * step;
+        const key = beijingBucketKey(timestamp, unit);
         return {at: key, tokens: values.get(key) ?? 0};
       });
     };

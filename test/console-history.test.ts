@@ -112,7 +112,7 @@ test("token usage aggregates the selected source once per model request", () => 
   assert.deepEqual({...usage, hourly: undefined, daily: undefined}, {status: "ready", basis: "retained-console-history", source: "provider",
     inputTokens: 10, outputTokens: 7, cacheReadTokens: 4, cacheWriteTokens: 2, totalTokens: 23, requests: 1, recordedEvents: 3,
     hourly: undefined, daily: undefined});
-  assert.deepEqual(usage.hourly.find(item => item.at === "2026-12-26T06:00:00Z"), {at: "2026-12-26T06:00:00Z", tokens: 23});
+  assert.deepEqual(usage.hourly.find(item => item.at === "2026-12-26T14:00:00+08:00"), {at: "2026-12-26T14:00:00+08:00", tokens: 23});
   assert.deepEqual(usage.daily.find(item => item.at === "2026-12-26"), {at: "2026-12-26", tokens: 23});
   assert.equal(usage.hourly.length, 24);
   assert.equal(usage.daily.length, 7);
