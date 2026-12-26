@@ -260,12 +260,7 @@
 .usage-total strong { color:var(--board-text); font-size:42px; font-weight:700; letter-spacing:-.045em; line-height:1; font-variant-numeric:tabular-nums; }
 .usage-total .usage-total-unit { padding-bottom:3px; font-size:11px; }
 .usage-stats-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
-.usage-stat { position:relative; min-width:0; padding:13px 14px 14px; border:1px solid var(--board-border); border-radius:12px; background:var(--board-panel); overflow:hidden; }
-.usage-stat::before { content:""; position:absolute; inset:0 auto 0 0; width:3px; background:var(--board-primary); opacity:.8; }
-.usage-stat-input::before { background:#6c63ff; }
-.usage-stat-output::before { background:#1aa179; }
-.usage-stat-cache-read::before { background:#d68b00; }
-.usage-stat-cache-write::before { background:#df5b75; }
+.usage-stat { min-width:0; padding:13px 14px 14px; border:1px solid var(--board-border); border-radius:12px; background:var(--board-panel); }
 .usage-stat span { display:block; color:var(--board-muted); font-size:11px; }
 .usage-stat strong { display:block; margin-top:8px; color:var(--board-text); font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .usage-chart-heading { display:flex; align-items:center; justify-content:space-between; margin-top:26px; color:var(--board-text); font-size:13px; font-weight:600; }
@@ -276,7 +271,7 @@
 .usage-chart-switch button { border:0; border-radius:6px; background:transparent; color:var(--board-muted); cursor:pointer; font:inherit; font-size:11px; padding:5px 11px; transition:background .15s,color .15s; }
 .usage-chart-switch button:hover { color:var(--board-text); }
 .usage-chart-switch button[aria-selected=true] { background:var(--board-surface); color:var(--board-text); box-shadow:0 1px 3px #00000010; }
-.usage-chart { position:relative; height:190px; margin-top:12px; padding:14px 4px 0; border-bottom:1px solid var(--board-border); background:repeating-linear-gradient(to bottom,transparent 0,transparent 43px,color-mix(in srgb,var(--board-border) 65%,transparent) 44px); overflow-x:auto; }
+.usage-chart { position:relative; height:190px; margin-top:12px; padding:14px 4px 0; border-bottom:1px solid var(--board-border); background:repeating-linear-gradient(to bottom,transparent 0,transparent 43px,color-mix(in srgb,var(--board-border) 65%,transparent) 44px); overflow-x:auto; overflow-y:hidden; }
 .usage-chart-plot { display:flex; align-items:end; gap:7px; height:100%; min-width:100%; }
 .usage-chart-column { display:flex; flex:1 0 20px; min-width:20px; height:100%; flex-direction:column; align-items:center; justify-content:end; gap:7px; }
 .usage-chart-bar-wrap { display:flex; align-items:end; justify-content:center; width:100%; height:calc(100% - 18px); }
