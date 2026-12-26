@@ -183,7 +183,7 @@ test("model role selection keeps OAuth credentials outside SDK and browser",asyn
  await settings.saveCatalog({action:"edit",provider,id:"gpt-fixture",model:"gpt-fixture",reasoningEfforts:{low:"low"},expectedVersion:settings.catalog().version});
  assert.deepEqual(settings.catalog().providers.find(p=>p.provider===provider)!.models[0].reasoningEfforts,["low"]);
  await settings.saveRole({role:"task",provider,model:"gpt-fixture",reasoningEffort:"low",expectedVersion:settings.catalog().version});
- assert.equal(settings.forRole("work").model,"existing");
+ assert.equal(settings.forRole("work").model,"gpt-fixture");
  settings=openModelSettings(data,env,undefined,{auth,...bridge});
  assert.equal(settings.forRole("router").env?.ANTHROPIC_API_KEY,"existing-api-key");
  team=settings.forTeam();assert.deepEqual(team[0]?.reasoningEfforts,["low"]);assert.equal(team[0]?.effort,"low");
