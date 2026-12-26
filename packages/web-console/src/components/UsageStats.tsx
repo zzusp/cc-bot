@@ -11,11 +11,16 @@ const formatCompact=(value:number)=>{
 };
 const formatFull=(value:number)=>new Intl.NumberFormat('zh-CN').format(value);
 const label=(at:string,mode:'hourly'|'daily')=>mode==='hourly'?at.slice(11,16):at.slice(5,10);
+const tooltipLabel=(at:string,mode:'hourly'|'daily')=>mode==='hourly'?`${at.slice(0,10).replace(/-/g,'/')} ${at.slice(11,16)}`:at.slice(0,10).replace(/-/g,'/');
+const showAxisLabel=(index:number,mode:'hourly'|'daily')=>mode==='daily'||index%2===1;
 
 function UsageChart({data,mode}:{data:{at:string;tokens:number}[];mode:'hourly'|'daily'}){
  const max=Math.max(1,...data.map(item=>item.tokens));
- return <div className="usage-chart" aria-label={mode==='hourly'?'小时用量':'每日用量'}>
-  {data.length?<div className="usage-chart-plot">{data.map(item=><div className="usage-chart-column" key={item.at} title={`${label(item.at,mode)}  ${formatFull(item.tokens)} tokens`}><div className="usage-chart-bar-wrap"><div className="usage-chart-bar" style={{height:`${Math.max(4,item.tokens/max*100)}%`}}/></div><span>{label(item.at,mode)}</span></div>)}</div>:<span className="usage-chart-empty">暂无数据</span>}
+ const [hoveredAt,setHoveredAt]=useState<string|null>(null);
+ const hovered=data.find(item=>item.at===hoveredAt);
+ const hoveredIndex=hovered?data.indexOf(hovered):-1;
+ return <div className="usage-chart" aria-label={mode==='hourly'?'\u5c0f\u65f6\u7528\u91cf':'\u6bcf\u65e5\u7528\u91cf'}>
+  {data.length?<><div className="usage-chart-plot">{data.map(item=><div className="usage-chart-column" key={item.at} tabIndex={0} aria-label={`${tooltipLabel(item.at,mode)}，${formatFull(item.tokens)} tokens`} onMouseEnter={()=>setHoveredAt(item.at)} onMouseLeave={()=>setHoveredAt(null)} onFocus={()=>setHoveredAt(item.at)} onBlur={()=>setHoveredAt(null)}><div className="usage-chart-bar-wrap"><div className="usage-chart-bar" style={{height:`${Math.max(4,item.tokens/max*100)}%`}}/></div><span className={showAxisLabel(data.indexOf(item),mode)?undefined:'is-label-hidden'}>{label(item.at,mode)}</span></div>)}</div>{hovered&&<div className="usage-chart-tooltip" role="tooltip" style={{left:`clamp(84px,${(hoveredIndex+.5)/data.length*100}%,calc(100% - 84px))`}}><strong>{tooltipLabel(hovered.at,mode)}</strong><span><i/>Tokens <b>{formatFull(hovered.tokens)}</b></span></div>}</>:<span className="usage-chart-empty">\u6682\u65e0\u6570\u636e</span>}
  </div>;
 }
 
