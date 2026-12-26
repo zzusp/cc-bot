@@ -202,11 +202,22 @@ export class ConsoleHistory {
       hourly.set(hour, (hourly.get(hour) ?? 0) + total);
       daily.set(day, (daily.get(day) ?? 0) + total);
     }
-    const buckets = (values: Map<string, number>, limit: number) => [...values].sort(([a], [b]) => a.localeCompare(b))
-      .slice(-limit).map(([at, tokens]) => ({at, tokens}));
+    const anchor = selected.map(row => Date.parse(row.at)).filter(Number.isFinite).reduce((max, value) => Math.max(max, value), Date.now());
+    const filledBuckets = (values: Map<string, number>, count: number, unit: "hour" | "day") => {
+      const date = new Date(anchor);
+      const end = unit === "hour"
+        ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours())
+        : Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+      const step = unit === "hour" ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+      return Array.from({length: count}, (_, index) => {
+        const at = new Date(end - (count - index - 1) * step);
+        const key = unit === "hour" ? at.toISOString().slice(0, 13) + ":00:00Z" : at.toISOString().slice(0, 10);
+        return {at: key, tokens: values.get(key) ?? 0};
+      });
+    };
     return { status: "ready" as const, basis: "retained-console-history" as const, source,
       ...totals, totalTokens: totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens,
-      requests: selected.length, recordedEvents, hourly: buckets(hourly, 24), daily: buckets(daily, 30) };
+      requests: selected.length, recordedEvents, hourly: filledBuckets(hourly, 24, "hour"), daily: filledBuckets(daily, 7, "day") };
   }
 
   recentReceipts(): NonNullable<ConsoleSnapshot["receipts"]> {
