@@ -58,11 +58,31 @@ const service = await startService({
 
 if (channelExtension) channelExtension.attach(service);
 
+if (feishu && (feishuConfig?.websocket || env.CC_FEISHU_WEBHOOK_PORT)) {
+  // A merge_forward can arrive without a push, or before its children are readable.
+  const since = Date.now(), checked = new Map<string, number>();
+  const poll = async () => {
+    for (const id of feishu.roomIds) {
+      if (service.signal.aborted) return;
+      const through = Date.now();
+      try {
+        await service.channels.recoverForwarded(feishu.address(id),
+          Math.max(since, (checked.get(id) ?? since) - 60_000), through, service.signal);
+        checked.set(id, through);
+      } catch {
+        if (!service.signal.aborted) console.error("Feishu forwarded message recovery failed");
+      }
+    }
+    if (!service.signal.aborted) setTimeout(poll, 30_000).unref();
+  };
+  setTimeout(poll, 30_000).unref();
+}
+
 let callback: Server | undefined;
 if (feishu && feishuConfig?.websocket) {
   const { listenFeishu } = await import("./channels/feishu-websocket.ts");
   feishuStatus = listenFeishu({ appId: env.CC_FEISHU_APP_ID!, appSecret: env.CC_FEISHU_APP_SECRET! },
-    feishu, message => { service.channels.receive(message); }, service.signal);
+    feishu, message => { service.channels.receive(message); }, service.signal, service.channels);
 } else if (feishu && env.CC_FEISHU_WEBHOOK_PORT) {
   callback = createServer(async (request, response) => {
     if (request.method !== "POST" || request.url !== "/feishu/events") {

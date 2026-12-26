@@ -22,6 +22,9 @@ const removalError = (error: unknown) => {
     CHANNEL_RECONFIGURING: '渠道正在处理另一项配置变更，本次没有删除。请等处理结束后重新核对。',
     CHANNEL_LIVE_LIFECYCLE_UNSUPPORTED: '此渠道暂不支持安全停止并删除，系统没有强制移除。请按渠道运维说明处理。',
     CHANNEL_CONFIGURATION_UNAVAILABLE: '当前运行版本尚不支持删除渠道，未提交删除。请先更新支持此功能的版本。',
+    FEISHU_VERSION_CONFLICT: '飞书渠道已变化，请刷新后重新确认。',
+    FEISHU_FALLBACK_IN_USE: '此会话正在用作兜底，请先取消或更换兜底渠道。',
+    FEISHU_NOT_FOUND: '飞书渠道已移除或由部署管理，请刷新列表。',
     CHANNEL_DELETE_CONFIRMATION_REQUIRED: '删除需要再次确认，未执行本次请求。',
     CHANNEL_DELETE_REQUEST_INVALID: '删除请求未被接纳，请刷新渠道信息后重新确认。',
   };
@@ -94,7 +97,7 @@ export function ChannelRemovalDialog({ request, onDismiss, onChanged, focusAfter
         typeof result.restartRequired !== 'boolean' || typeof result.liveApplied !== 'boolean') throw new ApiError(502, 'INVALID_RESPONSE');
       unresolved.current.delete(draft.channelId); removed.current = true; setOpen(false);
       onChanged(result.restartRequired ? `「${draft.name}」的配置已删除，当前接入需正常重启后停止。`
-        : `「${draft.name}」的渠道配置已删除。${draft.type === 'dingtalk-dws' ? '会话和任务历史仍保留。' : '插件自身清理遵循其生命周期说明。'}`);
+        : `「${draft.name}」的渠道配置已删除。${draft.type === 'feishu' ? '消息、任务和回执仍保留。' : draft.type === 'dingtalk-dws' ? '会话和任务历史仍保留。' : '插件自身清理遵循其生命周期说明。'}`);
     } catch (cause) {
       if (!live.current) return;
       setError(cause);
@@ -113,8 +116,8 @@ export function ChannelRemovalDialog({ request, onDismiss, onChanged, focusAfter
       <IconButton label="关闭删除确认" disabled={!!busy} onClick={close}><RiCloseLine size={19} /></IconButton></header>
     {draft && <div className="channel-delete-body">
       <p id={`${id}-impact`}>将移除「<strong>{draft.name}</strong>」的渠道配置，重新接入需要重新添加。</p>
-      <p className="muted">运行中的接入会先尝试安全停止；无法立即应用时，需按结果提示正常重启。{draft.type === 'dingtalk-dws' ? '会话、任务和历史记录不会随配置删除，也不会注销钉钉账号。' : '本操作不主动清理历史记录；插件自身的清理行为遵循该插件说明。'}</p>
-      <p className="muted">存在未完成任务或发送结果待核实时，系统会阻止删除。</p>
+      <p className="muted">运行中的接入会先尝试安全停止；无法立即应用时，需按结果提示正常重启。{draft.type === 'feishu' ? '仅移除此会话的订阅并关闭外发。消息、任务和回执会保留，后续消息进入待收录列表。' : draft.type === 'dingtalk-dws' ? '会话、任务和历史记录不会随配置删除，也不会注销钉钉账号。' : '本操作不主动清理历史记录；插件自身的清理行为遵循该插件说明。'}</p>
+      <p className="muted">{draft.type === 'feishu' ? '若当前渠道是兜底会话，请先切换或取消兜底。删除后，已排队但尚未交办的消息仅保留历史。' : '存在未完成任务或发送结果待核实时，系统会阻止删除。'}</p>
       {error != null && <Notice error={error} message={draft.uncertain ? '删除结果尚未确认，不能重复提交。' : removalError(error)} />}
       {(feedback || draft.uncertain) && <p className="channel-create-feedback" role="status">{feedback || '此渠道有尚未确认的删除请求。请只读核对结果，不要重复删除。'}</p>}
       {!/^[a-f0-9]{64}$/.test(draft.expectedVersion) && <p className="field-help">缺少有效配置版本，暂时不能删除。请取消后刷新列表。</p>}

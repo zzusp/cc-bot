@@ -175,7 +175,7 @@ test("operator resume retrieves missed callbacks only for configured Feishu room
 
     assert.equal((await run("resume")).paused, false);
     assert.equal(store.message("feishu", "room-a", "delivered-in-room-a")?.message.occurredAt, live.occurredAt);
-    assert.equal(store.message("feishu", "room-b", "delivered-in-room-b")?.message.origin, "history");
+    assert.equal(store.message("feishu-room-b", "room-b", "delivered-in-room-b")?.message.origin, "history");
     assert.equal(store.pendingCount(), 3);
     const calledRooms = () => readFile(calls, "utf8").then(raw => raw.trim().split("\n").map(line => JSON.parse(line) as string).sort());
     assert.deepEqual(await calledRooms(), ["room-a", "room-a", "room-b", "room-b"]);

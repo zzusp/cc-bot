@@ -20,9 +20,10 @@ if (!command || command === "--help") {
     let result;
     if (command === "resume") {
       const config = channel === "dingtalk" ? configuredDingTalk(process.env)
-        : channel === "feishu" ? configuredFeishu(process.env) : undefined;
+        : configuredFeishu(process.env);
+      const scoped = config && "binding" in config.adapter && config.adapter.binding(channel);
       const gateway = new ChannelGateway({ store, adapters: config ? [config.adapter] : [] });
-      result = await gateway.resumeIntake(channel, config?.rooms ?? []);
+      result = await gateway.resumeIntake(channel, scoped ? [scoped] : channel === config?.adapter.id ? config.rooms : []);
     } else {
       result = command === "pause" ? store.pauseIntake(channel) : store.intake(channel);
     }

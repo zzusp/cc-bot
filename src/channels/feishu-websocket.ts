@@ -1,4 +1,6 @@
 import { EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
+import { channelRecovery } from "./recovery.ts";
+import type { ChannelGateway } from "./gateway.ts";
 import { fields } from "./values.ts";
 import type { FeishuChannel } from "./feishu.ts";
 import type { InboundMessage } from "./types.ts";
@@ -31,8 +33,28 @@ export function feishuDispatcher(adapter: FeishuChannel, receive: Receive) {
 }
 
 export function listenFeishu(credentials: { appId: string; appSecret: string }, adapter: FeishuChannel,
-  receive: Receive, signal: AbortSignal) {
-  const ready = () => console.log("Feishu WebSocket connected");
+  receive: Receive, signal: AbortSignal, gateway?: Pick<ChannelGateway,"catchUp">) {
+  const startedAt = Date.now();
+  const recovery = channelRecovery(signal);
+  const ready = async () => {
+    if (signal.aborted) return;
+    console.log("Feishu WebSocket connected");
+    if (!gateway) return;
+    const through = Date.now();
+    // Snapshot current bindings on each connection. One failed chat must not skip the others.
+    for (const id of adapter.roomIds) {
+      if (signal.aborted) return;
+      const since = adapter.rooms?.rows().find(r => r.conversationId === id)?.subscribedAt ?? startedAt;
+      try {
+        await recovery.recover(() => gateway.catchUp(adapter.address(id).channel, id, since, through));
+        adapter.recoveryFailures.delete(id);
+      } catch {
+        if (signal.aborted) return;
+        adapter.recoveryFailures.add(id);
+        console.error("Feishu history recovery failed");
+      }
+    }
+  };
   const client = new WSClient({
     ...credentials, loggerLevel: LoggerLevel.error, onReady: ready, onReconnected: ready,
     onReconnecting: () => console.warn("Feishu WebSocket reconnecting"),

@@ -1,3 +1,4 @@
+import { FeishuChannel } from "./feishu.ts";
 import { resolve } from "node:path";
 import { attachmentKey, hasMaterial, writeMaterial } from "./material.ts";
 import { echoReceiptWindowMs, type ChannelStore } from "./store.ts";
@@ -9,6 +10,7 @@ import type {
 
 export class ChannelGateway {
   readonly store: ChannelStore;
+  readonly #feishu?: FeishuChannel;
   readonly #adapters: Map<string, ChannelAdapter>;
   readonly #onInboxAdded?: () => void;
   readonly #signal?: AbortSignal;
@@ -21,28 +23,60 @@ export class ChannelGateway {
   }) {
     this.store = store;
     this.#adapters = new Map(adapters.map(a => [a.id, a]));
+    this.#feishu = adapters.find((a): a is FeishuChannel => a instanceof FeishuChannel && a.id === "feishu");
+    if (this.#feishu) {
+      store.feishu = this.#feishu;
+      for (const {chatId,peerId} of store.feishuPeers()) this.#feishu.observePeer(chatId,peerId);
+    }
     this.#onInboxAdded = onInboxAdded;
     this.#signal = signal;
     this.#echoChannels = adapters.filter(adapter => adapter.verifyOwnMessage).map(adapter => adapter.id);
   }
 
-  hasAdapter(id: string): boolean { return this.#adapters.has(id); }
+  isFeishu(channel: string) {
+    return channel === "feishu" || !!this.#feishu?.binding(channel);
+  }
+
+  // Resolve web-created channels live, without opening additional SDK connections.
+  #find(channel: string, conversationId?: string): ChannelAdapter | undefined {
+    const adapter = this.#adapters.get(channel) ?? (this.#feishu?.binding(channel) ? this.#feishu : undefined);
+    if (adapter instanceof FeishuChannel && conversationId && !adapter.matches(channel,conversationId)) return;
+    return adapter;
+  }
+
+  destination(channel: string, conversationId: string) {
+    const a = this.#find(channel,conversationId);
+    return a instanceof FeishuChannel ? a.address(conversationId) : {channel,conversationId};
+  }
+
+  hasAdapter(id: string): boolean { return !!this.#find(id); }
 
   fileTarget({channel, conversationId}: InboundMessage) {
-    const adapter = this.#adapters.get(channel);
+    const adapter = this.#find(channel,conversationId);
     return adapter?.fileTarget ? adapter.fileTarget(conversationId) : adapter && {};
   }
 
-  isLocalOnly(id: string): boolean { return this.#adapters.get(id)?.localOnly === true; }
+  isLocalOnly(id: string): boolean { return this.#find(id)?.localOnly === true; }
 
-  isReceiveOnly(id: string): boolean { const adapter=this.#adapters.get(id); return !!adapter && !adapter.send && !adapter.localOnly; }
+  isReceiveOnly(id: string): boolean { const adapter=this.#find(id); return !!adapter && !adapter.send && !adapter.localOnly; }
 
   usesPlatformReplies(id: string): boolean { return this.isReceiveOnly(id) || this.isLocalOnly(id); }
 
-  outboundChannelIds(): string[] { return [...this.#adapters.values()].filter(adapter => adapter.send && !adapter.localOnly).map(adapter => adapter.id); }
+  outboundChannelIds(): string[] {
+    const ids = [...this.#adapters.values()].filter(adapter => adapter.send && !adapter.localOnly).map(adapter => adapter.id);
+    if (this.#feishu) ids.push(...this.#feishu.channelIds);
+    return [...new Set(ids)];
+  }
+
+  conversationType(channel: string, id: string) {
+    ({channel,conversationId:id} = this.destination(channel,id));
+    const configured = this.#find(channel,id)?.configuredConversationType?.(id);
+    const observed = this.store.conversationType(channel, id);
+    return observed === "chat-room" ? observed : configured ?? observed;
+  }
 
   allowsOutboundConversation(channel: string, conversationId: string): boolean {
-    const adapter = this.#adapters.get(channel);
+    const adapter = this.#find(channel,conversationId);
     return !!adapter?.send && !adapter.localOnly && (adapter.allowsOutboundConversation?.(conversationId) ?? true);
   }
 
@@ -51,13 +85,17 @@ export class ChannelGateway {
   }
 
   #adapter(id: string): ChannelAdapter {
-    const adapter = this.#adapters.get(id);
+    const adapter = this.#find(id);
     if (!adapter) throw new Error(`Channel not configured: ${id}`);
     return adapter;
   }
 
   receive(message: InboundMessage, receivedAt?: number): boolean {
-    const added = this.store.receive(message, receivedAt);
+    const owner = this.#find(message.channel,message.conversationId);
+    if (!owner && this.isFeishu(message.channel)) return false;
+    if (owner instanceof FeishuChannel) message = {...message,...owner.address(message.conversationId)};
+    const archiveOnly = this.#find(message.channel)?.subscribed?.(message.conversationId, message.occurredAt) === false;
+    const added = this.store.receive(message, receivedAt, archiveOnly);
     if (added) {
       if (message.origin && message.kind === "message" && (message.fromChannelAccount || message.sharedDws || !message.senderId)) this.#verifyPendingEchoes();
       this.#onInboxAdded?.();
@@ -69,7 +107,7 @@ export class ChannelGateway {
     const limit = 15 - this.#echoChecks.size;
     if (!this.#echoChannels.length || this.#signal?.aborted || limit <= 0) return;
     for (const { sequence, message } of this.store.pendingEchoChecks(this.#echoChannels, [...this.#echoChecks], limit)) {
-      const adapter = this.#adapters.get(message.channel)!;
+      const adapter = this.#find(message.channel)!;
       this.#echoChecks.add(sequence);
       void adapter.verifyOwnMessage!(message, this.#signal).catch(() => undefined).then(verified => {
         if (!this.#signal?.aborted) this.store.finishEchoCheck(sequence, verified);
@@ -88,6 +126,11 @@ export class ChannelGateway {
 
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     const adapter = this.#adapter(intent.channel);
+    if (this.isFeishu(intent.channel)) {
+      if (!this.#find(intent.channel,intent.conversationId))
+        return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"failed",reason:"channel-target-mismatch"};
+      intent = {...intent,...this.destination(intent.channel,intent.conversationId)};
+    }
     const { id, channel, conversationId, replySourceId } = intent;
     if (adapter.localOnly) {
       const local={id,channel,conversationId,localOnly:true as const};
@@ -114,7 +157,8 @@ export class ChannelGateway {
     const uncertain: DeliveryReceipt = { id, channel, conversationId, state: "unknown", ...source };
     if (!this.store.reserve({ ...uncertain, ...(echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) })) {
       const prior = this.store.receipt(id)!;
-      if (prior.channel !== channel || prior.conversationId !== conversationId) {
+      const previous = this.destination(prior.channel,prior.conversationId);
+      if (previous.channel !== channel || previous.conversationId !== conversationId) {
         throw new Error("Delivery ID already belongs to another destination");
       }
       return prior;
@@ -135,7 +179,7 @@ export class ChannelGateway {
     const prior = this.store.receipt(id);
     if (!prior) return undefined;
     if (signal?.aborted || (prior.state !== "pending" && prior.state !== "unknown")) return prior;
-    const adapter = this.#adapters.get(prior.channel);
+    const adapter = this.#find(prior.channel);
     if (!adapter?.status || !prior.providerId) return prior;
     const observed = await adapter.status(prior, signal).catch(() => prior);
     const current = this.store.receipt(id);
@@ -161,18 +205,19 @@ export class ChannelGateway {
   }
 
   privateRecipient(channel: string, recipientId: string, preferredConversationId: string): AssistanceRecipient | undefined {
-    const target = this.#adapters.get(channel)?.privateRecipient?.(recipientId, preferredConversationId);
-    return target?.channel === channel && target.recipientId === recipientId && target.conversationId ? target : undefined;
+    const target = this.#find(channel)?.privateRecipient?.(recipientId, preferredConversationId);
+    return target && (target.channel === channel || this.isFeishu(channel) && this.#feishu?.binding(target.channel) === target.conversationId) && target.recipientId === recipientId && target.conversationId ? target : undefined;
   }
 
   async resolveDirectAssistanceRecipient(channel: string, name: string, observedPeerId?: string): Promise<AssistanceRecipient | undefined> {
-    const target = await this.#adapters.get(channel)?.resolveDirectAssistanceRecipient?.(name, this.#signal, observedPeerId);
-    return target?.channel === channel && target.conversationId.trim() && target.recipientId.trim() &&
+    const target = await this.#find(channel)?.resolveDirectAssistanceRecipient?.(name, this.#signal, observedPeerId);
+    return target && (target.channel === channel || channel === "feishu" && this.#feishu?.binding(target.channel) === target.conversationId) && target.conversationId.trim() && target.recipientId.trim() &&
       (!observedPeerId || observedPeerId === target.recipientId) ? target : undefined;
   }
 
   async readMessage(ref: Destination & {messageId: string}): Promise<InboundMessage | undefined> {
-    const row = await this.#adapters.get(ref.channel)?.readMessage?.(ref);
+    ref = {...ref,...this.destination(ref.channel,ref.conversationId)};
+    const row = await this.#find(ref.channel,ref.conversationId)?.readMessage?.(ref);
     return row?.kind === "message" && row.channel === ref.channel && row.conversationId === ref.conversationId &&
       row.messageId === ref.messageId ? this.#historyMessage(row) : undefined;
   }
@@ -184,7 +229,7 @@ export class ChannelGateway {
       return row;
     }
     if (this.store.ownMessage(row)) return { ...row, own: true };
-    const adapter = this.#adapters.get(row.channel);
+    const adapter = this.#find(row.channel);
     if (!row.sharedDws && !row.fromChannelAccount && (row.senderId || row.channel !== "dingtalk")) return row;
     const stored = this.store.message(row.channel, row.conversationId, row.messageId)?.message;
     if (stored?.verifiedInbound && stored.senderId === row.senderId) return { ...row, sharedDws: stored.sharedDws, fromChannelAccount: stored.fromChannelAccount };
@@ -196,7 +241,7 @@ export class ChannelGateway {
   }
 
   async readHistory({ channel, conversationId }: Destination, from: number, to: number): Promise<InboundMessage[] | undefined> {
-    const rows = await this.#adapters.get(channel)?.history?.(conversationId, from, to);
+    const rows = await this.#find(channel,conversationId)?.history?.(conversationId, from, to);
     if (!rows) return;
     const result: InboundMessage[] = [];
     for (const row of rows) {
@@ -208,11 +253,13 @@ export class ChannelGateway {
   }
 
   async catchUp(channel: string, conversationId: string, initialFrom: number, through = Date.now()): Promise<number> {
-    const adapter = this.#adapter(channel);
-    if (!adapter.history) return 0;
+    ({channel,conversationId} = this.destination(channel,conversationId));
+    const adapter = this.#find(channel,conversationId);
+    if (!adapter?.history) return 0;
     const from = this.store.recoveredThrough(channel, conversationId) ?? initialFrom;
     if (through <= from) return 0;
     const messages = await adapter.history(conversationId, from, through);
+    if (adapter instanceof FeishuChannel && (!adapter.subscribed(conversationId) || !adapter.matches(channel,conversationId))) return 0;
     const added = this.store.recovered(channel, conversationId, through, messages);
     if (added) this.#onInboxAdded?.();
     return added;
@@ -221,7 +268,8 @@ export class ChannelGateway {
   // Some provider message types can appear in chat history without a push event.
   // Insert the original card through normal ingress without moving the general recovery cursor.
   async recoverForwarded({ channel, conversationId }: Destination, from: number, through: number, signal?: AbortSignal): Promise<number> {
-    const adapter = this.#adapters.get(channel);
+    ({channel,conversationId} = this.destination(channel,conversationId));
+    const adapter = this.#find(channel,conversationId);
     if (!adapter?.history || through <= from || signal?.aborted) return 0;
     const messages = await adapter.history(conversationId, from, through, signal);
     if (signal?.aborted) return 0;
@@ -236,9 +284,22 @@ export class ChannelGateway {
   }
 
   async resumeIntake(channel: string, rooms: readonly string[], through = Date.now()) {
+    const bound = this.#feishu?.binding(channel);
+    if (bound && rooms.some(room => room !== bound)) throw Error("Feishu recovery target mismatch");
     const configured = [...new Set(rooms)];
     const intake = this.store.resumeIntake(channel, configured);
-    const recovered = await Promise.allSettled(configured.map(room => this.catchUp(channel, room, through, through)));
+    const recovered = await Promise.allSettled(configured.map(async room => {
+      if (!this.#feishu || !this.isFeishu(channel)) return this.catchUp(channel,room,through,through);
+      try {
+        const since = this.#feishu.rooms?.rows().find(r => r.conversationId === room)?.subscribedAt ?? this.#feishu.startedAt;
+        const added = await this.catchUp(channel,room,since,through);
+        this.#feishu.recoveryFailures.delete(room);
+        return added;
+      } catch (error) {
+        this.#feishu.recoveryFailures.add(room);
+        throw error;
+      }
+    }));
     const failures = recovered.filter(result => result.status === "rejected");
     if (failures.length) {
       throw new Error("Intake resumed; history recovery failed for " + failures.length + " configured room(s).",
@@ -266,7 +327,7 @@ export class ChannelGateway {
   async prepareResources(source: Destination & { messageId: string }, discover = (_message: InboundMessage) => true, includeQuote = true): Promise<ReceivedAttachment[]> {
     await Promise.all(this.#resourceEntries(source, includeQuote).map(async ({ sequence, message }) => {
       if (message.origin !== "live" || message.attachments?.length || !discover(message)) return;
-      const adapter = this.#adapters.get(message.channel);
+      const adapter = this.#find(message.channel);
       if (!adapter?.discoverResources) return;
       const attachments = await adapter.discoverResources(message).catch(() => []);
       if (attachments.length) this.store.saveMessageAttachments(sequence, attachments);
@@ -304,7 +365,7 @@ export class ChannelGateway {
     const resource = await this.resourceReceipt(source, directory);
     if (!resource || resource.state === "downloaded") return resource;
     const base = { source: resource.source, attachment: resource.attachment, receivedAt: resource.receivedAt };
-    const adapter = this.#adapters.get(source.channel);
+    const adapter = this.#find(source.channel,source.conversationId);
     let receipt: AttachmentReceipt;
     if (!adapter?.receiveResource) {
       receipt = { ...base, state: "download-failed", reason: "unavailable", at: Date.now() };
@@ -333,8 +394,8 @@ export class ChannelGateway {
   }
 
   receiveResource(resource: ReceiveResource): Promise<Uint8Array> {
-    const adapter = this.#adapter(resource.channel);
-    if (!adapter.receiveResource) throw new Error("This channel does not provide message resources");
+    const adapter = this.#find(resource.channel,resource.conversationId);
+    if (!adapter?.receiveResource) throw new Error("This channel does not provide message resources");
     return adapter.receiveResource(resource);
   }
 }

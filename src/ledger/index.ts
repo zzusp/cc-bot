@@ -671,6 +671,11 @@ export class TaskLedger {
       const task = this.#requireTask(receipt.taskId);
       const current = this.receipt(receipt.id);
       const next: RecordedReceipt = { ...receipt, purpose: receipt.purpose ?? "reply", at: timestamp(receipt.at) };
+      // The first Feishu DM learns its chat ID from the provider receipt. Preserve every other intent field.
+      if (channelRecorded && current?.outcome === "unknown" && current.assistance && next.assistance &&
+          current.assistance.channel === next.assistance.channel && (!current.recipientId || current.recipientId === current.assistance.conversationId) &&
+          current.assistance.conversationId.startsWith("ou_") && next.assistance.conversationId.startsWith("oc_") && next.outcome === "sent")
+        current.assistance.conversationId = next.assistance.conversationId;
       if (current && (
         current.taskId !== next.taskId || current.purpose !== next.purpose ||
         !sameSource(current.source, next.source) ||

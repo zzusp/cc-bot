@@ -1,4 +1,6 @@
+import type { FeishuChannel } from "./feishu.ts";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import type { AttachmentReceipt, ControlLookup, ControlLookupResult, DeliveryReceipt, InboxEntry, InboundMessage, MessageCorrection } from "./types.ts";
 
 export type RouterReplyRecovery = { draft: string; finding: string; taskId?: string };
@@ -89,6 +91,17 @@ function entry(row: Row): InboxEntry {
 
 export class ChannelStore {
   readonly #db: DatabaseSync;
+  feishu?: FeishuChannel;
+
+  // Include pre-enrollment and pre-upgrade records without rewriting immutable task references.
+  #scope(channel: string, id: string) {
+    const transport = this.feishu;
+    if (!transport || !transport.matches(channel,id)) return {where:"channel = ? AND conversation_id = ?",args:[channel,id]};
+    const address = transport.address(id);
+    const peer = transport.originalId(address.conversationId);
+    return {where:"channel IN (?,?) AND conversation_id IN (?,?)",
+      args:[transport.id,address.channel,address.conversationId,peer]};
+  }
 
   assistanceFallbackOverride(): string | null | undefined {
     return (this.#db.prepare("SELECT channel_id FROM channel_assistance_setting WHERE singleton = 1").get() as
@@ -154,24 +167,48 @@ export class ChannelStore {
 
   close(): void { this.#db.close(); }
 
-  receive(message: InboundMessage, receivedAt = Date.now()): boolean {
+  receive(message: InboundMessage, receivedAt = Date.now(), archiveOnly = false): boolean {
     const own = message.own === true || (message.kind !== "reaction" && this.ownMessage(message));
-    const { channel, conversationId, messageId, kind, revision } = message;
+    const { channel, conversationId, messageId, kind } = message;
+    // Feishu can mark an unchanged mention as updated in history. Reuse the current
+    // revision so normal deduplication keeps the original queue position and handoff.
+    if (kind === "message" && message.revision !== "original" && this.feishu?.matches(channel,conversationId)) {
+      const prior = this.message(channel,conversationId,messageId)?.message;
+      if (prior && prior.revision !== message.revision && prior.senderId === message.senderId &&
+          prior.text === message.text && prior.replyTo === message.replyTo &&
+          isDeepStrictEqual(prior.mentions,message.mentions) && isDeepStrictEqual(prior.attachments,message.attachments))
+        message = {...message,revision:prior.revision};
+    }
+    const {revision} = message;
+    if (this.feishu?.binding(channel) === conversationId) {
+      const peer = this.feishu.originalId(conversationId);
+      if (this.#db.prepare(`SELECT 1 FROM channel_inbox WHERE channel='feishu' AND conversation_id IN (?,?)
+        AND message_id=? AND kind=? AND revision=?`).get(conversationId,peer,messageId,kind,revision)) return false;
+    }
     const stored = own ? { ...message, own: true } : message;
     const inserted = this.#db.prepare(`INSERT INTO channel_inbox
       (channel, conversation_id, message_id, kind, revision, body, received_at, stored_at, acknowledged)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (channel, conversation_id, message_id, kind, revision) DO UPDATE
         SET body = json_set(channel_inbox.body, '$.own', json('true')), acknowledged = 1
-      WHERE excluded.acknowledged = 1 AND channel_inbox.acknowledged = 0`)
-      .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own));
+      WHERE json_extract(excluded.body, '$.own') = 1 AND channel_inbox.acknowledged = 0`)
+      .run(channel, conversationId, messageId, kind, revision, JSON.stringify(stored), receivedAt, Date.now(), Number(own || archiveOnly));
+    if ((channel === "feishu" || this.feishu?.binding(channel)) && !inserted.changes && message.forwardedChat) this.enrichForwardedChat(message);
+    // History can arrive without a type before the live event. Enrich without redelivering.
+    if (message.conversationType && (inserted.changes === 0 || own)) {
+      this.#db.prepare(`UPDATE channel_inbox SET body = json_set(body, '$.conversationType', ?)
+        WHERE channel=? AND conversation_id=? AND message_id=? AND kind=? AND revision=?
+          AND (json_extract(body, '$.conversationType') IS NULL
+            OR (json_extract(body, '$.conversationType') = 'chat' AND ? = 'chat-room'))`)
+        .run(message.conversationType, channel, conversationId, messageId, kind, revision, message.conversationType);
+    }
     if (kind === "recall") this.#db.prepare("UPDATE channel_receipt SET body = json_set(body, '$.state', 'recalled') " +
       "WHERE json_extract(body, '$.channel') = ? AND json_extract(body, '$.conversationId') = ? " +
       "AND json_extract(body, '$.messageId') = ? AND json_extract(body, '$.state') IN ('sent', 'recall-unknown')")
       .run(channel, conversationId, messageId);
     if (own && kind === "message") this.markOwn(message);
     if (inserted.changes === 1 && message.own && kind === "message") this.#bindObservedSend(message, receivedAt);
-    if (inserted.changes !== 1 || own) return false;
+    if (inserted.changes !== 1 || own || archiveOnly) return false;
     if (kind === "reaction") return true;
     const archived = this.#db.prepare(`UPDATE channel_inbox AS inbox SET acknowledged = 1
       WHERE channel = ? AND conversation_id = ? AND message_id = ? AND acknowledged = 0 AND handed_off_at IS NULL
@@ -194,6 +231,10 @@ export class ChannelStore {
   }
 
   ownMessage(ref: Pick<InboundMessage, "channel" | "conversationId" | "messageId">): boolean {
+    if (this.feishu?.binding(ref.channel) === ref.conversationId) {
+      const peer = this.feishu.originalId(ref.conversationId);
+      if (this.#hasReceipt({...ref,channel:"feishu"}) || peer !== ref.conversationId && this.#hasReceipt({...ref,channel:"feishu",conversationId:peer})) return true;
+    }
     return this.#hasReceipt(ref) || !!this.#db.prepare(`SELECT 1 FROM channel_inbox WHERE channel=? AND conversation_id=? AND message_id=?
         AND kind='message' AND json_extract(body,'$.own')=1 LIMIT 1`)
       .get(ref.channel, ref.conversationId, ref.messageId);
@@ -215,6 +256,14 @@ export class ChannelStore {
     const pause = this.#db.prepare("SELECT paused_at FROM channel_intake_pause WHERE channel = ?")
       .get(channel) as { paused_at: number } | undefined;
     return pause ? { channel, paused: true, pausedAt: pause.paused_at } : { channel, paused: false };
+  }
+
+  archiveFeishuBinding(channel: string, conversationId:string) {
+    const scope = this.#scope(channel,conversationId);
+    this.#transaction(() => {
+      this.#db.prepare(`UPDATE channel_inbox SET acknowledged=1 WHERE ${scope.where} AND acknowledged=0 AND handed_off_at IS NULL`).run(...scope.args);
+      this.#db.prepare("DELETE FROM channel_intake_pause WHERE channel=?").run(channel);
+    });
   }
 
   pauseIntake(channel: string): ReturnType<ChannelStore["intake"]> {
@@ -247,6 +296,16 @@ export class ChannelStore {
       { sequence: number; channel: string; id: string; name: string }[];
   }
 
+  conversationType(channel: string, conversationId: string) {
+    // Conflicting evidence must not make a group eligible for private delivery.
+    const scope = this.#scope(channel,conversationId);
+    const row = this.#db.prepare(`SELECT json_extract(body, '$.conversationType') AS type
+      FROM channel_inbox WHERE ${scope.where} AND type IN ('chat', 'chat-room')
+      ORDER BY type = 'chat-room' DESC LIMIT 1`).get(...scope.args) as
+      { type: "chat" | "chat-room" } | undefined;
+    return row?.type;
+  }
+
   conversationSummaries() {
     const rows = this.#db.prepare(`SELECT channel, conversation_id, max(received_at) updated_at
       FROM channel_inbox GROUP BY channel, conversation_id ORDER BY updated_at DESC`).all() as
@@ -255,14 +314,14 @@ export class ChannelStore {
   }
 
   conversationAnchor(channel: string, conversationId: string): { messageId: string; sequence: number } | undefined {
+    const scope = this.#scope(channel,conversationId);
     return this.#db.prepare(`SELECT sequence, message_id AS messageId FROM channel_inbox AS inbox
-      WHERE channel=? AND conversation_id=? AND kind='message' AND NOT (${superseded("inbox")})
-      ORDER BY sequence DESC LIMIT 1`).get(channel,conversationId) as { messageId: string; sequence: number } | undefined;
+      WHERE ${scope.where} AND kind='message' AND NOT (${superseded("inbox")})
+      ORDER BY sequence DESC LIMIT 1`).get(...scope.args) as { messageId: string; sequence: number } | undefined;
   }
 
   conversationMessages(channel: string, conversationId: string | undefined, offset: number, limit: number, at?: number) {
-    const scope = [channel, ...(conversationId === undefined ? [] : [conversationId])];
-    const where = conversationId === undefined ? "channel = ?" : "channel = ? AND conversation_id = ?";
+    const {where,args:scope} = conversationId === undefined ? {where:"channel = ?",args:[channel]} : this.#scope(channel,conversationId);
     const params = [...scope, at ?? Number.MAX_SAFE_INTEGER];
     const filter = `${where} AND sequence <= ? AND kind = 'message'
       AND NOT (${superseded("inbox")})`;
@@ -276,9 +335,10 @@ export class ChannelStore {
   }
 
   isRecalled(channel: string, conversationId: string, messageId: string): boolean {
+    const scope = this.#scope(channel,conversationId);
     return !!this.#db.prepare(`SELECT 1 FROM channel_inbox
-      WHERE channel=? AND conversation_id=? AND message_id=? AND kind='recall' LIMIT 1`)
-      .get(channel, conversationId, messageId);
+      WHERE ${scope.where} AND message_id=? AND kind='recall' LIMIT 1`)
+      .get(...scope.args, messageId);
   }
 
   assistanceCandidates(channel: string, conversationId: string, senderId: string | undefined, from: number, through: number, requestMessageId: string) {
@@ -437,14 +497,15 @@ export class ChannelStore {
         )
         AND NOT EXISTS (
           SELECT 1 FROM channel_intake_pause AS paused
-          WHERE paused.channel = inbox.channel AND inbox.sequence > paused.after_sequence
+          WHERE (paused.channel = inbox.channel OR (paused.channel='feishu' AND inbox.channel IN (SELECT value FROM json_each(?))))
+            AND inbox.sequence > paused.after_sequence
         )
         AND NOT EXISTS (
           SELECT 1 FROM echo_checks AS pending
           WHERE pending.channel = inbox.channel AND pending.conversation_id = inbox.conversation_id
             AND (pending.sequence = inbox.sequence OR (pending.sequence < inbox.sequence AND pending.checking))
         )
-        ORDER BY sequence LIMIT ?`).all(Date.now(), JSON.stringify(active), limit) as Row[];
+        ORDER BY sequence LIMIT ?`).all(Date.now(), JSON.stringify(active), JSON.stringify(this.feishu?.channelIds ?? []), limit) as Row[];
       if (!rows.length) return [];
       const head = entry(rows[0]!).message;
       const stamp = Date.now();
@@ -547,10 +608,11 @@ export class ChannelStore {
   }
 
   message(channel: string, conversationId: string, messageId: string, current = false): InboxEntry | undefined {
+    const scope = this.#scope(channel,conversationId);
     const row = this.#db.prepare(`SELECT sequence, body, received_at, stored_at, handed_off_at, acknowledged
-      FROM channel_inbox AS version WHERE channel = ? AND conversation_id = ? AND message_id = ?
+      FROM channel_inbox AS version WHERE ${scope.where} AND message_id = ?
       AND kind = 'message' AND NOT (${superseded("version", current)})
-      ORDER BY sequence DESC LIMIT 1`).get(channel, conversationId, messageId) as Row | undefined;
+      ORDER BY sequence DESC LIMIT 1`).get(...scope.args, messageId) as Row | undefined;
     return row && entry(row);
   }
 
@@ -559,6 +621,22 @@ export class ChannelStore {
       WHERE current.sequence = ? AND current.kind = 'message' AND current.acknowledged NOT IN (?, ?)
         AND coalesce(json_array_length(json_extract(current.body, '$.attachments')), 0) = 0
         AND current.sequence = (${currentMessageSequence("current")})`).run(JSON.stringify(attachments), sequence, refused, failed);
+  }
+
+  feishuPeers() {
+    return this.#db.prepare(`SELECT DISTINCT conversation_id AS chatId, json_extract(body,'$.senderId') AS peerId
+      FROM channel_inbox WHERE channel='feishu' AND kind='message' AND conversation_id GLOB 'oc_*'
+        AND json_extract(body,'$.conversationType')='chat' AND json_extract(body,'$.senderId') GLOB 'ou_*'
+        AND (json_extract(body,'$.privateConversation') IS NULL OR json_extract(body,'$.peerId')=json_extract(body,'$.senderId'))
+        AND coalesce(json_extract(body,'$.own'),0)=0`).all() as {chatId:string; peerId:string}[];
+  }
+
+  recentFeishuReceipts(conversationId: string): DeliveryReceipt[] {
+    const address = this.feishu?.address(conversationId);
+    const rows = this.#db.prepare(`SELECT body FROM channel_receipt WHERE json_extract(body, '$.channel') IN ('feishu',?)
+      AND json_extract(body, '$.conversationId') IN (?,?) ORDER BY rowid DESC LIMIT 20`)
+      .all(address?.channel ?? "feishu",conversationId,this.feishu?.originalId(conversationId) ?? conversationId) as {body:string}[];
+    return rows.map(row => JSON.parse(row.body) as DeliveryReceipt);
   }
 
   receipt(id: string): DeliveryReceipt | undefined {
@@ -667,8 +745,9 @@ export class ChannelStore {
   }
 
   recoveredThrough(channel: string, conversationId: string): number | undefined {
+    const scope = this.#scope(channel,conversationId);
     const row = this.#db.prepare(`SELECT recovered_through FROM channel_cursor
-      WHERE channel = ? AND conversation_id = ?`).get(channel, conversationId) as { recovered_through: number } | undefined;
+      WHERE ${scope.where} ORDER BY recovered_through DESC LIMIT 1`).get(...scope.args) as { recovered_through: number } | undefined;
     return row?.recovered_through;
   }
 

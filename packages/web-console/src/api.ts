@@ -42,6 +42,7 @@ export interface ChannelIngress {
   state: 'paused' | 'pausing' | 'receiving' | 'recovering' | 'error' | 'unavailable'; errorCode: string | null;
 }
 export interface Channel {
+  destinationId?: string; feishuChatId?: string; editable?: boolean; removable?: boolean;
   channelId: string; type: string; enabled: boolean; connected?: boolean;
   connectionState?: ChannelConnectionState; errorCode?: 'CHANNEL_MESSAGE_ID_CONFLICT' | 'CHANNEL_HISTORY_INCOMPLETE' | 'CHANNEL_HISTORY_RECOVERY_FAILED' | 'CHANNEL_AUTH_REQUIRED' | 'CHANNEL_ADAPTER_ERROR' | 'DINGTALK_CHANNEL_SWITCH_BLOCKED' | 'CHANNEL_DRAIN_FAILED' | 'CHANNEL_CONFIGURATION_COMMIT_UNCERTAIN' | null;
   configurationSource?: "runtime";
@@ -56,6 +57,7 @@ export interface DingtalkChannelCreated {
   ok: true; changed: true; restartRequired: boolean; liveApplied: boolean; channel: Channel;
 }
 export interface DingtalkChannelDetail {
+  conversationId?: string;
   writesEditable?: boolean;
   channelId: string; version: string; name: string; conversationType: 'chat' | 'chat-room'; targetKind: 'id' | 'name'; target: string; writesAuthorized: boolean;
 }
@@ -65,7 +67,7 @@ export interface DingtalkChannelEdit {
 export interface DingtalkChannelUpdated {
   ok: true; changed: boolean; restartRequired: boolean; liveApplied: boolean; channel: Channel; detail: DingtalkChannelDetail;
 }
-export interface Conversation { id: string; name: string; customName?: string | null; channelId: string; type: string; updatedAt?: string; subscriptionState?: "paused" | "ready" | "reconnecting" | "unknown" }
+export interface Conversation { feishuChatId?: string; pendingSubscription?: boolean; id: string; name: string; customName?: string | null; channelId: string; type: string; updatedAt?: string; subscriptionState?: "paused" | "ready" | "reconnecting" | "unknown" }
 export interface RecentConversation { id: string; title: string; updatedAt: string; kind: 'web' | 'channel' }
 export interface CurrentWebConversation { conversationId: string; groupId: string; channelId: string; customName: string | null }
 export interface ChatSummary { id: string; title: string; updatedAt: string; status: string }
@@ -200,6 +202,17 @@ export function errorText(error: unknown) {
     if (error.code === 'EVOLUTION_CONTENT_TOO_LARGE') return '此条目内容过大，暂不能在此查看。';
     if (error.code === 'EVOLUTION_BUSY') return '自进化记录正在更新，请稍后重新获取。';
     if (error.code === 'EVOLUTION_READ_FAILED' || error.code === 'EVOLUTION_UNAVAILABLE') return '内容暂不可读，请检查连接或稍后重试。';
+    if (error.code === 'FEISHU_DIRECTORY_FAILED') return '无法读取飞书联系人，请检查应用的搜索员工、查看员工姓名权限和通讯录授权范围。';
+    if (error.code === 'FEISHU_PERSON_AMBIGUOUS') return '未找到唯一匹配的联系人，请重新查询并核对人员 ID。';
+    if (error.code === 'FEISHU_CHAT_LOOKUP_FAILED') return '无法读取飞书会话，请检查会话 ID、机器人是否已加入及应用的群信息读取权限。';
+    if (error.code === 'FEISHU_NAME_AMBIGUOUS') return '未找到唯一匹配的会话，请改用飞书会话 ID。';
+    if (error.code === 'FEISHU_TYPE_MISMATCH') return '飞书返回的会话类型与所选类型不一致，请核对群聊或私聊。';
+    if (error.code === 'FEISHU_CHAT_ID_INVALID') return '请填写 oc_ 开头的飞书会话 ID。';
+    if (error.code === 'FEISHU_TARGET_EXISTS') return '该会话已收录，请在现有渠道中编辑。';
+    if (error.code === 'FEISHU_INVALID') return '请核对飞书会话和显示名称，显示名称最多 80 个字符。';
+    if (error.code === 'FEISHU_EXISTS') return '渠道标识或飞书会话已配置，请检查已有渠道。';
+    if (error.code === 'FEISHU_VERSION_CONFLICT') return '渠道已修改，请重新加载后再保存。';
+    if (error.code === 'FEISHU_UNAVAILABLE') return '当前部署尚未接入飞书应用。';
     if (error.code === 'DINGTALK_AUTH_REQUIRED') return 'Bot 运行环境尚未登录钉钉，请先完成登录再保存渠道。';
     if (error.code === 'DINGTALK_CURRENT_PROFILE_NOT_FOUND') return 'Bot 运行环境未找到当前登录账号，请先确认当前账号再保存。';
     if (error.code === 'DINGTALK_CURRENT_PROFILE_AMBIGUOUS') return 'Bot 运行环境存在多个当前账号，请先消除账号歧义；不会自动选择账号。';
@@ -287,4 +300,4 @@ export interface OperatorSettings {
  restartRequired:boolean; githubScope:string;
 }
 export interface ChannelField {name:string;label:string;type:'string'|'boolean'|'credential-ref';required:boolean}
-export interface ChannelSettings {version:string;dingtalkReceiveOnlyCreate?:boolean;items:{type:string;name:string;configurable:boolean;fields:ChannelField[]|null}[];channels:{type:string;channelId:string;enabled:boolean;editable:boolean;config:Record<string,string|boolean>|null}[]}
+export interface ChannelSettings {feishuAvailable?:boolean;version:string;dingtalkReceiveOnlyCreate?:boolean;items:{type:string;name:string;configurable:boolean;fields:ChannelField[]|null}[];channels:{type:string;channelId:string;enabled:boolean;editable:boolean;config:Record<string,string|boolean>|null}[]}

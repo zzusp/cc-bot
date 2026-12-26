@@ -9,14 +9,20 @@ import { startSession } from "../src/runtime.ts";
 
 import { fixture, preparedRouterSend, pendingReviewOutput } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-explicit-origin","help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-new-requirement","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
-  const groupFallback=scenario==="help-fallback", deadlineClose=scenario==="deadline-close";
+for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-explicit-disposition","help-explicit-origin",
+  "feishu-private-p2p", "feishu-private-group", "feishu-ref-group", "feishu-ref-p2p", "feishu-private-unknown", "feishu-public-group",
+  "feishu-fallback-p2p", "feishu-fallback-group", "feishu-fallback-unknown", "help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-new-requirement","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+  const feishu = scenario.startsWith("feishu-");
+  const fallback = scenario.startsWith("feishu-fallback-");
+  const roomType = scenario.endsWith("-p2p") ? "chat" : scenario.endsWith("-group") ? "chat-room" : undefined;
+  const privateOnly = feishu && scenario !== "feishu-public-group";
+  const groupFallback=scenario==="help-fallback" || fallback, deadlineClose=scenario==="deadline-close";
   const explicitPrivate=scenario==="help-explicit-private", explicitChannel=scenario==="help-explicit-channel";
   const providerFailed=scenario==="help-provider-failed";
-  const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved";
+  const crossChannel=scenario==="help-cross-channel" || explicitPrivate || explicitChannel || providerFailed, unresolved=scenario==="help-unresolved" || privateOnly && roomType !== "chat";
   const platformFinal=scenario==="help-platform-final", finalAfterHelp=platformFinal || scenario==="help-final";
   const paired=finalAfterHelp || scenario.startsWith("help-report") || scenario==="report-help";
-  const explicitOrigin=scenario==="help-explicit-origin";
+  const explicitOrigin=scenario==="help-explicit-origin" || feishu && !fallback;
   const explicitPrivateAddress=scenario==="help-explicit-private-address";
   const explicitDisposition=scenario==="help-explicit-disposition" || explicitOrigin || explicitPrivateAddress;
   const help=explicitDisposition||paired||scenario==="help" || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
@@ -34,7 +40,9 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   let actions:string[]=[];
   const candidate=help?"Could you send the timestamp on the signed status?":blocked?"The current status could not be verified from the available signed fixture.":miss==="structured"
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
-  const assistance={action:"assist",assistance:{...(explicitOrigin?{}:groupFallback?{channelId:"helper"}:{recipientName:"Alice",...((crossChannel && !explicitChannel) || unresolved ? {privateOnly:true} : {}),...(explicitPrivate || explicitChannel ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
+  const feishuTarget = fallback ? {channelId:"feishu"} : {recipientRef:scenario.startsWith("feishu-ref-")
+    ? {channel:"feishu",conversationId:"room",messageId:"owned"} : "owner"};
+  const assistance={action:"assist",assistance:{...(feishu ? {privateOnly, ...feishuTarget} : explicitOrigin?{}:groupFallback?{channelId:"helper"}:{recipientName:"Alice",...((crossChannel && !explicitChannel) || unresolved ? {privateOnly:true} : {}),...(explicitPrivate || explicitChannel ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
   const update=finalAfterHelp?"The missing timestamp arrived. The signed status is green.":scenario==="help-report-same"?candidate:"Verification is waiting on the signed timestamp. I will check again once it arrives.";
   let externalReceiptPath="";
   const externalReceipt="External platform record 12388 is visible on the original request.";
@@ -197,7 +205,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         return {type:"tool_use",id:"toolu_owned_verdict_"+reviewedMessages.length,name:"SendMessage",input:{to:lead,message:ref+"\n"+JSON.stringify({accepted,finalApproved:finalAfterHelp&&report,reason:accepted?"Checked this audience.":"Missing evidence."}),summary:"Check one message"}};
       }
       assert.ok(reference && lead && all.includes(candidate),"Review receives the original Lead's candidate through the SDK");
-      if(help) assert.ok(last.includes(explicitOrigin?"room":groupFallback?"helper":"Alice") && last.includes("Verify the timestamp"),"Review sees the recipient, not just the question");
+      if(help) assert.ok(last.includes(feishu?"feishu":explicitOrigin?"room":groupFallback?"helper":"Alice") && last.includes("Verify the timestamp"),"Review sees the recipient, not just the question");
       assert.match(sys,/Independently challenge the exact current candidate against the original request/);
       assert.doesNotMatch(sys,/Rewrite report-like wording directly|set requesterReply/);
       sawRequirements=(sys+all).includes("Verify the signed status.");
@@ -367,13 +375,20 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   };
   const providerRelease=Promise.withResolvers<void>(), providerDone=Promise.withResolvers<string>();
   t.after(()=>providerRelease.resolve());
-  const channels=new ChannelGateway({store,adapters:[{id:"fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
+  const channels=new ChannelGateway({store,adapters:[{id:feishu ? "feishu" : "fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
     consulted=true;
     return [{channel:"fixture",conversationId:"room",messageId:"answer",kind:"message",senderId:"helper",text:"verified helper answer",revision:"1",occurredAt:Date.parse("2026-01-01T01:00:00Z")}];
   },async receiveResource(ref) {
     assert.equal(ref.messageId,"owned"); imageDownloads++; return png;
   },async send(i){
     assert.ok(!localOnly,"Router must not call the provider for a local copy");
+    if (feishu && i.text===candidate) {
+      helpSends.push(i.text);
+      assert.equal(i.conversationId, fallback ? "fallback-room" : "room");
+      assert.deepEqual(i.mentions, fallback ? undefined : ["owner"]);
+      routerSentHelp.resolve();
+      return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent",messageId:"help-confirmed"};
+    }
     if ((explicitOrigin || explicitPrivateAddress) && i.text===candidate) {
       assert.equal(i.conversationId,explicitPrivateAddress?"alice-private":"room");
       assert.deepEqual(i.mentions,explicitPrivateAddress?["alice"]:undefined);
@@ -459,7 +474,12 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         text:"Earlier unrelated message",kind:"message",revision:"original",occurredAt:Date.now()});
       channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
     }
-    if(help){
+    if(fallback){
+      assert.ok(app.setAssistanceFallbackChannel("feishu","fallback-room",true));
+      store.receive({channel:"feishu",conversationId:"fallback-room",messageId:"prior",senderId:"other",kind:"message",
+        conversationType:roomType,text:"Previous",revision:"1",occurredAt:Date.now()});
+      channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
+    } else if(help){
       assert.equal(app.setAssistanceFallbackChannel("helper","helper-room"),true);
       if(!groupFallback) store.receive({channel:"helper",conversationId:"helper-room",messageId:"helper-member",senderId:"alice",senderName:"Alice",text:"I handle schedules.",kind:"message",revision:"1",occurredAt:Date.now()});
       if(!groupFallback) channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
@@ -468,7 +488,12 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       store.receive({channel:"fixture",conversationId:"alice-private",messageId:"alice-history",senderId:"alice",senderName:"Alice",privateConversation:true,text:"Private conversation is available.",kind:"message",revision:"1",occurredAt:Date.now()});
       channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
     }
-    channels.receive({channel:"fixture",conversationId:"room",messageId:"owned",senderId:explicitPrivateAddress?"alice":"owner",...(explicitPrivateAddress&&{senderName:"Alice"}),kind:"message",revision:"1",occurredAt:Date.now(),text:"Verify the signed status.",
+    if (feishu && roomType) {
+      store.receive({channel:"feishu",conversationId:"room",messageId:"previous",senderId:"owner",kind:"message",
+        conversationType:roomType,text:"Previous message with type",revision:"1",occurredAt:Date.now()});
+      channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
+    }
+    channels.receive({channel:feishu ? "feishu" : "fixture",conversationId:"room",messageId:"owned",senderId:explicitPrivateAddress?"alice":"owner",...(explicitPrivateAddress&&{senderName:"Alice"}),kind:"message",revision:"1",occurredAt:Date.now(),text:"Verify the signed status.",
       ...(hasImage && {attachments:[{id:"signed-image",name:"signed.png",mediaType:"image/png",kind:"image"}]})});
     if(scenario==="deadline"||scenario==="assist"||deadlineClose){
       const source={channel:"fixture",conversationId:"room",messageId:"owned"};
@@ -588,6 +613,26 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if(help){
       assert.ok(app.snapshot().events?.some(e=>e.kind==="router.delivery.received"));
       assert.equal(task.phase,"running");
+      if (feishu) {
+        const receipt=ledger.receipt(task.work!.eventId+":assistance");
+        assert.deepEqual(helpSends,unresolved ? [] : [candidate]);
+        assert.equal(receipt?.messageId,unresolved ? undefined : "help-confirmed");
+        if (unresolved) {
+          assert.equal(task.interruption?.reason,"assistance-failed");
+          assert.equal(receipt,undefined);
+        } else {
+          assert.equal(receipt?.assistance?.conversationId, fallback ? "fallback-room" : "room");
+        }
+        const expected = JSON.stringify({conversationType:roomType ?? "unknown",
+          privateConversation:roomType ? roomType === "chat" : null}).slice(1,-1);
+        for (const [role,label] of [["You are Router","Current message routing evidence:"],
+          ["You are Work","Conversation facts:"],["You are the independent Thread reviewer","Conversation facts:"]]) {
+          const packets = f.requests.filter(r=>JSON.stringify(r.system).includes(role)).map(r=>JSON.stringify(r.messages).replaceAll("\\",""));
+          assert.ok(packets.some(packet=>packet.includes(label) && packet.slice(packet.indexOf(label),packet.indexOf(label)+600)
+            .includes(expected)),role+" missing room type");
+        }
+        return;
+      }
       if (unresolved) {
         assert.equal(task.review?.accepted,true);
         assert.equal(task.interruption?.reason,"assistance-failed");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ChannelGateway } from "../src/channels/gateway.ts";
 import { ChannelStore } from "../src/channels/store.ts";
 import { configuredFeishu } from "../src/channels/config.ts";
 import { FeishuChannel } from "../src/channels/feishu.ts";
@@ -99,7 +100,9 @@ test("SDK frames fail on missing message keys but acknowledge durable duplicates
   const store = new ChannelStore(":memory:");
   t.after(() => store.close());
   const inserts = [];
-  const send = frameSender(t, configuredFeishu(ws).adapter, m => { inserts.push(store.receive(m)); });
+  const {adapter} = configuredFeishu({...ws, CC_FEISHU_RECOVERY_ROOMS:"room"});
+  const gateway = new ChannelGateway({store,adapters:[adapter]});
+  const send = frameSender(t, adapter, m => { inserts.push(gateway.receive(m)); });
   const receive = "im.message.receive_v1", recall = "im.message.recalled_v1";
   const message = { chat_id: "room", message_id: "m", content: '{"text":"hello"}' };
   const codes = [
@@ -111,6 +114,9 @@ test("SDK frames fail on missing message keys but acknowledge durable duplicates
   assert.deepEqual(inserts, [true, false, true, false]);
   assert.equal(store.isRecalled("feishu", "room", "m"), true);
   assert.deepEqual(codes, [500, 500, 200, 200, 200, 200]);
+  assert.equal(await send(receive, {message:{...message,chat_id:"oc_pending"}}),200);
+  assert.equal(inserts.at(-1),false);
+  assert.equal(store.conversationMessages("feishu","oc_pending",0,10).items.length,1);
 });
 
 test("reaction frames require the operator app ID in the body, independent of the recipient", async t => {
@@ -131,4 +137,49 @@ test("reaction frames require the operator app ID in the body, independent of th
     assert.equal(await send(type, { ...reaction, app_id: env.CC_FEISHU_APP_ID }), 200);
     assert.deepEqual(actors.splice(0), [[other, false], [env.CC_FEISHU_APP_ID, true]]);
   }
+});
+
+test("Feishu ready and reconnect recover only current subscriptions and isolate failed histories", async t => {
+  const controller = new AbortController();
+  const store = new ChannelStore(":memory:");
+  t.after(()=>{controller.abort();store.close();});
+  const rooms = ["oc_bad","oc_ok"];
+  const queried:string[] = [];
+  let broken = true;
+  const adapter = new FeishuChannel({appId:"fixture",appSecret:"unused",deployedRooms:rooms,
+    fetch:async url=>{
+      const target=new URL(String(url));
+      if(target.pathname.includes("/auth/")) return Response.json({code:0,tenant_access_token:"test",expire:3600});
+      const id=target.searchParams.get("container_id")!;
+      queried.push(id);
+      if(id==="oc_bad" && broken) return Response.json({code:403},{status:403});
+      return Response.json({code:0,data:{items:[{chat_id:id,message_id:"same",create_time:String(created),content:'{"text":"history"}'}]}});
+    }});
+  const channels=new ChannelGateway({store,adapters:[adapter]});
+  let client;
+  t.mock.method(WSClient.prototype,"start",async function(){client=this;});
+  t.mock.method(WSClient.prototype,"close",()=>{});
+  listenFeishu({appId:env.CC_FEISHU_APP_ID,appSecret:env.CC_FEISHU_APP_SECRET},adapter,
+    m=>{channels.receive(m);},controller.signal,channels);
+  const created=Date.now();
+  await adapter.handleEvent({event_type:"im.message.receive_v1"},{
+    message:{chat_id:"oc_ok",message_id:"same",create_time:String(created),content:'{"text":"live"}'}
+  },m=>{channels.receive(m);});
+  await new Promise(resolve=>setTimeout(resolve,5));
+  await client.onReady();
+  assert.deepEqual(queried,["oc_bad","oc_ok"]);
+  assert.equal(store.recoveredThrough("feishu","oc_bad"),undefined);
+  assert.ok(store.recoveredThrough("feishu","oc_ok"));
+  assert.equal(store.pendingCount(),1);
+  assert.ok(adapter.recoveryFailures.has("oc_bad"));
+  broken=false;
+  rooms.push("oc_added");
+  await new Promise(resolve=>setTimeout(resolve,5));
+  await client.onReconnected();
+  assert.deepEqual(queried.slice(2),["oc_bad","oc_ok","oc_added"]);
+  assert.equal(adapter.recoveryFailures.size,0);
+  assert.equal(store.pendingCount(),3);
+  controller.abort();
+  await client.onReconnected();
+  assert.equal(queried.length,5);
 });

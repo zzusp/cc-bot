@@ -218,6 +218,7 @@
 .dingtalk-config-section + .dingtalk-config-section { margin-top:16px; padding-top:16px; border-top:1px solid var(--workspace-rule); }
 .dingtalk-config-section h3 { margin:0 0 10px; color:var(--workspace-ink); font-size:14px; font-weight:650; }
 .dingtalk-config-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 14px; }
+.dingtalk-config-grid > .channel-create-wide { grid-column: 1 / -1; }
 .dingtalk-config-choice { min-width:0; margin:0; border:0; padding:0; }
 .dingtalk-config-choice legend { padding:0; margin:0 0 8px; font-size:12px; font-weight:500; }
 .dingtalk-config-choice > div { display:flex; padding:2px; border-radius:9px; background:var(--workspace-fill); }
@@ -248,3 +249,20 @@
   .dingtalk-config-choice span { min-height:40px; }
 }
 @media (max-width:350px) { .dingtalk-config-grid { grid-template-columns:minmax(0,1fr); } }
+
+.feishu-pending { grid-column: 1 / -1; min-width: 0; margin-top: 14px; }
+.feishu-pending .conversation-list { max-height: 340px; overflow: auto; }
+.feishu-pending a { display: block; color: inherit; overflow-wrap: anywhere; }
+.feishu-pending a span { font-size: 12px; color: var(--board-muted); }
+.feishu-results { max-height: 220px; overflow: auto; border: 1px solid var(--board-border); border-radius: 10px; }
+.feishu-results button { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 3px 12px; text-align: left; width: 100%; padding: 10px 12px; overflow-wrap: anywhere; color: inherit; background: var(--board-surface); }
+.feishu-results button + button { border-top: 1px solid var(--board-border); }
+.feishu-results button:not(:disabled):hover { background: var(--board-hover); }
+.feishu-results button:disabled { opacity: .6; }
+.feishu-results span:first-of-type { grid-column: 1; color: var(--board-muted); font-size: 12px; }
+.feishu-results span:last-child { grid-area: 1 / 2 / 3; align-self: center; }
+.feishu-chat-id { overflow-wrap: anywhere; }
+.feishu-deliveries { flex: none; max-height: 35vh; overflow: auto; padding: 8px 16px; font-size: 13px; border-bottom: 1px solid var(--board-border); }
+.feishu-deliveries summary { cursor: pointer; color: var(--board-muted); }
+.feishu-deliveries p { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.feishu-deliveries p span:first-child { flex: 1 1 160px; }

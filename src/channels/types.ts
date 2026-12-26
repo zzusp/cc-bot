@@ -15,7 +15,9 @@ export interface Attachment {
 }
 
 export interface InboundMessage extends Destination {
+  conversationType?: "chat" | "chat-room";
   privateConversation?: true;
+  peerId?: string;
   messageId: string;
   senderId: string;
   senderName?: string;
@@ -144,6 +146,9 @@ export interface ChannelAdapter {
   fileTarget?(conversationId: string): { privateRecipientId?: string } | undefined;
   /** Keep sends in this channel conversation; never invoke a provider transport. */
   localOnly?: true;
+  configuredConversationType?(id: string): "chat" | "chat-room" | undefined;
+  /** Events from unbound conversations are retained for discovery, without routing. */
+  subscribed?(conversationId: string, occurredAt?: number): boolean;
   /** The adapter may restrict outbound authorization by conversation. */
   allowsOutboundConversation?(conversationId: string): boolean;
   /** Omit for ingress-only channels. External operations are not channel sends. */

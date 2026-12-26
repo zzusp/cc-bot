@@ -685,3 +685,48 @@ test("a configured group can be the fallback when a private request has no direc
   assert.equal(ledger.tasks().find(x=>x.title==="Group is fine")?.followUp?.plan.kind,"person");
   assert.equal(ledger.tasks().find(x=>x.title==="Must be private")?.followUp?.plan.kind,"person");
 });
+
+test("a saved Feishu fallback needs confirmed p2p evidence to be private", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-feishu-fallback-"));
+  const store = new ChannelStore(":memory:");
+  const ledger = new TaskLedger(":memory:");
+  t.after(async () => { store.close(); ledger.close(); await rm(dir, {recursive:true, force:true}); });
+  const channels = new ChannelGateway({store, adapters:[{id:"feishu", async send(){ throw Error("unexpected send"); }}]});
+  const app = new CCApplication({dataDir:dir, workspace:dir, ledger, channels});
+  for (const type of ["chat-room", "chat", undefined] as const) {
+    const id = "oc_" + type;
+    assert.equal(app.setAssistanceFallbackChannel("feishu", id, true), true);
+    store.receive({...incoming("one", "test", id), channel:"feishu", conversationType:type});
+    assert.equal(app.assistanceFallbackSettings().privateConversation, type === "chat");
+  }
+});
+
+for (const type of ["chat","chat-room",undefined] as const) test("Feishu reply reviewer receives stored audience: "+type, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-feishu-review-"));
+  const store = new ChannelStore(":memory:"), ledger = new TaskLedger(":memory:");
+  const channels = new ChannelGateway({store, adapters:[{id:"feishu",async send(intent){
+    return {...intent,state:"sent",messageId:"sent"};
+  }}]});
+  const ref = {...source,channel:"feishu"};
+  store.receive({...incoming(ref.messageId,"Initial request"),channel:"feishu",conversationType:type});
+  channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
+  const task = ledger.createTask({id:"existing",title:"Existing investigation",source:ref});
+  ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"original-lead"});
+  ledger.record(task.id,{kind:"close",reason:"Already resolved"});
+  let evidence: string | undefined;
+  const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,
+    run:withReplyReview(async ({role})=>role==="router" ? decision({action:"assist",taskId:task.id,assistance})
+      : {...decision({action:"reply",text:"Already confirmed."}),sessionId:"original-lead"},
+    async (_,turn)=>{
+      evidence=turn.evidence?.find(line=>line.startsWith("Intended reply conversation: "));
+      return decision({accepted:true,text:turn.message,reason:"Confirmed"});
+    })});
+  t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  channels.receive({...incoming("follow-up","Please check again",ref.conversationId,ref.messageId),channel:"feishu"});
+  await app.poll();
+  await app.waitForControl();
+  assert.ok(evidence);
+  assert.deepEqual(JSON.parse(evidence.slice("Intended reply conversation: ".length)),{
+    channel:"feishu",conversationId:ref.conversationId,conversationType:type ?? "unknown",private:type ? type==="chat" : null
+  });
+});

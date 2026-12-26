@@ -1,10 +1,10 @@
 import type { DingtalkChannelCreated } from './api';
 
 const version = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-export function validDingtalkCreated(result: DingtalkChannelCreated, channelId: string) {
+export function validChannelCreated(result: DingtalkChannelCreated, channelId: string, type = 'dingtalk-dws') {
   const row = result?.channel;
   return result?.ok === true && typeof result.changed === "boolean" && typeof result.restartRequired === 'boolean' && typeof result.liveApplied === 'boolean' &&
-    row?.channelId === channelId && row.type === 'dingtalk-dws' && version(row.savedVersion) && (row.runningVersion === null || version(row.runningVersion)) &&
+    row?.channelId === channelId && row.type === type && version(row.savedVersion) && (row.runningVersion === null || version(row.runningVersion)) &&
     row.restartRequired === result.restartRequired && row.liveApplied === result.liveApplied &&
     (!result.liveApplied || (!result.restartRequired && row.enabled === true && row.runningVersion === row.savedVersion));
 }
