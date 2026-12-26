@@ -249,23 +249,38 @@
  .team-model-row { padding:12px; }
 }
 
- .usage-stats-card { max-width:720px; }
-.usage-stats-card .settings-card-heading { display:flex; align-items:center; justify-content:space-between; }
+.usage-stats-card { max-width:760px; overflow:hidden; }
+.usage-stats-card .settings-card-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
 .usage-stats-card .settings-card-heading h2 { margin:0; }
-.usage-total { display:flex; align-items:baseline; gap:8px; margin:24px 0 18px; }
+.usage-heading { display:flex; align-items:baseline; gap:10px; }
+.usage-eyebrow { color:var(--board-primary); font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+.usage-total { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin:0 0 20px; padding:20px 22px; border:1px solid color-mix(in srgb,var(--board-primary) 22%,var(--board-border)); border-radius:14px; background:linear-gradient(135deg,color-mix(in srgb,var(--board-primary) 12%,var(--board-surface)),var(--board-panel)); }
+.usage-total > div { display:flex; align-items:baseline; gap:10px; }
 .usage-total span { color:var(--board-muted); font-size:12px; }
-.usage-total strong { color:var(--board-text); font-size:36px; font-weight:650; letter-spacing:-.03em; }
-.usage-stats-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
-.usage-stat { min-width:0; padding:12px; border:1px solid var(--board-border); border-radius:10px; background:var(--board-panel); }
+.usage-total strong { color:var(--board-text); font-size:42px; font-weight:700; letter-spacing:-.045em; line-height:1; font-variant-numeric:tabular-nums; }
+.usage-total .usage-total-unit { padding-bottom:3px; font-size:11px; }
+.usage-stats-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+.usage-stat { position:relative; min-width:0; padding:13px 14px 14px; border:1px solid var(--board-border); border-radius:12px; background:var(--board-panel); overflow:hidden; }
+.usage-stat::before { content:""; position:absolute; inset:0 auto 0 0; width:3px; background:var(--board-primary); opacity:.8; }
+.usage-stat-input::before { background:#6c63ff; }
+.usage-stat-output::before { background:#1aa179; }
+.usage-stat-cache-read::before { background:#d68b00; }
+.usage-stat-cache-write::before { background:#df5b75; }
 .usage-stat span { display:block; color:var(--board-muted); font-size:11px; }
-.usage-stat strong { display:block; margin-top:7px; color:var(--board-text); font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-.usage-chart-heading { display:flex; align-items:center; justify-content:space-between; margin-top:24px; color:var(--board-text); font-size:13px; font-weight:600; }
-.usage-chart-switch { display:flex; gap:2px; padding:2px; border-radius:8px; background:var(--board-panel); }
-.usage-chart-switch button { border:0; border-radius:6px; background:transparent; color:var(--board-muted); cursor:pointer; font:inherit; font-size:11px; padding:5px 10px; }
-.usage-chart-switch button[aria-selected=true] { background:var(--board-surface); color:var(--board-text); box-shadow:0 0 0 1px var(--board-border); }
-.usage-chart { display:flex; align-items:end; gap:6px; height:168px; margin-top:12px; padding:12px 4px 0; border-bottom:1px solid var(--board-border); overflow-x:auto; }
-.usage-chart-column { display:flex; flex:1 0 20px; min-width:20px; height:100%; flex-direction:column; align-items:center; justify-content:end; gap:6px; }
-.usage-chart-bar { width:100%; min-height:4px; border-radius:5px 5px 0 0; background:var(--board-primary); opacity:.8; }
+.usage-stat strong { display:block; margin-top:8px; color:var(--board-text); font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.usage-chart-heading { display:flex; align-items:center; justify-content:space-between; margin-top:26px; color:var(--board-text); font-size:13px; font-weight:600; }
+.usage-chart-heading > div:first-child { display:flex; align-items:baseline; gap:9px; }
+.usage-chart-title { font-size:13px; }
+.usage-chart-period { color:var(--board-muted); font-size:11px; font-weight:400; }
+.usage-chart-switch { display:flex; gap:2px; padding:3px; border:1px solid var(--board-border); border-radius:9px; background:var(--board-panel); }
+.usage-chart-switch button { border:0; border-radius:6px; background:transparent; color:var(--board-muted); cursor:pointer; font:inherit; font-size:11px; padding:5px 11px; transition:background .15s,color .15s; }
+.usage-chart-switch button:hover { color:var(--board-text); }
+.usage-chart-switch button[aria-selected=true] { background:var(--board-surface); color:var(--board-text); box-shadow:0 1px 3px #00000010; }
+.usage-chart { position:relative; height:190px; margin-top:12px; padding:14px 4px 0; border-bottom:1px solid var(--board-border); background:repeating-linear-gradient(to bottom,transparent 0,transparent 43px,color-mix(in srgb,var(--board-border) 65%,transparent) 44px); overflow-x:auto; }
+.usage-chart-plot { display:flex; align-items:end; gap:7px; height:100%; min-width:100%; }
+.usage-chart-column { display:flex; flex:1 0 20px; min-width:20px; height:100%; flex-direction:column; align-items:center; justify-content:end; gap:7px; }
+.usage-chart-bar-wrap { display:flex; align-items:end; justify-content:center; width:100%; height:calc(100% - 18px); }
+.usage-chart-bar { width:min(20px,100%); min-height:4px; border-radius:6px 6px 2px 2px; background:linear-gradient(180deg,var(--board-primary),color-mix(in srgb,var(--board-primary) 62%,var(--board-surface))); box-shadow:0 3px 10px color-mix(in srgb,var(--board-primary) 18%,transparent); transition:height .2s ease; }
 .usage-chart-column span { color:var(--board-muted); font-size:10px; white-space:nowrap; transform:translateY(1px); }
 .usage-chart-empty { margin:auto; color:var(--board-muted); font-size:12px; }
-@media(max-width:600px) { .usage-stats-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .usage-total strong { font-size:32px; } }
+@media(max-width:600px) { .usage-stats-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .usage-total { padding:18px; } .usage-total strong { font-size:34px; } .usage-chart-heading > div:first-child { gap:6px; } }
