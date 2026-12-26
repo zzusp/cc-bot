@@ -99,7 +99,7 @@ export class ConsoleHistory {
     this.#event = this.#db.prepare("SELECT event FROM console_events WHERE id = ?");
     this.#receiptEvents = this.#db.prepare(`SELECT id, json_extract(event, '$.kind') AS kind, json_extract(event, '$.at') AS at
       FROM console_events WHERE id GLOB 'receipt:*' ORDER BY seq DESC LIMIT 400`);
-    this.#tokenUsage = this.#db.prepare(`SELECT id,
+    this.#tokenUsage = this.#db.prepare(`SELECT id, json_extract(event, '$.at') AS at,
       COALESCE(json_extract(event, '$.requestId'), id) AS requestId,
       json_extract(event, '$.usage.source') AS source,
       json_extract(event, '$.usage.inputTokens') AS inputTokens,
@@ -168,15 +168,16 @@ export class ConsoleHistory {
 
   tokenUsage() {
     type Source = "provider" | "sdk" | "estimated";
-    type Row = { id: string; requestId: string; source: Source; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null };
-    type Request = { source: Source; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
+    type Row = { id: string; at: string; requestId: string; source: Source; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null };
+    type Request = { source: Source; at: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
     const requests = new Map<string, Request>();
     let recordedEvents = 0;
     for (const row of this.#tokenUsage.all() as Row[]) {
       if (!(row.source === "provider" || row.source === "sdk" || row.source === "estimated")) continue;
       recordedEvents++;
       const key = row.source + ":" + row.requestId;
-      const previous = requests.get(key) ?? { source: row.source, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      const previous = requests.get(key) ?? { source: row.source, at: row.at, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      if (row.at > previous.at) previous.at = row.at;
       for (const field of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const) {
         if (Number.isSafeInteger(row[field]) && row[field]! >= 0) previous[field] = Math.max(previous[field], row[field]!);
       }
@@ -190,9 +191,22 @@ export class ConsoleHistory {
       cacheReadTokens: sum.cacheReadTokens + row.cacheReadTokens,
       cacheWriteTokens: sum.cacheWriteTokens + row.cacheWriteTokens
     }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    const hourly = new Map<string, number>();
+    const daily = new Map<string, number>();
+    for (const row of selected) {
+      const total = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens;
+      const date = new Date(row.at);
+      if (Number.isNaN(date.getTime())) continue;
+      const hour = date.toISOString().slice(0, 13) + ":00:00Z";
+      const day = date.toISOString().slice(0, 10);
+      hourly.set(hour, (hourly.get(hour) ?? 0) + total);
+      daily.set(day, (daily.get(day) ?? 0) + total);
+    }
+    const buckets = (values: Map<string, number>, limit: number) => [...values].sort(([a], [b]) => a.localeCompare(b))
+      .slice(-limit).map(([at, tokens]) => ({at, tokens}));
     return { status: "ready" as const, basis: "retained-console-history" as const, source,
       ...totals, totalTokens: totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens,
-      requests: selected.length, recordedEvents };
+      requests: selected.length, recordedEvents, hourly: buckets(hourly, 24), daily: buckets(daily, 30) };
   }
 
   recentReceipts(): NonNullable<ConsoleSnapshot["receipts"]> {

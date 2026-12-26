@@ -101,7 +101,7 @@ test("service restart keeps bounded console event history and a stable indexed c
 test("token usage aggregates the selected source once per model request", () => {
   const history = new ConsoleHistory(":memory:");
   const event = (id: string, source: "provider" | "sdk", usage: ConsoleEvent["usage"]): ConsoleEvent => ({
-    id, kind: "model.output", label: id, at: new Date().toISOString(), requestId: "request-1", usage
+    id, kind: "model.output", label: id, at: "2026-12-26T06:00:00.000Z", requestId: "request-1", usage
   });
   history.append([
     event("response", "provider", {source: "provider", inputTokens: 10, cacheReadTokens: 4, cacheWriteTokens: 2}),
@@ -109,6 +109,8 @@ test("token usage aggregates the selected source once per model request", () => 
     event("sdk", "sdk", {source: "sdk", inputTokens: 100, outputTokens: 100})
   ]);
   assert.deepEqual(history.tokenUsage(), {status: "ready", basis: "retained-console-history", source: "provider",
-    inputTokens: 10, outputTokens: 7, cacheReadTokens: 4, cacheWriteTokens: 2, totalTokens: 23, requests: 1, recordedEvents: 3});
+    inputTokens: 10, outputTokens: 7, cacheReadTokens: 4, cacheWriteTokens: 2, totalTokens: 23, requests: 1, recordedEvents: 3,
+    hourly: [{at: "2026-12-26T06:00:00Z", tokens: 23}],
+    daily: [{at: "2026-12-26", tokens: 23}]});
   history.close();
 });
