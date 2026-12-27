@@ -1288,7 +1288,7 @@ export class CCApplication {
         const artifact=work.artifact && await this.#artifact(task.id,work.artifact);
         const reviewInstructions="Your Thread Review is available at "+team.receiver+". Use native SendMessage with "+team.request+
           " on the first line, followed by JSON with candidate (copy the exact saved candidate unchanged) and evidence (the actual observations, gaps, and available evidence pointers). Wait for "+team.response+
-          ". If finalApproved is true, finish. If it approves a nonfinal message, use a <lead-disposition> JSON marker with action close, assist or follow_up, instruction and any real followUp plan. " + planGuide() + " If it rejects, do not replay execution or send an unapproved result. Finish after recording the specific reason progress stopped.";
+          ". If finalApproved is true, finish. If it approves a nonfinal message, use a <lead-disposition> JSON marker with action close, assist or follow_up, instruction and any real followUp plan. " + planGuide() + " If it rejects because the saved candidate is stale, the next review request must put the corrected outward text in candidate itself; do not leave the old wait decision in candidate and hide the correction only in evidence. Do not replay execution or send an unapproved result. Finish after recording the specific reason progress stopped.";
         const lead=await this.#role("work",{
           task:task.id,objective:"Resolve this ledger breakpoint by independently reviewing the exact saved result. Do not repeat any part of the execution.",
           message:JSON.stringify(notice),history:requestContext,
@@ -1463,7 +1463,7 @@ export class CCApplication {
       return notice;
     }
     if (!this.#options.run && task?.work?.reviewOwner==="lead" && !task.work.operation?.authorization &&
-        notice.kind==="interruption" && notice.reason==="unreviewed-result") {
+        notice.kind==="interruption" && (notice.reason==="unreviewed-result" || notice.reason==="reply-review-rejected")) {
       this.#event("patrol.handoff","Ledger notice handed to the original task Lead for saved-result review",
         "work",task.id,undefined,{traceId:notice.id});
       await this.#recoverSavedReview(task,notice);
@@ -3992,7 +3992,7 @@ export class CCApplication {
       const s=task.settlement;
       if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
       if (task.interruption && !task.followUp && task.candidateEventId && task.work &&
-          (task.interruption.reason === "unreviewed-result" || task.interruption.reason === "review-decision-missing")) {
+           (task.interruption.reason === "unreviewed-result" || task.interruption.reason === "review-decision-missing" || task.interruption.reason === "reply-review-rejected")) {
         // A prior process may have suspended this breakpoint after an unchanged
         // recovery attempt. Reopen it once per process so a newer recovery path
         // gets a chance, without turning a failed recovery into a minute loop.
