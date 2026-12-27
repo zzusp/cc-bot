@@ -3928,9 +3928,19 @@ export class CCApplication {
         const latest = this.ledger.task(taskId);
         if (latest?.settlement?.rejection === "Invalid follow-up or checkAt is not in the future.") {
           // A malformed/stale follow-up is a model output error, not an unfinished
-          // business result. Keep the original task resumable and surface the
-          // concrete rejection once instead of consuming settlement attempts until
-          // the task is marked interrupted.
+          // business result. Do not leave an open settlement with no follow-up or
+          // interruption: that state has no owner and can never wake itself.
+          // Preserve the original task and make the missing next decision an
+          // explicit, recoverable interruption instead of consuming attempts.
+          if (latest.phase === "running" && latest.settlement.state === "open" &&
+              !latest.followUp && !latest.interruption) {
+            this.ledger.record(latest.id, {
+              kind: "interrupted",
+              reason: latest.settlement.decision?.kind === "quiet_close"
+                ? "review-decision-missing" : "unreviewed-result",
+              detail: "Settlement rejected an expired follow-up without recording a new follow-up or ending review."
+            });
+          }
           await this.#reportTaskBlockage(latest, claim.claimed, latest.settlement.rejection);
           return;
         }
@@ -3945,9 +3955,19 @@ export class CCApplication {
       const s=task.settlement;
       if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
       // Do not replay a settlement rejected for an invalid model follow-up on
-      // every patrol. A later message can start a fresh input sequence and clear
-      // the rejection against the same task/Lead.
-      if (s.rejection === "Invalid follow-up or checkAt is not in the future." && !task.followUp) continue;
+      // every patrol. Repair the old dead state once, so it has an explicit
+      // interruption due instead of remaining running with no wake-up path.
+      if (s.rejection === "Invalid follow-up or checkAt is not in the future." && !task.followUp) {
+        if (task.phase === "running" && !task.interruption) {
+          const reason = s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
+          this.ledger.record(task.id, {
+            kind: "interrupted", reason,
+            detail: "Settlement rejected an expired follow-up without recording a new follow-up or ending review."
+          });
+          void this.#reportTaskBlockage(this.ledger.task(task.id)!, "settlement-recovery:" + s.roundId);
+        }
+        continue;
+      }
       const live=this.#liveWork.get(task.id);
       const ref="ledger-notice:"+s.roundId+":"+s.inputSeq;
       const pending=s.pending && this.ledger.receipt(s.pending.receiptId);

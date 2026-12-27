@@ -356,11 +356,12 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
           assert.equal(current.settlement?.rejection,"Invalid follow-up or checkAt is not in the future.");
           assert.equal(current.settlement?.attempts,1);
           assert.equal(current.settlement?.state,"open");
-          assert.equal(current.interruption,undefined);
+          assert.equal(current.interruption?.reason,"unreviewed-result");
+          assert.equal(current.followUp,undefined);
           app.dispatchPatrol(new Date().toISOString());
           await app.waitForWork();
           assert.equal(row()?.settlement?.attempts,1);
-          assert.equal(row()?.interruption,undefined);
+          assert.equal(row()?.interruption?.reason,"unreviewed-result");
           assert.equal(row()?.phase,"running");
           return;
         }
