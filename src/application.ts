@@ -1311,6 +1311,7 @@ export class CCApplication {
   readonly #patrolInFlight = new Map<string, Promise<DueNotice | undefined>>();
   readonly #patrolTasks = new Set<string>();
   readonly #patrolInterruptions = new Map<string,string>();
+  readonly #reopenedBreakpoints = new Set<string>();
   #routerPatrols = 0;
   #estimatePatrol?: Promise<void>;
 
@@ -3965,6 +3966,17 @@ export class CCApplication {
     for (const task of this.ledger.openSettlements()) {
       const s=task.settlement;
       if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
+      if (task.interruption && !task.followUp && task.candidateEventId && task.work &&
+          (task.interruption.reason === "unreviewed-result" || task.interruption.reason === "review-decision-missing")) {
+        // A prior process may have suspended this breakpoint after an unchanged
+        // recovery attempt. Reopen it once per process so a newer recovery path
+        // gets a chance, without turning a failed recovery into a minute loop.
+        const dueId = "interruption:" + task.interruption.eventId;
+        if (!this.#reopenedBreakpoints.has(dueId)) {
+          this.#reopenedBreakpoints.add(dueId);
+          this.ledger.resumeSuspendedDue(dueId);
+        }
+      }
       // Do not replay a settlement rejected for an invalid model follow-up on
       // every patrol. Repair the old dead state once, so it has an explicit
       // interruption due instead of remaining running with no wake-up path.

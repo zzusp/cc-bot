@@ -924,6 +924,10 @@ export class TaskLedger {
     });
   }
 
+  resumeSuspendedDue(id: string): boolean {
+    return this.#transaction(() => this.#db.prepare("DELETE FROM due_suspensions WHERE id=?").run(id).changes > 0);
+  }
+
   acknowledgeDue(notice: DueNotice | EstimateDue, at?: string): void {
     const time = timestamp(at);
     if (notice.kind === "schedule") this.#transaction(() => this.#acceptSchedule(notice, time));
