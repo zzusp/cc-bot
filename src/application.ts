@@ -30,6 +30,7 @@ import type { WriteReceipt, RouterMemoryChange, RouterContactChange } from "./kn
 import { memoryBodyGuidance } from "./knowledge/memory-body-guidance.ts";
 import { outlineSchema, missingOutline, outlinedBeforeText, outlineCorrection, type ReplyOutline } from "./reply-outline.ts";
 import { formatRoleGuidance, formatTurn, routerPublicationPrefix, peerTaskContext, incrementalRouterContext, type RouterContextState } from "./turn.ts";
+import { buildEventIndex } from "./event-index.ts";
 import { workCompletion } from "./work-result.ts";
 import { OperationEvidence, handoffFingerprint, operationCheckpoint, nativeOperationReportGuide, operationReportGuide, operationSummary } from "./operation-evidence.ts";
 import { reviewAgents } from "./review/roles.ts";
@@ -704,7 +705,7 @@ export class CCApplication {
   // carries only new history/evidence and a changed memory index. The original
   // records remain available in the transcript and through the lookup pointers.
   #routerContextState: RouterContextState = {
-    history: new Set(), evidence: new Set(), memoryHints: new Set()
+    history: new Set(), evidence: new Set(), memoryHints: new Set(), eventIndex: undefined
   };
 
   // 重启时旧 SDK 进程可能仍在注销；收信地址按实例隔离，历史仍由 router-session 恢复。
@@ -5562,6 +5563,7 @@ export class CCApplication {
 
     const preparingAt = role === "router" && input.traceId && this.#options.resources ? performance.now() : undefined;
     const resources = await this.#options.resources?.(role);
+    if (!turn.eventIndex) turn = { ...turn, eventIndex: buildEventIndex(this.#options.dataDir, { taskId: input.taskId, traceId: input.traceId, role, event: turn.event }, (turn.citations ?? []).map(value => ({ kind: "source" as const, value }))) };
 
     if ((role === "router" || role === "work") && !input.relay && !input.threadSend) {
       const contactFacts = resources?.contactFacts?.(turn.message) ?? [];
@@ -6281,7 +6283,7 @@ export class CCApplication {
     this.#router = undefined;
     if (forgetSession) {
       this.#routerId = undefined;
-      this.#routerContextState = { history: new Set(), evidence: new Set(), memoryHints: new Set() };
+      this.#routerContextState = { history: new Set(), evidence: new Set(), memoryHints: new Set(), eventIndex: undefined };
       writeFileSync(join(this.#options.dataDir, "router-session"), "");
     }
   }

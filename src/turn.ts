@@ -16,6 +16,8 @@ export interface Turn {
   currentFacts?: readonly string[];
   memoryHints?: readonly string[];
   sharedMemoryIndex?: string;
+  /** Complete authoritative event-source index for progressive disclosure. */
+  eventIndex?: string;
   attachments?: readonly string[];
   reviewImages?: readonly {media_type:"image/png"|"image/jpeg"|"image/gif"|"image/webp"; data:string; origin:string}[];
   citations?: readonly string[];
@@ -23,7 +25,7 @@ export interface Turn {
   evidence?: readonly string[];
 }
 
-export type RouterContextState = { memoryIndex?: string; history: Set<string>; evidence: Set<string>; memoryHints: Set<string> };
+export type RouterContextState = { memoryIndex?: string; eventIndex?: string; history: Set<string>; evidence: Set<string>; memoryHints: Set<string> };
 
 /**
  * A resident Router already has previous turns in its SDK transcript. Keep
@@ -38,21 +40,22 @@ export function incrementalRouterContext(turn: Turn, state: RouterContextState):
     for (const value of values) seen.add(value);
     return next.length ? next : undefined;
   };
-  // History and evidence are still emitted on each turn: they are the
-  // model-facing source context used by the Router's routing decision. Only
-  // duplicate lookup pointers are elided; transcript compaction can later
-  // summarize the source context without changing the decision input.
+  // Keep the current source context intact. The complete event index allows
+  // progressive loading without asking the host to decide which facts matter.
   const history = turn.history;
   const evidence = turn.evidence;
   const memoryHints = unseen(turn.memoryHints, state.memoryHints);
   const sharedMemoryIndex = turn.sharedMemoryIndex === state.memoryIndex ? undefined : turn.sharedMemoryIndex;
+  const eventIndex = turn.eventIndex === state.eventIndex ? undefined : turn.eventIndex;
   if (turn.sharedMemoryIndex !== undefined) state.memoryIndex = turn.sharedMemoryIndex;
+  if (turn.eventIndex !== undefined) state.eventIndex = turn.eventIndex;
   return {
     ...turn,
     ...(history ? { history } : { history: undefined }),
     ...(evidence ? { evidence } : { evidence: undefined }),
     ...(memoryHints ? { memoryHints } : { memoryHints: undefined }),
-    ...(sharedMemoryIndex ? { sharedMemoryIndex } : { sharedMemoryIndex: undefined })
+    ...(sharedMemoryIndex ? { sharedMemoryIndex } : { sharedMemoryIndex: undefined }),
+    ...(eventIndex ? { eventIndex } : { eventIndex: undefined })
   };
 }
 
@@ -66,8 +69,8 @@ const section = (name: string, entries: readonly string[] = [], item = "item") =
 
 /** Project only message data to SDK transport. Objectives and settings stay on the owning role. */
 export function sessionMessage(turn: Turn) {
-  const { role, event, route, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, attachments, citations, history, evidence } = turn;
-  return { role, event, route, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, attachments, citations, history, evidence };
+  const { role, event, route, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, eventIndex, attachments, citations, history, evidence } = turn;
+  return { role, event, route, message, task, operationAttempt, currentFacts, memoryHints, sharedMemoryIndex, eventIndex, attachments, citations, history, evidence };
 }
 
 // Peer communication carries the sender's own message plus facts/references
@@ -75,6 +78,7 @@ export function sessionMessage(turn: Turn) {
 export function peerTaskContext(turn: Turn, envelope: {
   question?:string; taskId?:string; attachmentInputs?:readonly string[];
   sharedMemoryIndex?:string; memoryLookupHints?:readonly string[];
+  eventIndex?:string;
 } = {}, relatedHistory=turn.history) {
   const unique=(values:readonly string[]|undefined,already:readonly string[]=[] )=>{
     const seen=new Set(already);
@@ -88,7 +92,8 @@ export function peerTaskContext(turn: Turn, envelope: {
     ...(envelope.question===undefined?[]:[envelope.question,"Original task request: "+envelope.question]),...(currentFacts??[])]);
   return {message,task:turn.task===envelope.taskId?undefined:turn.task,operationAttempt:turn.operationAttempt,
     currentFacts,attachments,citations,evidence,history,memoryHints,
-    sharedMemoryIndex:turn.sharedMemoryIndex===envelope.sharedMemoryIndex?undefined:turn.sharedMemoryIndex};
+    sharedMemoryIndex:turn.sharedMemoryIndex===envelope.sharedMemoryIndex?undefined:turn.sharedMemoryIndex,
+    eventIndex:turn.eventIndex===envelope.eventIndex?undefined:turn.eventIndex};
 }
 
 export function peerThinkingContext(turn:Turn, taskRecord:string): string {
@@ -101,7 +106,8 @@ export function peerThinkingContext(turn:Turn, taskRecord:string): string {
     ...([["Current facts",context.currentFacts],["Related context",context.history],["Attachments",context.attachments],
       ["Source references",context.citations],["Evidence",context.evidence],["Memory references",context.memoryHints]] as const)
       .flatMap(([label,values])=>values?.length?[label+":",...values.map(value=>"- "+value)]:[]),
-    context.sharedMemoryIndex===undefined?undefined:"Memory index: "+context.sharedMemoryIndex
+    context.sharedMemoryIndex===undefined?undefined:"Memory index: "+context.sharedMemoryIndex,
+    context.eventIndex===undefined?undefined:"Event index: "+context.eventIndex
   ].filter(value=>value!==undefined).join("\n");
 }
 
@@ -119,6 +125,7 @@ export function formatTurn(input: Turn): string {
     ...(turn.operationAttempt ? [tag("operation_attempt", JSON.stringify(turn.operationAttempt))] : []),
     ...section("current_facts", turn.currentFacts, "fact"),
     ...(turn.sharedMemoryIndex ? [tag("shared_memory_index", turn.sharedMemoryIndex)] : []),
+    ...(turn.eventIndex ? [tag("event_index", turn.eventIndex)] : []),
     ...(turn.memoryHints?.length ? [tag("memory_guidance", "These are historical lookup pointers, not current facts. Use them only to locate the original record and let current evidence supersede them.")] : []),
     ...section("memory_lookup_hints", turn.memoryHints, "pointer"),
     ...section("citations", turn.citations, "citation"),

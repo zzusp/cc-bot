@@ -29,7 +29,7 @@ test("Router context keeps current source context while appending memory pointer
   const state = { history: new Set<string>(), evidence: new Set<string>(), memoryHints: new Set<string>() };
   const first = incrementalRouterContext({
     role: "router", objective: "route", message: "first message",
-    history: ["same channel history"], evidence: ["source:message-1"],
+    history: ["same channel history"], evidence: ["source:message-1"], eventIndex: "{\"scope\":\"router\"}",
     memoryHints: ["memory:contact-1"], sharedMemoryIndex: "stable-index"
   }, state);
   const second = incrementalRouterContext({
@@ -41,10 +41,12 @@ test("Router context keeps current source context while appending memory pointer
   assert.deepEqual(first.history, ["same channel history"]);
   assert.deepEqual(first.evidence, ["source:message-1"]);
   assert.equal(first.sharedMemoryIndex, "stable-index");
+  assert.equal(first.eventIndex, "{\"scope\":\"router\"}");
   assert.deepEqual(second.history, ["same channel history", "new channel message"]);
   assert.deepEqual(second.evidence, ["source:message-1", "source:message-2"]);
   assert.deepEqual(second.memoryHints, ["memory:task-2"]);
   assert.equal(second.sharedMemoryIndex, undefined);
+  assert.equal(second.eventIndex, undefined);
   assert.equal(second.message, "second message");
   assert.match(formatTurn(second), /<message>second message<\/message>/);
   assert.match(formatTurn(second), /source:message-2/);
