@@ -1239,13 +1239,25 @@ export class CCApplication {
       team.verdictSubmitted=false;
       team.ready=ready.promise;
       const needsText=!!current.source && current.resultDelivery?.kind!=="artifact";
-      void this.#role("review",{objective:"Wait for the original Lead's native review request.",message:"No candidate received yet."},{
-        taskId:task.id,traceId:notice.id,resume:current.sessions.review,sessionName:team.receiver,publisher:abort,
-        passivePeer:{verdict:{to:team.lead,reference:team.response,sent:()=>{team.verdictSubmitted=true;}},reference:team.request,ready:()=>ready.resolve(),onReceived:(body,sessionId)=>{team.received=body;team.reviewSession=sessionId;}},
+      const reviewTurn = {
+        objective:"Wait for the original Lead's native review request.", message:"No candidate received yet."
+      };
+      const reviewOptions = (resume?: string) => ({
+        taskId:task.id,traceId:notice.id,...(resume && {resume}),sessionName:team.receiver,publisher:abort,
+        passivePeer:{verdict:{to:team.lead,reference:team.response,sent:()=>{team.verdictSubmitted=true;}},reference:team.request,ready:()=>ready.resolve(),onReceived:(body:string,sessionId?:string)=>{team.received=body;if(sessionId) team.reviewSession=sessionId;}},
         guidance:reviewGuide + " Review only the exact saved candidate in the current native request. Its savedReviewReply field identifies the current Lead and verdict reference; use those, not a prior address. Use its evidence and these current requirements: " +
           JSON.stringify(requestContext) + ". Do not repeat the original action. SendMessage to " + team.lead + " with " + team.response +
           " on the first line, followed by JSON with accepted, finalApproved and reason. Judge the exact candidate, including any blocker. Send a verdict even if rejected. Then finish."
-      }).catch(()=>undefined).finally(()=>{if(!team.verdictSubmitted)team.releaseReviewWait?.();ready.resolve();});
+      });
+      void (async () => {
+        // A persisted Review session may have exited while the task was waiting.
+        // Retry once as a fresh Review session instead of leaving the saved result
+        // permanently parked behind an unreachable session id.
+        try { await this.#role("review", reviewTurn, reviewOptions(current.sessions.review)); } catch {}
+        if (!team.verdictSubmitted) {
+          try { await this.#role("review", reviewTurn, reviewOptions()); } catch {}
+        }
+      })().finally(()=>{if(!team.verdictSubmitted)team.releaseReviewWait?.();ready.resolve();});
       try {
         await ready.promise;
         const artifact=work.artifact && await this.#artifact(task.id,work.artifact);
