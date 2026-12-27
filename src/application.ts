@@ -1235,31 +1235,52 @@ export class CCApplication {
       const team:InTurnReview={receiver:"cc-review-"+suffix,lead:"cc-lead-"+suffix,
         request:"review-request:"+suffix,response:"review-verdict:"+suffix,requireHandoff:true,savedCandidate:work.result,
         savedReviewReply:{to:"cc-lead-"+suffix,reference:"review-verdict:"+suffix,requirements:[...requestContext,...this.#deliveryFacts(current),...(work.replySelection ? ["Lead destination conversationId: "+work.replySelection] : [])]}};
-      const ready=Promise.withResolvers<void>(), abort=new AbortController();
+      const ready=Promise.withResolvers<void>();
+      let abort=new AbortController();
+      let reviewDone:Promise<unknown>|undefined;
       team.verdictSubmitted=false;
       team.ready=ready.promise;
       const needsText=!!current.source && current.resultDelivery?.kind!=="artifact";
       const reviewTurn = {
         objective:"Wait for the original Lead's native review request.", message:"No candidate received yet."
       };
-      const reviewOptions = (resume?: string) => ({
-        taskId:task.id,traceId:notice.id,...(resume && {resume}),sessionName:team.receiver,publisher:abort,
-        passivePeer:{verdict:{to:team.lead,reference:team.response,sent:()=>{team.verdictSubmitted=true;}},reference:team.request,ready:()=>ready.resolve(),onReceived:(body:string,sessionId?:string)=>{team.received=body;if(sessionId) team.reviewSession=sessionId;}},
+      const reviewOptions = (resume?: string, signal=ready, controller=abort) => ({
+        taskId:task.id,traceId:notice.id,...(resume && {resume}),sessionName:team.receiver,publisher:controller,
+        passivePeer:{verdict:{to:team.lead,reference:team.response,sent:()=>{team.verdictSubmitted=true;}},reference:team.request,ready:()=>signal.resolve(),onReceived:(body:string,sessionId?:string)=>{team.received=body;if(sessionId) team.reviewSession=sessionId;}},
         guidance:reviewGuide + " Review only the exact saved candidate in the current native request. Its savedReviewReply field identifies the current Lead and verdict reference; use those, not a prior address. Use its evidence and these current requirements: " +
           JSON.stringify(requestContext) + ". Do not repeat the original action. SendMessage to " + team.lead + " with " + team.response +
           " on the first line, followed by JSON with accepted, finalApproved and reason. Judge the exact candidate, including any blocker. Send a verdict even if rejected. Then finish."
       });
+      team.revise=async()=>{
+        team.returned=false;
+        abort.abort();
+        await reviewDone;
+        team.receiver="cc-review-"+randomUUID().replaceAll("-","");
+        team.reviewSession=undefined;
+        team.response="review-verdict:"+randomUUID();
+        team.received=team.peerVerdict=undefined;
+        team.verdictSubmitted=false;
+        team.submitted=false;
+        team.dispatchReminded=false;
+        const nextReady=Promise.withResolvers<void>();
+        const nextAbort=new AbortController();
+        abort=nextAbort;
+        team.ready=nextReady.promise;
+        reviewDone=this.#role("review",reviewTurn,reviewOptions(undefined,nextReady,nextAbort)).catch(()=>undefined);
+        await nextReady.promise;
+      };
       void (async () => {
         // A persisted Review session may have exited while the task was waiting.
         // Retry once as a fresh Review session instead of leaving the saved result
         // permanently parked behind an unreachable session id.
-        try { await this.#role("review", reviewTurn, reviewOptions(current.sessions.review)); } catch {}
+        try { reviewDone=this.#role("review", reviewTurn, reviewOptions(current.sessions.review)); await reviewDone; } catch {}
         if (!team.verdictSubmitted) {
           // A dead native session can keep its old name reserved. Give the
           // replacement a new address as well as omitting resume, otherwise the
           // SDK may resolve the retry back to the same unreachable peer.
           team.receiver = "cc-review-" + randomUUID().replaceAll("-", "");
-          try { await this.#role("review", reviewTurn, reviewOptions()); } catch {}
+          team.reviewSession=undefined;
+          try { reviewDone=this.#role("review", reviewTurn, reviewOptions()); await reviewDone; } catch {}
         }
       })().finally(()=>{if(!team.verdictSubmitted)team.releaseReviewWait?.();ready.resolve();});
       try {
