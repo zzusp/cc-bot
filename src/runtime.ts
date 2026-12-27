@@ -57,6 +57,10 @@ const roles = {
   review: {
     tools: [...read, ...peer, ...parallel],
     instructions: "You are the independent Thread reviewer. Own the review judgment, not task execution or delivery. Use available authorized task records, source evidence and peer communication to resolve material gaps. If only the original Lead knows a fact, ask that Lead when the peer is available. Return the verdict and concrete findings to the original Lead; do not rewrite, execute, send externally or record memory."
+  },
+  watch: {
+    tools: [...read, ...peer, "Bash"],
+    instructions: "You are Watch, the internal runtime inspection and recovery session. Inspect Bot runtime and collaboration evidence, repair only reversible failures with an existing recovery path, and report findings to Router. Do not make business decisions, close or complete tasks, reassign owners, create business tasks, or send external messages."
   }
 } as const;
 
@@ -166,7 +170,7 @@ export function buildSessionOptions({
   const instructions = threadSend
     ? "You are the original Thread teammate in a send-only turn. Use your own conversation history to write the peer handoff. Call native SendMessage to the specified teammate. Do not repeat the operation or request tools other than SendMessage."
     : relayOnly
-    ? "You are " + ({work:"Lead",review:"Review",control:"Control",router:"Router"} as const)[role] + "'s internal publisher. The application selected the internal recipient. Call SendMessage with the supplied recipient and handoff reference, then stop after the native tool result."
+    ? "You are " + ({work:"Lead",review:"Review",control:"Control",router:"Router",watch:"Watch"} as const)[role] + "'s internal publisher. The application selected the internal recipient. Call SendMessage with the supplied recipient and handoff reference, then stop after the native tool result."
     : [memoryOnly ? "Independently extract durable knowledge from supplied evidence. Only inspect shared Markdown. Return the structured decision." : outwardOnly ? "You are the independent outward reply reviewer. Challenge the exact draft against the facts. When a material claim is not supported by what you were given, check the relevant authorized original record yourself with the available read-only tools before deciding. If the record already settles it, do not repeat the check. If you cannot verify it, say exactly what you tried and what remains unsupported. Return only a verdict and concrete findings. Never write a replacement reply. Send your verdict to the assigned Lead when a native return address is provided; otherwise return your structured verdict. Do not execute the original operation or communicate with the channel." : liveVerification ? "You are the task Lead checking current evidence with the authorized read-only source. For historical questions use recorded evidence first. Check only a material missing fact or explicitly requested current state. Never run a mutating command, start login or repeat the original action." : readOnlyProgress ? "You are the task Lead handling a task message or ledger reminder. Follow the current objective and output schema. Use the recorded facts and any available read-only evidence to decide the next step. Do not execute business actions or contact the channel during this decision." : thinkingPeer ? thinkGuide + " " + coordinate : profile.instructions, readOnlyProgress && readTaskEvidence && "When the schema allows work and the latest message or changed facts enable authorized work, choose work so the original Lead continues it in its normal execution round.", factJudgment, !thinkingPeer && compactionGuidance(role), githubCapability, executionCapability, canReadRuntimeIndex && runtimeIndexClue, scheduleCapability, guidance].filter(Boolean).join("\n");
   return {
     cwd: workspace,

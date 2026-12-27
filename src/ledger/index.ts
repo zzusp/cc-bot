@@ -106,6 +106,12 @@ export class TaskLedger {
         status TEXT NOT NULL,
         at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS watch_runs (
+        id TEXT PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        body TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS watch_runs_started ON watch_runs (started_at DESC);
     `);
   }
 
@@ -772,6 +778,21 @@ export class TaskLedger {
   modelAvailability(): ModelAvailability {
     const current = this.#db.prepare("SELECT status FROM model_availability WHERE singleton=1").get();
     return (current?.status ?? "available") as ModelAvailability;
+  }
+
+  latestWatchSession(): string | undefined {
+    const row = this.#db.prepare("SELECT json_extract(body, '$.sessionId') sessionId FROM watch_runs WHERE json_extract(body, '$.sessionId') IS NOT NULL ORDER BY started_at DESC LIMIT 1").get() as {sessionId?: string} | undefined;
+    return row?.sessionId;
+  }
+
+  recordWatchRun(run: { id: string; startedAt: string; sessionId?: string; finishedAt?: string; status: string; scope?: readonly string[]; findings?: readonly unknown[]; actions?: readonly unknown[]; verification?: readonly unknown[]; error?: string }): void {
+    this.#db.prepare("INSERT INTO watch_runs (id, started_at, body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
+      .run(run.id, timestamp(run.startedAt), JSON.stringify(run));
+  }
+
+  watchRuns(limit = 20): Array<Record<string, unknown>> {
+    return (this.#db.prepare("SELECT body FROM watch_runs ORDER BY started_at DESC LIMIT ?").all(limit) as BodyRow[])
+      .map(row => bodyOf<Record<string, unknown>>(row)!);
   }
 
   saveSchedule(input: ScheduleSpec, at?: string): Schedule {

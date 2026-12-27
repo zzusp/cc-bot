@@ -299,6 +299,28 @@ const residentRouterSchema={...routerSchema,properties:{...residentFields,action
     properties:{position:{type:"integer"},decision:residentDecisionSchema}}}}};
 const routerSingleSchema = { ...routerSchema, properties: { ...routerSchema.properties, action: decisionSchema.properties.action } };
 const routerBatchSchema = { ...routerSchema, required: ["action", "decisions"], properties: { ...routerSchema.properties, action: { enum: ["batch"] } } };
+const watchSchema = {
+  type: "object", required: ["status", "conclusion", "findings", "actions", "verification"],
+  properties: {
+    status: { enum: ["healthy", "repaired", "needs_router", "needs_lead", "failed"] },
+    conclusion: { type: "string" },
+    findings: { type: "array", items: { type: "string" } },
+    actions: { type: "array", items: { type: "string" } },
+    verification: { type: "array", items: { type: "string" } },
+    notify: { type: "string" },
+    nextCheckAt: { type: "string" }
+  },
+  additionalProperties: false
+};
+const watchGuide = [
+  "You are Watch, the internal runtime inspection and recovery session.",
+  "Inspect Bot runtime and collaboration evidence, repair only reversible failures with an existing recovery path, and report findings to Router.",
+  "Check channels and delivery receipts, ledger/task states, Router/Lead/Review/Team reachability, cross-session delivery and result return, stale recovering, expired checkAt, running+open settlement dead states, duplicate processing, and self-wait loops.",
+  "Bot mechanism failures (channels, sessions, tools, communication or runtime) must be reported to Router for the configured fallback channel, never to a normal business group. Business task or owner issues go to Router so it can reach the original Lead.",
+  "Do not make business decisions, close or complete tasks, reassign owners, create business tasks, delete failure history, or blindly resend external messages. Use the original taskId, Lead and existing recovery flow.",
+  "After every repair, verify the resulting state. Return the structured checkId, scope, conclusion, evidence, actions, verification, remaining owner and next check time. If evidence is insufficient, state the gap instead of guessing.",
+  "Use native SendMessage only for one consolidated internal finding to Router at the supplied address; do not send external channel messages."
+].join(" ");
 
 const leadAssistanceSchema = {
   type: "object", required: ["action"],
@@ -668,6 +690,8 @@ export class CCApplication {
   #residentLiveInquiries: InlineInquiry[] = [];
   readonly #receipts: NonNullable<ConsoleSnapshot["receipts"]>[number][] = [];
   #routerId?: string;
+  #watchSessionId?: string;
+  #watchRun?: Promise<void>;
   #router?: ReturnType<typeof openRoleRunner>;
   #routerOpening?: Promise<void>;
   readonly #routerPeers = new Map<string, () => void>();
@@ -733,6 +757,7 @@ export class CCApplication {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    this.#watchSessionId = options.ledger.latestWatchSession();
   }
 
   get ledger() { return this.#options.ledger; }
@@ -1449,8 +1474,76 @@ export class CCApplication {
       await Promise.allSettled([...this.#patrolInFlight.values(), this.#estimatePatrol]);
   }
 
+  async #runWatch(notice: Extract<DueNotice, {kind:"schedule"}>): Promise<void> {
+    if (this.#watchRun) return this.#watchRun;
+    const checkId = notice.id;
+    const startedAt = new Date().toISOString();
+    this.#watchRun = (async () => {
+      let sessionId = this.#watchSessionId;
+      try {
+        const turn: Turn = {
+          event: "watch-check",
+          objective: "Run one complete internal Watch self-check now. Do not create a business task.",
+          message: JSON.stringify({ checkId, scheduledAt: notice.dueAt, routerAddress: this.#routerName() }),
+          currentFacts: [
+            "Watch checkId: " + checkId,
+            "Scheduled at: " + notice.dueAt,
+            "Current time: " + new Date().toISOString(),
+            "Router native address: " + this.#routerName(),
+            "Use the runtime data index and authorized local evidence; do not infer health from a single successful tool call."
+          ]
+        };
+        let result: RoleResult;
+        try {
+          result = await this.#role("watch", turn, {
+            traceId: checkId, sessionName: "cc-watch", resume: sessionId, schema: watchSchema,
+            guidance: watchGuide
+          });
+        } catch (error) {
+          // A stale SDK session must not prevent later checks. Retry once with a
+          // fresh Watch session, while retaining the failed attempt in the run log.
+          if (!sessionId) throw error;
+          this.#event("watch.session.replaced", "Watch session could not be resumed; opened a replacement", "watch", undefined, undefined, {traceId: checkId});
+          sessionId = undefined;
+          result = await this.#role("watch", turn, {
+            traceId: checkId, sessionName: "cc-watch", schema: watchSchema,
+            guidance: watchGuide
+          });
+        }
+        this.#watchSessionId = result.sessionId;
+        this.ledger.recordWatchRun({ id: checkId, startedAt, finishedAt: new Date().toISOString(), sessionId: result.sessionId,
+          status: typeof result.output === "object" && result.output && "status" in result.output ? String((result.output as {status?:unknown}).status) : "completed",
+          findings: typeof result.output === "object" && result.output && "findings" in result.output ? (result.output as {findings?:unknown[]}).findings : [result.text],
+          actions: typeof result.output === "object" && result.output && "actions" in result.output ? (result.output as {actions?:unknown[]}).actions : [],
+          verification: typeof result.output === "object" && result.output && "verification" in result.output ? (result.output as {verification?:unknown[]}).verification : [] });
+        this.ledger.acknowledgeDue(notice);
+        this.#event("watch.completed", "Watch completed an internal self-check", "watch", undefined, result.durationMs, {traceId: checkId, state:"completed"});
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.ledger.recordWatchRun({ id: checkId, startedAt, finishedAt: new Date().toISOString(), sessionId, status:"failed", error:detail });
+        this.#event("watch.failed", "Watch self-check failed", "watch", undefined, undefined, {traceId: checkId, state:"failed"});
+        // Advance the recurring schedule even when Watch itself fails; otherwise
+        // one broken check would block every later check. Router receives the
+        // operational failure and can route it through the configured fallback.
+        this.ledger.suspendDue(notice, "no-progress");
+        try {
+          await this.#askRouter<Decision>({
+            event: "watch-failure", objective: "Route this internal Watch failure to the configured fallback channel. Do not create a business task or send it to a normal business group.",
+            message: JSON.stringify({checkId, error:detail}),
+            currentFacts: ["Watch failed before completing its self-check.", "Failure: " + detail, "Use the configured fallback channel for Bot mechanism incidents."]
+          }, undefined, {traceId:checkId});
+        } catch { /* Router failure is already recorded; the next Watch cycle must still be schedulable. */ }
+      }
+    })().finally(() => { this.#watchRun = undefined; });
+    return this.#watchRun;
+  }
+
   async #applyPatrol(notice: DueNotice, at?: string): Promise<DueNotice | undefined> {
     if (!this.#available()) return;
+    if (notice.kind === "schedule" && notice.scheduleId === "watch-self-check") {
+      await this.#runWatch(notice);
+      return notice;
+    }
     const task = notice.taskId ? this.ledger.task(notice.taskId) : undefined;
     const settlement = task?.settlement;
     const idleTimedFollowUp = task && notice.kind === "follow-up" && notice.plan.kind === "time" &&

@@ -7,7 +7,7 @@ export const routerPublicationPrefix = "Publish the already decided task assignm
 export interface Turn {
   role?: Role;
   objective: string;
-  event?: "channel-batch" | "assignment-publication" | "ledger-notice" | "control-result" | "reviewed-result" | "reply-revision" | "reply-review-publication" | "routing-retry" | "reply-review";
+  event?: "channel-batch" | "assignment-publication" | "ledger-notice" | "control-result" | "reviewed-result" | "reply-revision" | "reply-review-publication" | "routing-retry" | "reply-review" | "watch-check" | "watch-failure";
   route?: Readonly<{ to: string; firstLine: string; taskId?: string }>;
   operationAttempt?: { prior:"active"|"expired"|"none"; request:"new-input"|"confirmation"|"internal"; expiresAt?:string };
   botProfile?: string;

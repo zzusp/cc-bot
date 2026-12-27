@@ -57,6 +57,17 @@ export async function startService(options: ServiceOptions) {
   const stop = new AbortController();
   const channels = new ChannelGateway({ store: inbox, adapters, onInboxAdded: wakeRouter, signal: stop.signal });
   const ledger = new TaskLedger(join(dataDir, "tasks.sqlite"));
+  // Watch is a session woken by the existing schedule/ledger path. It is not a
+  // separate process and carries no business task identity.
+  const watchSchedule = ledger.schedules().find(schedule => schedule.id === "watch-self-check");
+  ledger.saveSchedule({
+    id: "watch-self-check",
+    instruction: "Wake the Watch session for the four-hour internal runtime and collaboration self-check.",
+    checkAt: watchSchedule?.checkAt ?? new Date(Date.now() + 240 * 60_000).toISOString(),
+    recurrence: { kind: "interval", minutes: 240 },
+    taskId: null,
+    enabled: true
+  });
   const learning=ledger.enableLearning();
   learning.recover();
   const workLog = await createWorkLog(dataDir, ledger, (date,timezone)=>learning.enqueueDaily(date,timezone));
