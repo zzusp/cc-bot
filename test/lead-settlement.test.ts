@@ -34,7 +34,7 @@ const close={decision:{kind:"quiet_close",reason:"核查已结束，无需再通
 const tool=(id:string,name:string,input:object)=>({type:"tool_use",id:"toolu_"+id,name,input});
 const answer=(id:string,input:object)=>tool(id,"StructuredOutput",input);
 
-for (const mode of ["external-wait","timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer","unknown-reply","ordinary-reply","stale-follow-up"]) {
+for (const mode of ["external-wait","timer","peer","timeout","agent","premature","workflow","repair","exhaust","restart","orphaned-timer","unknown-reply","ordinary-reply","stale-follow-up","stale-quiet-close"]) {
   test("Lead settlement "+mode,{timeout:80000},async t=>{
     let lead="",published=0,repairs=0,received=0,leaf=false;
     let continued="",partial=0,externalChecks=0,endingReviews=0,externalResume=false;
@@ -362,6 +362,24 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
           await app.waitForWork();
           assert.equal(row()?.settlement?.attempts,1);
           assert.equal(row()?.interruption?.reason,"unreviewed-result");
+          assert.equal(row()?.phase,"running");
+          return;
+        }
+        if(mode==="stale-quiet-close"){
+          const initial=row()!;
+          assert.equal(initial.settlement?.state,"passed");
+          const checkedFollowUp=initial.followUp!.plan;
+          ledger.record(initial.id,{kind:"follow-up",plan:null});
+          ledger.record(initial.id,{kind:"settlement",value:{
+            ...initial.settlement!, state:"open", attempts:1,
+            decision:{kind:"quiet_close",waiting:true,reason:"Review verdict is missing."},
+            checkedFollowUp, rejection:"Invalid follow-up or checkAt is not in the future."
+          }});
+          app.dispatchPatrol(new Date().toISOString());
+          await app.waitForWork();
+          assert.equal(row()?.settlement?.attempts,1);
+          assert.equal(row()?.interruption?.reason,"review-decision-missing");
+          assert.equal(row()?.followUp,undefined);
           assert.equal(row()?.phase,"running");
           return;
         }
