@@ -1220,6 +1220,32 @@ test("a missing review disposition is recorded once and patrol resumes the saved
   assert.equal(f.ledger.nextDue(), undefined);
 });
 
+test("review-decision-missing resumes the existing Review session instead of waiting on itself", async t => {
+  let reviewRuns = 0;
+  const f = await fixture(t, async options => {
+    if (options.role !== "review") assert.fail("recovery must resume Review directly");
+    reviewRuns++;
+    assert.equal(options.resume, "review-session");
+    return result("review-session", "", { accepted: true, finalApproved: true,
+      reason: "The saved candidate is verified.", requesterReply: "saved candidate" });
+  });
+  const taskId = "review-breakpoint";
+  const source = message("review-breakpoint-request", "Verify the saved candidate.");
+  f.ledger.createTask({ id: taskId, title: "Review breakpoint", source });
+  f.ledger.record(taskId, { kind: "link-session", role: "work", sessionId: "work-session" });
+  f.ledger.record(taskId, { kind: "link-session", role: "review", sessionId: "review-session" });
+  f.ledger.record(taskId, { kind: "start" });
+  f.ledger.record(taskId, { kind: "work-complete", sessionId: "work-session", reviewOwner: "lead", result: "saved candidate" });
+  f.ledger.record(taskId, { kind: "interrupted", reason: "review-decision-missing", detail: "The prior Lead round has no Review verdict." });
+  const notice = f.ledger.nextDue("2090-01-01T00:00:00Z");
+  assert.equal(notice?.kind, "interruption");
+  await f.app.patrol("2090-01-01T00:00:00Z");
+  await f.app.waitForWork();
+  assert.equal(reviewRuns, 1);
+  assert.equal(f.ledger.task(taskId)?.followUp, undefined);
+  assert.equal(f.ledger.task(taskId)?.sessions.review, "review-session");
+});
+
 test("the Bot reconciles a historical final quote without sending or reopening Work", async t => {
   const { mkdir, writeFile } = await import("node:fs/promises");
   const { ConsoleHistory } = await import("../src/console/history.ts");

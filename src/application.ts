@@ -1473,8 +1473,7 @@ export class CCApplication {
       }
       return notice;
     }
-    if (notice.kind === "interruption" && notice.reason === "review-decision-missing" && task?.phase === "running" && task.candidateEventId && task.review && task.work && !task.followUp &&
-        (!!this.#options.run || task.work.reviewOwner !== "lead")) {
+    if (notice.kind === "interruption" && notice.reason === "review-decision-missing" && task?.phase === "running" && task.candidateEventId && task.work && !task.followUp) {
       if (this.#inFlight.has(task.id)) return;
       const pending = task;
       await this.#trackWork(pending.id, async () => {
@@ -4553,7 +4552,8 @@ export class CCApplication {
       return row;
     };
     if (!currentResult()) return;
-    if (work.reviewOwner === "lead" && !current.review && (!work.leadVerification || !this.#options.run && !!current.source)) {
+    if (work.reviewOwner === "lead" && !current.review && current.interruption?.reason !== "review-decision-missing" &&
+        (!work.leadVerification || !this.#options.run && !!current.source)) {
       if (current.interruption?.reason !== "unreviewed-result") this.ledger.record(task.id,{id:work.eventId+":unreviewed-native-result",kind:"interrupted",reason:"unreviewed-result",detail:"The Lead has not recorded an approved review for this exact candidate. The saved result remains available; no repeat execution was started."});
       return;
     }
