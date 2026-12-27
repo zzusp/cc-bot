@@ -1255,6 +1255,10 @@ export class CCApplication {
         // permanently parked behind an unreachable session id.
         try { await this.#role("review", reviewTurn, reviewOptions(current.sessions.review)); } catch {}
         if (!team.verdictSubmitted) {
+          // A dead native session can keep its old name reserved. Give the
+          // replacement a new address as well as omitting resume, otherwise the
+          // SDK may resolve the retry back to the same unreachable peer.
+          team.receiver = "cc-review-" + randomUUID().replaceAll("-", "");
           try { await this.#role("review", reviewTurn, reviewOptions()); } catch {}
         }
       })().finally(()=>{if(!team.verdictSubmitted)team.releaseReviewWait?.();ready.resolve();});
