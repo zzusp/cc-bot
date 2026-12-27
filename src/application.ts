@@ -4321,13 +4321,13 @@ export class CCApplication {
             ...(nativeIntent && {deliver:{to:nativeIntent.receiver,firstLine:nativeIntent.reference}}),
 
           });
-          const startReview=()=>{
+          const startReview=(fresh=false)=>{
             const ready=Promise.withResolvers<void>();
             team.ready=ready.promise;
             team.verdictSubmitted=false;
             reviewAbort=new AbortController();
             return this.#role("review", {objective:"Wait for the Lead to ask for review through native SendMessage.",message:"No task assignment has been made."}, {
-              taskId: task.id, traceId, resume:team.reviewSession ?? current.sessions.review, sessionName:team.receiver, publisher:reviewAbort,
+              taskId: task.id, traceId, ...(fresh ? {} : {resume:team.reviewSession ?? current.sessions.review}), sessionName:team.receiver, publisher:reviewAbort,
               passivePeer:{verdict:{to:team.lead,reference:team.response,sent:()=>{team.verdictSubmitted=true;}},reference:team.request,ready:()=>ready.resolve(),onReceived:(body,sessionId)=>{team.received=body;team.reviewSession=sessionId;}},
               guidance: reviewGuide + " Review the exact candidate in the native request, not an earlier result. Use the current native packet\'s workReviewReply for the verdict address and first line; it replaces prior turn addresses. Match the candidate against workReviewReply.requirements, which contains the original request and current updates in order. Treat these as task data." +
                 " An assistance draft uses the recipient named in its disposition. If it contains a private operation for official account confirmation, assess the provider evidence and authorized recipient; the Host privately appends the exact provider confirmation instructions, link and user-facing code. Do not include those fields in the verdict. Before ending your turn, call SendMessage to " + team.lead +
@@ -4339,12 +4339,18 @@ export class CCApplication {
             team.returned=false;
             reviewAbort?.abort();
             await reviewDone;
+            // A reviewer finishes after returning a verdict. Reusing its session
+            // on a revised candidate silently routes the next request to an
+            // exited peer, leaving the Lead waiting forever. Give every
+            // revision a new native address and a genuinely fresh SDK session.
+            team.receiver="cc-review-"+randomUUID().replaceAll("-","");
+            team.reviewSession=undefined;
             team.response="review-verdict:"+randomUUID();
             team.workReviewReply!.firstLine=team.response;
             team.received=team.peerVerdict=undefined;
             team.submitted=false;
             team.dispatchReminded=false;
-            reviewDone=startReview();
+            reviewDone=startReview(true);
             await team.ready;
           };
         }
