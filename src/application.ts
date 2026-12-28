@@ -4808,6 +4808,7 @@ export class CCApplication {
       const row = this.ledger.task(task.id);
       if (row?.phase !== "running" || row.candidateEventId !== work.eventId || row.followUp) return;
       if (!reworkOnly && row.review?.accepted !== false && (requirementsKey(row) !== requirements ||
+          row.review && row.review.workEventId !== work.eventId ||
           row.review && row.review.requirementEventId !== row.requirementEventId ||
           row.review?.requirements && row.review.requirements !== requirements)) {
         staleReview();

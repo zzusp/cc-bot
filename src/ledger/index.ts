@@ -1072,7 +1072,7 @@ export class TaskLedger {
           throw new Error("Lead verification has no matching work result");
         this.#sameSession(task, "work", event.sessionId);
         task.reviewDisposition = undefined;
-        task.review = { eventId: event.id, requirements: event.requirements, requirementEventId: task.requirementEventId, sessionId: event.sessionId, accepted: true, finalApproved: true,
+        task.review = { eventId: event.id, workEventId: event.workEventId, requirements: event.requirements, requirementEventId: task.requirementEventId, sessionId: event.sessionId, accepted: true, finalApproved: true,
           verifiedBy: "lead", reason: task.work.leadVerification, artifact: task.work.artifact, at };
         if (task.interruption?.reason === "unreviewed-result") task.interruption = undefined;
         return;
@@ -1086,7 +1086,7 @@ export class TaskLedger {
         if (task.operationGoal && !task.work.operation && event.accepted && event.finalApproved && event.verification?.stage === "verified")
           task.work.operation = operationCheckpoint(event.verification, task.work.toolReceipts ?? []);
         const finalApproved = event.finalApproved;
-        task.review = { eventId: event.id, requirements: event.requirements, requirementEventId: task.requirementEventId, sessionId: event.sessionId, accepted: event.accepted, reason: event.reason,
+        task.review = { eventId: event.id, workEventId: task.work.eventId, requirements: event.requirements, requirementEventId: task.requirementEventId, sessionId: event.sessionId, accepted: event.accepted, reason: event.reason,
           ...(event.accepted && event.artifact && { artifact: event.artifact }),
           ...(event.accepted && finalApproved !== undefined && { finalApproved }),
           ...(event.accepted && event.authorizationHandoffApproved !== undefined && { authorizationHandoffApproved: event.authorizationHandoffApproved }),
