@@ -4142,7 +4142,7 @@ export class CCApplication {
       const endingFinding=await this.#closeQuietly(task);
       const checked=this.ledger.checkLead(taskId,round,s.inputSeq);
       if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
-      if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result") return;
+      if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result" && task.interruption.reason!=="reply-review-rejected") return;
       // A valid final decision awaiting delivery is not a rejected stop check.
       if (!s.rejection && (s.decision?.kind==="quiet_close" || s.decision?.kind==="complete") &&
         (this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
@@ -4234,6 +4234,15 @@ export class CCApplication {
       const pending=s.pending && this.ledger.receipt(s.pending.receiptId);
       if (pending?.outcome==="unknown") {
         if (now-Date.parse(pending.at)>=60000) void this.#reportTaskBlockage(task,ref,"求助投递结果仍未确认");
+        continue;
+      }
+      // A native Review rejection is a new decision about the saved candidate,
+      // not a reason to keep replaying the stale settlement. Resume the saved
+      // result so the normal rejected-review path can start Work rework (or
+      // reach the bounded Lead disposition) using the persisted verdict.
+      if (task.interruption?.reason === "reply-review-rejected" && task.review?.accepted === false &&
+          task.candidateEventId && task.work && !this.#patrolTaskActive(task.id) && !this.#inFlight.has(task.id)) {
+        this.#trackWork(task.id, () => this.#finishWork(task), true);
         continue;
       }
       if (!live) {
