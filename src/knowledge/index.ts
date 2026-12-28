@@ -543,11 +543,11 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
     operatorPrinciples: openOperatorPrinciples(dataDir),
     session(role) {
       const router = role === "router";
-      const contactOwner = router || role === "work" || role === "contact";
+      const contactOwner = router || role === "work";
       const contactRead = contactOwner || role === "review";
       return {
         additionalDirectories: contactRead ? [memoryDir, contactsDir] : [memoryDir],
-        indexPaths: router || role === "review" || role === "contact" ? [memoryIndexPath, contactsIndexPath] : [memoryIndexPath],
+        indexPaths: router || role === "review" ? [memoryIndexPath, contactsIndexPath] : [memoryIndexPath],
         guidance: [memoryReadGuidance, ...(router ? [memoryWriteGuidance, routerLearningGuidance, contactGuidance]
           : role === "work" ? [memoryWriteGuidance, leadLearningGuidance, contactGuidance] : [])].join("\n"),
         hooks: {
