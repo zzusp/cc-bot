@@ -634,13 +634,18 @@ function reviewFinding(verdict: {accepted?:boolean; reason?:unknown}) {
 }
 
 function reviewedWorkDraft(team:InTurnReview|undefined) {
-  if (!team || team.replyOnly || !team.returned || team.candidateRevised || !team.received || !team.peerVerdict || !team.candidate) return;
+  if (!team || !team.returned || team.candidateRevised || !team.received || !team.peerVerdict || !team.candidate) return;
   try {
     const draft=JSON.parse(team.received.slice(team.request.length+1));
     const verdict=JSON.parse(team.peerVerdict.slice(team.response.length+1));
     const text=approvedDraft(team.candidate,verdict);
     const disposition=singleRouterDecision(draft?.disposition);
     const assistance=disposition?.action==="assist" ? disposition : undefined;
+    // Inquiry reviews are normally reply-only, but a reviewed assistance draft
+    // still needs the same approval binding before Router can send it. Do not
+    // discard that assistance merely because the surrounding inquiry review is
+    // marked replyOnly.
+    if (team.replyOnly && !assistance) return;
     const route=typeof draft.route==="string" ? draft.route : undefined;
     const report=!assistance && verdict.finalApproved===false && route ? {route,text} : undefined;
     if(draft?.candidate!==team.candidate || !text || !assistance && !report && verdict.finalApproved!==true) return;
