@@ -904,6 +904,8 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
     assert.equal(current.work?.result,candidate);
     assert.equal(ledger.events(task.id).filter(e=>e.kind==="restore-review-candidate").length,empty?1:0);
     assert.equal(ledger.events(task.id).filter(e=>e.kind==="work-complete").length,1);
+    if(!accepted) assert.equal(ledger.events(task.id).filter(e=>e.kind==="review" && !e.accepted && e.workEventId===workId).length,1,
+      "a rejected native verdict is persisted so recovery can count it");
     assert.equal(current.phase,accepted?"delivered":"running");
     assert.equal(current.interruption?.reason,accepted?undefined:"reply-review-rejected");
     if(!accepted)assert.equal(current.interruption?.detail,verdictReason);

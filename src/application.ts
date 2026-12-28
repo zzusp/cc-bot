@@ -1389,6 +1389,13 @@ export class CCApplication {
         if (latest?.requirementEventId!==current.requirementEventId || requirementsKey()!==requirements) return;
         const approvedText=approvedDraft(work.result,verdict);
         if (!verdict.accepted || needsText && !approvedText) {
+          // Persist the rejected verdict before leaving the breakpoint.  A native
+          // Review rejection is still a real review result; if it is represented
+          // only as an interruption, recovery replays the same candidate forever
+          // and the consecutive-rejection settlement never sees it.
+          this.ledger.record(task.id,{id:work.eventId+":review-rejected:"+reviewerSession,kind:"review",
+            sessionId:reviewerSession,workEventId:work.eventId,requirements,accepted:false,
+            finalApproved:false,reason:verdict.reason});
           this.ledger.record(task.id,{kind:"interrupted",reason:"reply-review-rejected",
             detail:reviewFinding(verdict)});
           return;
@@ -4704,17 +4711,25 @@ export class CCApplication {
             const approvedText=approvedDraft(peerReview.candidate,verdict);
             const missingPublicText=latest?.source && latest.resultDelivery?.kind!=="artifact" && !approvedText;
             const currentReview=latest?.candidateEventId === workEventId && latest.requirementEventId === current.requirementEventId && reviewSession;
+            const currentRequirements=id([latest?.requirementEventId ?? "", ...[...(latest?.source ? [latest.source] : []), ...(latest?.requirementSources ?? [])].map(ref=>JSON.stringify([ref,
+              this.channels.store.message(ref.channel,ref.conversationId,ref.messageId,true)?.message.revision ?? null]))]);
             if (currentReview && typeof verdict?.accepted === "boolean") {
               this.ledger.record(task.id,{kind:"link-session",role:"review",sessionId:reviewSession});
             }
             if (currentReview && (verdict?.accepted === false || verdict?.accepted === true && missingPublicText)) {
+              // Keep native Review's negative verdict in the ledger as well as
+              // the wake-up interruption.  Otherwise each recovery sees an
+              // unreviewed result and starts the same review again, so the
+              // rejection threshold can never transition to a Lead decision.
+              this.ledger.record(task.id,{id:workEventId+":review-rejected:"+reviewSession,kind:"review",
+                sessionId:reviewSession,workEventId,requirements:currentRequirements,accepted:false,
+                finalApproved:false,reason:verdict?.reason});
               this.ledger.record(task.id,{kind:"interrupted",reason:"reply-review-rejected",detail:reviewFinding(verdict)});
               return;
             }
             const assistance=reviewedWorkDraft(peerReview)?.assistance;
             if (currentReview && verdict?.accepted === true && (assistance || typeof verdict.finalApproved === "boolean")) {
-              const requirements=id([latest.requirementEventId ?? "", ...[...(latest.source ? [latest.source] : []), ...(latest.requirementSources ?? [])].map(ref=>JSON.stringify([ref,
-                this.channels.store.message(ref.channel,ref.conversationId,ref.messageId,true)?.message.revision ?? null]))]);
+              const requirements=currentRequirements;
               const verification=latest.operationGoal && !latest.work?.operation && verdict.verifiedOperation
                 ? operationCheckpoint({...verdict.verifiedOperation,stage:"verified",nextOwner:"none"},latest.work?.toolReceipts ?? []) : undefined;
               const finalApproved=!assistance && verdict.finalApproved===true;
