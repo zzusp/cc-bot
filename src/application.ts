@@ -3533,7 +3533,7 @@ export class CCApplication {
     return channelId ? { channelId, conversationId, privateConversation, ...(coordinator && { coordinator }) } : undefined;
   }
 
-  async #contactResolve(task: Task, source: SourceRef, request: Assistance, destinationRoute?: string, traceId?: string): Promise<(Omit<AssistanceRecipient, "recipientId"> & {recipientId?: string}) | undefined> {
+  async #contactResolve(task: Task, source: SourceRef, request: Assistance, destinationRoute?: string, traceId?: string): Promise<AssistanceRecipient | undefined> {
     const ref = typeof request.recipientRef === "string" ? undefined : request.recipientRef;
     const requestedName = request.recipientName?.normalize("NFKC").trim() || undefined;
     const requestedChannel = request.channelId?.trim() || destinationRoute || ref?.channel || source.channel;
@@ -3548,8 +3548,8 @@ export class CCApplication {
     const value = result.output as {status?:string;channel?:string;conversationId?:string;recipientId?:string};
     if (value.status !== "resolved" || !value.channel?.trim() || !value.conversationId?.trim()) return;
     if (requestedChannel && value.channel !== requestedChannel) return;
-    return { channel:value.channel, conversationId:value.conversationId,
-      ...(value.recipientId?.trim() && { recipientId:value.recipientId.trim() }) };
+    if (!value.recipientId?.trim()) return;
+    return { channel:value.channel, conversationId:value.conversationId, recipientId:value.recipientId.trim() };
   }
 
   async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance, destinationRoute?: string): Promise<(Omit<AssistanceRecipient, "recipientId"> & {recipientId?: string}) | undefined> {
