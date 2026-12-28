@@ -41,3 +41,5 @@ A configured fallback conversation is a destination, not a person. Lead may send
 Router sends the approved Lead draft to the exact authorized conversation the Lead chose. The destination does not have to be a source of the task; do not switch to another conversation or quote an unrelated message.
 
 - 新文件按 [目录规范](docs/storage-layout.md) 归位。任务沿用同一个目录和 TASK.md；持久状态、交付物和可重建临时文件分开，不自动搬动或清理有引用的旧文件。
+
+- **联系人渠道原则：需要某个联系人的反馈渠道时，直接联系 Contact 会话，由 Contact 会话依据已有联系人、历史会话和渠道事实查找并返回可用渠道；Work/Lead 不自行猜测，也不把“能否投递”与“是否已有登录授权”混成一个问题。Contact 返回渠道后按该渠道继续执行，不额外增加授权判断、门禁、特例或重复流程。
