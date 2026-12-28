@@ -25,7 +25,7 @@ function processTransport(binary: string, profile?: string): DingTalkTransport {
   return {
     run(args, cwd, signal) {
       return new Promise((done, fail) => {
-        execFile(binary, [...args, ...options, "-f", "json"], { cwd, signal, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 },
+        execFile(binary, [...options, ...args, "-f", "json"], { cwd, signal, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 },
           (error, stdout, stderr) => {
             if (error?.name === "AbortError") return fail(error);
             try { return done(JSON.parse(stdout)); } catch {}
@@ -41,7 +41,7 @@ function processTransport(binary: string, profile?: string): DingTalkTransport {
     },
     async *events(args, ready, signal, interrupted) {
       if (signal?.aborted) return;
-      const child = spawn(binary, [...args, ...options, "-f", "ndjson"], {
+      const child = spawn(binary, [...options, ...args, "-f", "ndjson"], {
         windowsHide: true, stdio: ["pipe", "pipe", "pipe"]
       });
       const stop = () => child.stdin.end();
