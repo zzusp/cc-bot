@@ -3556,12 +3556,17 @@ export class CCApplication {
   }
 
   async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance, destinationRoute?: string): Promise<(Omit<AssistanceRecipient, "recipientId"> & {recipientId?: string}) | undefined> {
-    if (request.accountHolderAuthorization) return this.#accountHolderRoute(task);
     const hasExplicitContact = Boolean(request.recipientName?.trim() || request.recipientRef);
     // Deterministic in-process fixtures intentionally emulate only the existing
     // roles. Production uses the transient Contact session for explicit people.
-    if (hasExplicitContact && !this.#options.run && this.#options.modelForRole)
+    if (hasExplicitContact && !this.#options.run && this.#options.modelForRole) {
+      // An explicitly selected recipient wins over the task's original account
+      // holder. This is required for operator-directed login challenges: Contact
+      // resolves the selected person, while it still cannot substitute anyone or
+      // choose a fallback.
       return this.#contactResolve(task, source, request, destinationRoute);
+    }
+    if (request.accountHolderAuthorization) return this.#accountHolderRoute(task);
     // Explicit conversation routes are the same selection for replies and assistance.
     // The "assist" address leaves recipient/fallback resolution to the existing assistance request.
     if (destinationRoute && destinationRoute !== "assist") {
