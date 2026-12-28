@@ -4627,7 +4627,10 @@ export class CCApplication {
           ...(current.operationGoal && {operationAttempt: { prior:priorAttempt, request:requestPhase, expiresAt:previousChallenge?.expiresAt }}),
           message, task: task.id, ...(originalLeadContinuation&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation ? attachments : workAttachments, citations: sources.map(requestReference),
           history: originalLeadContinuation ? priorFacts : freshAfterInput
-            ? carriedRequirements.filter(item => !item.startsWith("History from an ended attempt;"))
+            ? [
+                ...(original ? ["Original task request: " + original.message.text] : []),
+                ...inputs.map(entry => "Current requester instruction: " + entry.message.text)
+              ]
             : [...carriedRequirements, ...new Set(sources.flatMap(entry => this.#sourceHistory(entry))), ...priorFacts],
           currentFacts: [...assistanceFacts, ...(originalLeadContinuation?[instruction,"Current external commitments and internal check: "+JSON.stringify({expectedAt:current.expectedAt,checkInAt:current.checkInAt,checkAt:current.followUp?.plan.checkAt})]:[]),
             ...this.#deliveryFacts(current), ...(current.operationGoal ? [
