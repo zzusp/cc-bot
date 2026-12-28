@@ -30,6 +30,21 @@ test("temporary Contact role is read-only and returns a route without peer tools
   assert.match(JSON.stringify(options.systemPrompt), /temporary Contact session/);
 });
 
+test("native peer receipt timeout starts after SendMessage submission", { timeout: 10000 }, async t => {
+  const f = await fixture(t, () => ({ type: "text", text: "ready" }));
+  const { openRoleRunner } = await import("../src/role-runner.ts");
+  const runner = openRoleRunner({ ...f, role: "review", sessionName: "cc-receipt-timeout-" + process.pid });
+  try {
+    const pending = runner.receivePeer("receipt-required", async (_publisher, progress) => {
+      progress.submitted();
+    }, undefined, 25);
+    await assert.rejects(pending, (error: unknown) =>
+      error instanceof Error && (error as Error & { code?: string }).code === "peer-not-received");
+  } finally {
+    await runner.close();
+  }
+});
+
 test("compaction guidance follows the active role, including read-only Lead turns", () => {
   const common = { workspace: tmpdir(), dataDir: tmpdir(), env: {} };
   const prompt = (options: Parameters<typeof buildSessionOptions>[0]) =>
