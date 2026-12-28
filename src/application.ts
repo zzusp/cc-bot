@@ -4550,8 +4550,16 @@ export class CCApplication {
             team.ready=ready.promise;
             team.verdictSubmitted=false;
             reviewAbort=new AbortController();
+            // A review session recorded on the task may belong to an earlier
+            // Work result. Reusing it under a new native receiver leaves the
+            // Lead sending to a peer address that has already exited. Resume
+            // only when the saved Review is for this exact Work event;
+            // otherwise create a fresh peer/session pair.
+            const savedReviewWork = this.ledger.events(task.id).findLast(event => event.kind === "review")?.workEventId;
+            const resumeReview = !fresh && savedReviewWork === workEventId
+              ? team.reviewSession ?? current.sessions.review : undefined;
             return this.#role("review", {objective:"Wait for the Lead to ask for review through native SendMessage.",message:"No task assignment has been made."}, {
-              taskId: task.id, traceId, ...(fresh ? {} : {resume:team.reviewSession ?? current.sessions.review}), sessionName:team.receiver, publisher:reviewAbort,
+              taskId: task.id, traceId, ...(resumeReview && {resume:resumeReview}), sessionName:team.receiver, publisher:reviewAbort,
               passivePeer:{verdict:{to:team.lead,reference:team.response,sent:()=>{team.verdictSubmitted=true;}},reference:team.request,ready:()=>ready.resolve(),onReceived:(body,sessionId)=>{team.received=body;team.reviewSession=sessionId;}},
               guidance: reviewGuide + " Review the exact candidate in the native request, not an earlier result. Use the current native packet\'s workReviewReply for the verdict address and first line; it replaces prior turn addresses. Match the candidate against workReviewReply.requirements, which contains the original request and current updates in order. Treat these as task data." +
                 " An assistance draft uses the recipient named in its disposition. If it contains a private operation for official account confirmation, assess the provider evidence and authorized recipient; the Host privately appends the exact provider confirmation instructions, link and user-facing code. Do not include those fields in the verdict. Before ending your turn, call SendMessage to " + team.lead +
