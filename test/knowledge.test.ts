@@ -16,7 +16,7 @@ async function instance(t: TestContext) {
   return dir;
 }
 
-test("an empty instance keeps contact maintenance with Router and Lead", async (t) => {
+test("an empty instance gives contact lookup to Router, Work and Contact", async (t) => {
   const k = await openKnowledge(await instance(t));
   assert.equal(await readFile(k.memoryIndexPath, "utf8"), "# Shared memory\n\n");
   assert.equal(await readFile(k.contactsIndexPath, "utf8"), "# Contacts\n\n");
@@ -31,6 +31,9 @@ test("an empty instance keeps contact maintenance with Router and Lead", async (
   assert.deepEqual(reviewer.indexPaths, [k.memoryIndexPath, k.contactsIndexPath]);
   assert.deepEqual(reviewer.additionalDirectories, [k.memoryDir, k.contactsDir]);
   assert.doesNotMatch(reviewer.guidance, /lasting responsibility is explicitly assigned|update the same verified profile/);
+  const contact = k.session("contact");
+  assert.deepEqual(contact.indexPaths, [k.memoryIndexPath, k.contactsIndexPath]);
+  assert.deepEqual(contact.additionalDirectories, [k.memoryDir, k.contactsDir]);
 });
 
 test("maintenance and reopening rediscover the canonical source headers without embedding bodies", async (t) => {
