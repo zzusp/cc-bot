@@ -2744,6 +2744,16 @@ export class CCApplication {
     }
     if (this.channels.usesPlatformReplies(source.channel) && (decision.action==="reply" || decision.action==="task_message"))
       decision=task && (task.phase==="closed" || task.phase==="delivered") ? {...decision,action:"task_message"} : {...decision,action:"work",instruction:decision.instruction ?? text};
+    // A console input explicitly attached to a task with a recoverable Lead
+    // breakpoint is a new execution instruction, not a passive message for the
+    // old Lead transcript. Let Work recompute the current round immediately;
+    // otherwise the message is classified as context-only and the stale
+    // recovery can keep owning the task indefinitely.
+    const restartBlockedRound = explicit && task?.interruption &&
+      ["unreviewed-result", "review-decision-missing", "reply-review-rejected"].includes(task.interruption.reason);
+    if (decision.action === "task_message" && task && restartBlockedRound) {
+      decision = { action: "work", taskId: task.id, instruction: text, resume: true };
+    }
     if (decision.action === "task_message" && task) {
       this.channels.store.deferControl(entry.sequence,{taskId:task.id,leadMessage:true,instruction:entry.message.text,candidates:[]});
       this.#event("lead.message.handoff","Task message assigned to its original Lead","work",task.id,undefined,{traceId});
