@@ -1640,6 +1640,18 @@ export class CCApplication {
       if (!sent && this.ledger.currentDueTask(notice)) this.#stopUnchangedPatrol(notice,task);
       return notice;
     }
+    // A Lead result can already be persisted even when the native handoff to
+    // Router is not. This is an internal relay failure, not an external wait:
+    // continue the saved result through Review/Goal Review and let the normal
+    // delivery/fallback path decide the next action instead of parking the
+    // original task behind a suspended interruption.
+    if (!this.#options.run && task && notice.kind==="interruption" &&
+        task.interruption?.reason==="handoff-not-sent" &&
+        task.candidateEventId && task.work?.eventId===task.candidateEventId &&
+        this.ledger.currentDueTask(notice) && !this.#inFlight.has(task.id)) {
+      await this.#finishWork(task, notice.id, notice);
+      return notice;
+    }
     if (!this.#options.run && task && notice.kind==="interruption" && task.interruption?.detail==="peer-not-received" &&
         !task.work && task.source && !task.operationGoal && this.ledger.currentDueTask(notice)) {
       const handoffFailures = this.ledger.events(task.id).filter(event => event.kind === "interrupted" &&
