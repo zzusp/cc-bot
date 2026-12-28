@@ -295,12 +295,12 @@ function singleRouterDecision(output: unknown): Decision | undefined {
   return isRouterDecision(output) ? output : undefined;
 }
 
-const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. Choose the appropriate audience and route based on what needs communicating. When no suitable or usable communication route remains, address the configured fallback conversation directly without recipientRef, recipientName or an @mention; choose content appropriate for that audience. A request for private contact must not go to a group. Do not use time for human action. Only a confirmed channel message counts.";
+const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. A private message to the selected person does not require accountHolderAuthorization; that legacy field must not choose or override the recipient. Choose the appropriate audience and route based on what needs communicating. When no suitable or usable communication route remains, address the configured fallback conversation directly without recipientRef, recipientName or an @mention; choose content appropriate for that audience. A request for private contact must not go to a group. Do not use time for human action. Only a confirmed channel message counts.";
 function reviewedDisposition(decision:Decision, ledger:TaskLedger) {
   if (decision.action==="close") return true;
   if (decision.action==="assist") {
     const request=decision.assistance;
-    return !!request && !request.accountHolderAuthorization && typeof request.text==="string" && !!request.text.trim() && typeof request.nextStep==="string" && !!request.nextStep.trim() &&
+    return !!request && typeof request.text==="string" && !!request.text.trim() && typeof request.nextStep==="string" && !!request.nextStep.trim() &&
       Date.parse(request.checkAt)>Date.now();
   }
   return decision.action==="follow_up" && ledger.canScheduleFollowUp(decision.followUp) &&
@@ -3566,7 +3566,6 @@ export class CCApplication {
       // choose a fallback.
       return this.#contactResolve(task, source, request, destinationRoute);
     }
-    if (request.accountHolderAuthorization) return this.#accountHolderRoute(task);
     // Explicit conversation routes are the same selection for replies and assistance.
     // The "assist" address leaves recipient/fallback resolution to the existing assistance request.
     if (destinationRoute && destinationRoute !== "assist") {
