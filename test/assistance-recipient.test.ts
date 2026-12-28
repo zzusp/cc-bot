@@ -20,7 +20,7 @@ const outreach = (target: {recipientName: string} | {recipientRef: typeof histor
   action: "assist", title: "Verify contact information",
   assistance: {...target, text:"What name and role do you use for work?", nextStep:"Verify and record the reply",checkAt:date(60_000)}
 });
-async function fixture(t: import("node:test").TestContext, run: ApplicationOptions["run"], extra?: Partial<ChannelAdapter>) {
+async function fixture(t: import("node:test").TestContext, run: ApplicationOptions["run"], extra?: Partial<ChannelAdapter>, appOptions: Partial<ApplicationOptions> = {}) {
   const dir = await mkdtemp(join(tmpdir(),"cc-assistance-recipient-"));
   const ledger = new TaskLedger(join(dir,"tasks.sqlite")), store = new ChannelStore(join(dir,"channels.sqlite"));
   const sends: SendIntent[] = [];
@@ -29,7 +29,7 @@ async function fixture(t: import("node:test").TestContext, run: ApplicationOptio
     return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"out-"+sends.length};
   },...extra};
   const channels = new ChannelGateway({store,adapters:[adapter]});
-  const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run: withReplyReview(run)});
+  const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run: withReplyReview(run), ...appOptions});
   t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   return {app,channels,store,ledger,sends};
 }
@@ -88,6 +88,26 @@ test("private assistance resolves a referenced peer by stable sender ID", async 
   assert.equal(f.sends.length,1);
   assert.equal(f.sends[0]?.conversationId,"known-direct-room");
 
+});
+
+test("DingTalk self-targeted assistance uses the configured fallback instead of a self-DM", async t=>{
+  const f = await fixture(t, async (_options, turn) => {
+    if (turn.message === "Ask me privately") return result({action:"assist",assistance:{
+      recipientName:"孙鹏", privateOnly:true, text:"Please confirm the login.",
+      nextStep:"Continue after confirmation", checkAt:date(60_000)
+    }});
+    return result({action:"ignore"});
+  }, {
+    id:"dingtalk",
+    async resolveDirectAssistanceRecipient() {
+      return {channel:"dingtalk",conversationId:"self-room",recipientId:"self"};
+    }
+  }, {env:{CC_DINGTALK_SELF_ID:"self",CC_ASSISTANCE_FALLBACK_CHANNEL:'["dingtalk","fallback-room",false]'}});
+  f.channels.receive(incoming("asking","Ask me privately",{channel:"dingtalk"}));
+  await f.app.poll();
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0]?.conversationId,"fallback-room");
+  assert.equal(f.sends[0]?.mentions,undefined);
 });
 
 test("private assistance resolves a historical reference outside the current task by its named peer", async t=>{

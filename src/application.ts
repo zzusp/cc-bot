@@ -293,7 +293,7 @@ function singleRouterDecision(output: unknown): Decision | undefined {
   return isRouterDecision(output) ? output : undefined;
 }
 
-const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. Recipient selection comes only from the current task instruction, Router/Lead decision, or an explicit fallback choice; never infer it from who initiated an operation or from an authorization flag. When no suitable or usable communication route remains, address the configured fallback conversation directly without recipientRef, recipientName or an @mention; choose content appropriate for that audience. A request for private contact must not go to a group. Do not use time for human action. Only a confirmed channel message counts.";
+const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. Recipient selection comes only from the current task instruction, Router/Lead decision, or an explicit fallback choice; never infer it from who initiated an operation or from an authorization flag. When no suitable or usable communication route remains, address the configured fallback conversation directly without recipientRef, recipientName or an @mention; choose content appropriate for that audience. A request for private contact must not go to a group. If the selected person resolves to this channel's own account, treat that as Bot-self behavior rather than a deliverable private route and use the configured fallback conversation without choosing another person. Do not use time for human action. Only a confirmed channel message counts.";
 function reviewedDisposition(decision:Decision, ledger:TaskLedger) {
   if (decision.action==="close") return true;
   if (decision.action==="assist") {
@@ -3804,7 +3804,21 @@ export class CCApplication {
     // Provider challenges are Bot operations. Recipient selection must come
     // from the current Router/Lead decision or the configured fallback, never
     // from the operation initiator or a legacy authorization marker.
-    const target = await this.#resolveAssistanceRecipient(task, source, request, destinationRoute);
+    let target = await this.#resolveAssistanceRecipient(task, source, request, destinationRoute);
+    const selfDingTalkId = (this.#options.env ?? process.env).CC_DINGTALK_SELF_ID?.trim();
+    if (target?.channel === "dingtalk" && selfDingTalkId && target.recipientId === selfDingTalkId) {
+      // A DingTalk self-DM can be accepted by the provider and echoed back to
+      // the Bot's own account without producing a user-visible notification.
+      // It is Bot-self behavior, not a usable human delivery route. Move the
+      // already-selected operation to the configured fallback instead of
+      // guessing another person or recording a false successful send.
+      const fallback = this.#assistanceFallback();
+      const fallbackConversation = fallback?.conversationId ?? (fallback?.channelId === "web" ? "primary" : undefined);
+      if (!fallback?.channelId || !fallbackConversation ||
+          !this.channels.allowsOutboundConversation(fallback.channelId, fallbackConversation) ||
+          fallback.channelId === target.channel && fallbackConversation === target.conversationId) return "route-unavailable" as const;
+      target = { channel: fallback.channelId, conversationId: fallbackConversation };
+    }
     if (!target) return "route-unavailable" as const;
     const existing = this.ledger.receipt(operation);
     const { channel, conversationId, recipientId } = target;
