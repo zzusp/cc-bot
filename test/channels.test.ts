@@ -19,6 +19,17 @@ test("private files never use a group or a different DingTalk peer", async () =>
   assert.deepEqual(calls, []);
 });
 
+test("DingTalk self direct messages use the personal recipient route", async () => {
+  const calls: string[][] = [];
+  const channel = new DingTalkChannel({selfSenderId:"self", directPeers:{"self-dm":"self"}, transport:{
+    async *events(){}, async run(args){calls.push([...args]); return {ok:true,data:{openMessageId:"sent",openConversationId:"self-dm"}};}
+  }});
+  const receipt = await channel.send({channel:"dingtalk",id:"self-send",conversationId:"self-dm",text:"visible self message"});
+  assert.equal(receipt.state,"sent");
+  assert.ok(calls.some(args=>args.includes("--open-dingtalk-id") && args.includes("self")));
+  assert.ok(!calls.some(args=>args.includes("--chat-id") && args.includes("self-dm")));
+});
+
 test("DingTalk files require a known conversation after restart", async () => {
   const calls: string[][] = [];
   const channel = new DingTalkChannel({selfSenderId:"self", directPeers:{dm:"requester"}, transport:{

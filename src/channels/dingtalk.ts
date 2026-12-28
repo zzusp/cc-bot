@@ -520,8 +520,9 @@ export class DingTalkChannel implements ChannelAdapter {
     // The send CLI accepts a chat ID for direct messages. Using only the peer
     // ID lets DWS choose another direct conversation for the same person, which
     // breaks exact saved-route delivery when several chats share that peer.
-    return this.#peers.has(conversationId) || this.#resolvedDirectPeers.has(conversationId)
-      ? ["--chat-id", conversationId] : ["--group", conversationId];
+    const peer = this.#peers.get(conversationId) ?? this.#resolvedDirectPeers.get(conversationId);
+    if (peer === this.#self) return ["--open-dingtalk-id", peer];
+    return peer ? ["--chat-id", conversationId] : ["--group", conversationId];
   }
 
   allowsOutboundConversation(conversationId: string): boolean {
