@@ -4229,6 +4229,18 @@ export class CCApplication {
         }
         continue;
       }
+      // Any rejected settlement must leave a durable wake-up owner.  The model
+      // may return a structurally valid-looking wait that the ledger rejects
+      // for a different reason (for example a stale person checkAt); leaving
+      // that open settlement without an interruption makes the task silently
+      // stop after Work has already produced a result.
+      if (s.rejection && !task.followUp && task.phase === "running" && !task.interruption) {
+        const reason = s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
+        this.ledger.record(task.id, { kind:"interrupted", reason,
+          detail:"Settlement rejected the Lead decision: " + s.rejection + ". Resume the saved Work result instead of leaving an ownerless open settlement." });
+        void this.#reportTaskBlockage(this.ledger.task(task.id)!, "settlement-recovery:" + s.roundId, s.rejection);
+        continue;
+      }
       const live=this.#liveWork.get(task.id);
       const ref="ledger-notice:"+s.roundId+":"+s.inputSeq;
       const pending=s.pending && this.ledger.receipt(s.pending.receiptId);
