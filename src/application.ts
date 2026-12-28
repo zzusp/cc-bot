@@ -1611,6 +1611,12 @@ export class CCApplication {
     }
     if (!this.#options.run && task && notice.kind==="interruption" &&
         task.interruption?.unsentAssignment && this.ledger.currentDueTask(notice)) {
+      const handoffFailures = this.ledger.events(task.id).filter(event => event.kind === "interrupted" &&
+        (event.reason === "handoff-not-sent" || event.detail === "router-handoff-not-sent" || event.detail === "peer-not-received")).length;
+      if (handoffFailures >= 2) {
+        this.#stopUnchangedPatrol(notice, task);
+        return notice;
+      }
       const pending = task.interruption.unsentAssignment;
       const entry = this.channels.store.message(pending.source.channel,pending.source.conversationId,pending.source.messageId,true);
       if (!entry || entry.disposition || entry.message.revision !== pending.revision) {
@@ -1623,6 +1629,12 @@ export class CCApplication {
     }
     if (!this.#options.run && task && notice.kind==="interruption" && task.interruption?.detail==="peer-not-received" &&
         !task.work && task.source && !task.operationGoal && this.ledger.currentDueTask(notice)) {
+      const handoffFailures = this.ledger.events(task.id).filter(event => event.kind === "interrupted" &&
+        (event.reason === "handoff-not-sent" || event.detail === "router-handoff-not-sent" || event.detail === "peer-not-received")).length;
+      if (handoffFailures >= 2) {
+        this.#stopUnchangedPatrol(notice, task);
+        return notice;
+      }
       const original=this.channels.store.message(task.source.channel,task.source.conversationId,task.source.messageId,true);
       // The prior authorized assignment never reached execution. Reuse its task, original message and Lead identity.
       if (original && original.disposition!=="refused") {
@@ -5779,6 +5791,13 @@ export class CCApplication {
       let nativeThreadToolUseId: string | undefined;
       let nativeThreadSent = false;
       let relayRejected = false, nativeRelayAccepted = false;
+      // Bound one failed native handoff reference to at most one correction.
+      // Repeating the same reference forever hides the real failure and can
+      // keep a Lead turn busy without advancing the task.
+      const nativeSendFailures = new Map<string, number>();
+      const nativeSendKey = (packet: {to?: unknown; message?: unknown} | null | undefined) =>
+        typeof packet?.to === "string" && typeof packet.message === "string"
+          ? packet.to + "\u0000" + packet.message.split("\n", 1)[0] : undefined;
       let dispatchToolUseId: string | undefined, dispatchIntentSubmitted = false;
       let finalDraft: InTurnReview["handedOffFinal"];
       const assistanceDispatches=new Map<string,{approval:NativeAssistanceHandoff; send:NativeDispatch}>();
@@ -5789,6 +5808,9 @@ export class CCApplication {
           if (event.hook_event_name !== "PreToolUse") return {};
           const nativeIntent = input.dispatchIntent;
           const requested = event.tool_input as {to?: string; message?: string} | null;
+          const failedKey = nativeSendKey(requested);
+          if (failedKey && (nativeSendFailures.get(failedKey) ?? 0) >= 2)
+            return {decision:"block",reason:"This native SendMessage reference has failed twice in this turn. Do not retry it; return the concrete handoff failure."};
           const inline=role==="router" ? [this.#residentInquiry,...this.#residentLiveInquiries].find(x=>x&&requested?.to===x.address&&requested.message?.startsWith(x.reference+"\n")) : undefined;
           const inlineCall=inline && requested?.to===inline.address && requested.message?.startsWith(inline.reference+"\n");
           const bound=inlineCall ? await inline.prepare(requested!.message!.slice(inline.reference.length+1)) : undefined;
@@ -5892,17 +5914,23 @@ export class CCApplication {
           if (nativeHandoff && nativeIntent && requested?.message && requestedReference) {
             let approval: NativeReport | NativeAssistanceHandoff | undefined;
             await nativeIntent.available; // Provision the peer; the SDK itself reports transport failure.
-            let reply:{taskId?:string;text:string;route:string;replyTo?:string;mentions?:string[];deliveryTarget?:DeliveryTarget;disposition?:Pick<Decision,"action">;commitments?:ReplyCommitments};
+            let reply:{taskId?:string;text:string;route?:string;replyTo?:string;mentions?:string[];deliveryTarget?:DeliveryTarget;disposition?:Pick<Decision,"action">;commitments?:ReplyCommitments};
             const normalizedMessage = requestedReference === nativeIntent.reference
               ? requested.message!
               : nativeIntent.reference + requested.message!.slice(requestedReference!.length);
             try { reply=JSON.parse(normalizedMessage.slice(nativeIntent.reference.length+1)); }
             catch { return {decision:"block",reason:"Use a JSON reply with text and destination."}; }
-            if (!reply || typeof reply.text!=="string" || !reply.text.trim() || typeof reply.route!=="string" ||
-                !reply.route.trim() || reply.taskId!==undefined && reply.taskId!==nativeIntent.taskId)
+            // The Lead contract exposes the selected destination as deliveryTarget, while
+            // older Router packets use the compact route field. Accept both representations
+            // and normalize once here so a valid reviewed handoff is not rejected merely
+            // because the sender used the richer deliveryTarget shape.
+            const route = typeof reply?.route === "string" && reply.route.trim()
+              ? reply.route.trim() : reply?.deliveryTarget?.conversationId;
+            if (!reply || typeof reply.text!=="string" || !reply.text.trim() ||
+                typeof route!=="string" || !route.trim() || reply.taskId!==undefined && reply.taskId!==nativeIntent.taskId)
               return {decision:"block",reason:"The handoff needs text, a destination and the current task."};
             const approved=team && !team.replyOnly ? reviewedWorkDraft(team) : undefined;
-            const {text,route}=reply;
+            const {text}=reply;
             const target=reply.deliveryTarget;
             // The sender owns the actual native text. The host reads bound fields for delivery.
             if (team && !team.replyOnly) {
@@ -6039,7 +6067,12 @@ export class CCApplication {
           const result=event.tool_response as {success?:boolean};
           if(role==="router" && packet.to && packet.message && typeof result?.success==="boolean")
             this.#routerIntakes.get(packet.to+"\u0000"+packet.message.split("\n",1)[0])?.outcome(result.success);
-          if(result?.success===false) releaseUnsent(event.tool_use_id);
+          if(result?.success===false) {
+            releaseUnsent(event.tool_use_id);
+            const key=nativeSendKey(packet), failures=key ? (nativeSendFailures.get(key) ?? 0) + 1 : 0;
+            if(key) nativeSendFailures.set(key,failures);
+            if(failures>=2) return {decision:"block",reason:"This native SendMessage reference has failed twice in this turn. Do not retry it; return the concrete handoff failure."};
+          }
           if(result?.success!==true) return {};
           const assistance=assistanceDispatches.get(event.tool_use_id);
           const dispatch=nativeDispatches.get(event.tool_use_id);
@@ -6130,8 +6163,11 @@ export class CCApplication {
             if(event.hook_event_name==="PostToolUseFailure") {
               releaseUnsent(event.tool_use_id);
               const packet=event.tool_input as {to?:string;message?:string};
+              const key=nativeSendKey(packet), failures=key ? (nativeSendFailures.get(key) ?? 0) + 1 : 0;
+              if(key) nativeSendFailures.set(key,failures);
               if(role==="router" && packet.to && packet.message)
                 this.#routerIntakes.get(packet.to+"\u0000"+packet.message.split("\n",1)[0])?.outcome(false);
+              if(failures>=2) return {decision:"block",reason:"This native SendMessage reference has failed twice in this turn. Do not retry it; return the concrete handoff failure."};
             }
             return {};
           }]}],
