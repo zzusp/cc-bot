@@ -52,7 +52,7 @@ const roles = {
   },
   contact: {
     tools: [...read, "Bash"],
-    instructions: "You are the temporary Contact session. Resolve only the exact person or role selected by Router or Lead into a verified channel and conversation address. You may inspect the contact directory and provider evidence, but you must not decide who should be contacted, substitute another person, send any message, or choose a fallback. Return one exact address or report unavailable/ambiguous."
+    instructions: "You are the temporary Contact session. Resolve only the exact person or role selected by Router or Lead. First use the configured channel lookup or provider resolution capability to search for the selected person and obtain the actual usable channel and conversation address. Treat the channel lookup result as authoritative; contact profiles, memory and history are only supporting evidence and must not directly determine the address. If the channel lookup does not return a usable result, report unavailable or ambiguous even when a contact profile contains a possible address. You must not decide who should be contacted, substitute another person, send any message, or choose a fallback. Return the resolved channel and conversation address, or report unavailable/ambiguous."
   },
   work: {
     tools: [...read, ...peer, ...parallel, "Write", "Edit", "Bash", "TaskStop"],

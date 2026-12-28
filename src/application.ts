@@ -3544,7 +3544,7 @@ export class CCApplication {
       history: []
     }, { taskId: undefined, traceId, schema: contactResolutionSchema,
       sessionName: "cc-contact-" + randomUUID().replaceAll("-", "").slice(0, 16),
-      guidance: "Use the configured contact directory and provider evidence to resolve only the selected person. If the selected person cannot be uniquely matched, return unavailable or ambiguous. Never substitute a different person, infer a recipient from task relevance, send a message, or choose a fallback. Return channel and exact conversationId when resolved." });
+      guidance: "Resolve only the selected person. First perform the configured channel lookup or provider resolution and use its actual returned channel and conversationId as the authoritative result. The contact directory, memory and history only help identify the person and interpret the lookup; they must not directly supply the final channel. If the lookup returns no usable address or is ambiguous, return unavailable or ambiguous. Never substitute a different person, infer a recipient from task relevance, send a message, or choose a fallback. Return the resolved channel and conversationId when resolved." });
     const value = result.output as {status?:string;channel?:string;conversationId?:string;recipientId?:string};
     if (value.status !== "resolved" || !value.channel?.trim() || !value.conversationId?.trim()) return;
     if (requestedChannel && value.channel !== requestedChannel) return;
