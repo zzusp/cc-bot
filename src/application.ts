@@ -4532,10 +4532,15 @@ export class CCApplication {
           forkVerification = !!executionResume;
         }
         const requestPhase = continuation ? "confirmation" : operationInput ? "new-input" : "internal";
-        const freshAfterExpiry = !!current.operationGoal && requestPhase === "new-input" && priorAttempt === "expired";
-        if (freshAfterExpiry && operationInput && operationInputSequence !== operationInput.sequence) {
-          // New execution context of the same task Lead: the old SDK transcript can
-          // contain instructions and tool assumptions scoped to an ended attempt.
+        // A new requester input starts a new execution context for the same task.
+        // Reusing the old SDK transcript here lets a stale follow_up or blocked
+        // disposition win over the current instruction even after the ledger has
+        // started a fresh round. Keep the durable task facts, but let the new turn
+        // recompute the next action from the current input.
+        const staleLifecycle = !!current.interruption || !!current.followUp || !!current.settlement?.rejection;
+        const freshAfterInput = requestPhase === "new-input" && !!operationInput &&
+          operationInputSequence !== operationInput.sequence && staleLifecycle;
+        if (freshAfterInput) {
           executionResume = undefined;
           operationInputSequence = operationInput.sequence;
         }
@@ -4552,14 +4557,14 @@ export class CCApplication {
             ? "History from an ended attempt; not a current instruction to keep that attempt waiting: "
             : "Recorded requirement update: ") + entry.message.text)
         ];
-        const priorFacts = previous && !freshAfterExpiry ? [
+        const priorFacts = previous && !freshAfterInput ? [
           "Prior Work report (compare with the underlying evidence; not a fresh verification): " + previous.result,
           ...(previous.operation ? ["Prior operation checkpoint: " + JSON.stringify(operationSummary(previous.operation)) +
             "."] : []),
           ...(previous.reviewEvidence ? ["Previously recorded private evidence; confirm whether it still applies: " + previous.reviewEvidence] : []),
           ...(artifact ? ["Prior Work evidence artifact: " + artifact.path] : [])
         ] : [];
-        const originalLeadContinuation=ledgerContinuation && !!executionResume && !forkVerification && !freshAfterExpiry && !inputs.length;
+        const originalLeadContinuation=ledgerContinuation && !!executionResume && !forkVerification && !freshAfterInput && !inputs.length;
         const message = originalLeadContinuation ? "Ledger notice" : inputs.length > 1
           ? JSON.stringify(inputs.map(({ message }, i) => ({ position: i + 1, text: message.text })))
           : inputs[0]?.message.text ?? (current.operationGoal ? operationInput?.message.text : undefined) ?? [...priorUpdates].sort((a,b)=>b.sequence-a.sequence)[0]?.message.text ?? original?.message.text ?? task.title;
@@ -4621,7 +4626,7 @@ export class CCApplication {
           objective: current.operationGoal ? "Requested operation outcome: " + current.operationGoal : instruction,
           ...(current.operationGoal && {operationAttempt: { prior:priorAttempt, request:requestPhase, expiresAt:previousChallenge?.expiresAt }}),
           message, task: task.id, ...(originalLeadContinuation&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation ? attachments : workAttachments, citations: sources.map(requestReference),
-          history: originalLeadContinuation ? priorFacts : freshAfterExpiry
+          history: originalLeadContinuation ? priorFacts : freshAfterInput
             ? carriedRequirements.filter(item => !item.startsWith("History from an ended attempt;"))
             : [...carriedRequirements, ...new Set(sources.flatMap(entry => this.#sourceHistory(entry))), ...priorFacts],
           currentFacts: [...assistanceFacts, ...(originalLeadContinuation?[instruction,"Current external commitments and internal check: "+JSON.stringify({expectedAt:current.expectedAt,checkInAt:current.checkInAt,checkAt:current.followUp?.plan.checkAt})]:[]),
@@ -4633,7 +4638,7 @@ export class CCApplication {
             "Prior effect certainty: " + (current.interruption?.reason === "unknown-effect" ? "unknown" : "see recorded provider results")
           ] : [])],
           evidence: [
-            ...(!freshAfterExpiry && current.interruption ? ["Recorded work interruption: " + JSON.stringify(current.interruption)] : []),
+            ...(!freshAfterInput && current.interruption ? ["Recorded work interruption: " + JSON.stringify(current.interruption)] : []),
           ]
         }, { resume: executionResume,
           ...(!this.#options.run && {settlementRound:workEventId,schema:settlementSchema}),
