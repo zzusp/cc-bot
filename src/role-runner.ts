@@ -701,7 +701,12 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
             submitted() {
               if (stage === "receipt") return;
               stage = "receipt";
-              clearTimeout(peer.timer);
+              // A successful SendMessage tool result only means that the
+              // message was accepted into the destination session's inbox.
+              // Keep a separate receipt window until that session actually
+              // emits the peer message.  Clearing the timer here turns an
+              // unread inbox entry into an infinite wait.
+              waitFor();
             },
             failed(error) {
               fail(error ?? new RoleRunError("peer-send-failed", undefined, sessionId));
