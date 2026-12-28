@@ -1176,7 +1176,6 @@ export class TaskLedger {
           if ((receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined)) !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
           if (!assistanceDeadline(receipt.assistance?.checkAt)) throw new Error("Assistance requires a recorded deadline");
           // 首次等待沿用发送期限。原 Lead 根据后续回复决定的复核时间独立保留。
-          if (!task.settlement && receipt.assistance?.authorizationRequester) plan.checkAt = timestamp(receipt.assistance.checkAt);
           if (task.interruption?.reason === "assistance-failed" || task.interruption?.eventId === assistanceBreakpointId(plan.receiptId)) task.interruption = undefined;
         }
         if (plan.kind === "prerequisite") {

@@ -139,7 +139,6 @@ export interface Receipt {
     requestedAt?: string;
     recipientName?: string;
     requestText?: string;
-    authorizationRequester?: SourceRef;
     expectedReply?: string;
     blockingReason?: string;
     ownerRef?: SourceRef;
