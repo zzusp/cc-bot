@@ -1941,7 +1941,7 @@ export class CCApplication {
         objective:(task.checkInAt === notice.expectedAt ? "A promised progress update is now due and the task is not yet delivered. " : "An externally communicated completion estimate is now due and the task is not yet delivered. ") + "Talk to the requester like a colleague in this conversation, not like a status report. Say what changed since the last message and what you are doing next, with the detail this conversation needs. If there is no change but this check-in was explicitly promised, just say what you are waiting on and what you will do next; do not recycle the earlier report or add a generic line about no reliable completion time. Do not close the task or restart work merely because a public promise is due. " + commitmentGuide + " " + progressReplyGuide,
         event:"ledger-notice",message:JSON.stringify(notice),
         currentFacts:this.#progressFacts(task, source)
-      }, {resume:task.sessions.work,taskId:task.id,traceId:notice.id,readOnlyProgress:true,ledgerReminder:true,
+      }, {sessionName:"cc-estimate-" + task.id.slice(0,12),taskId:task.id,traceId:notice.id,readOnlyProgress:true,ledgerReminder:true,
         schema:{type:"object",properties:{outline:outlineSchema,text:{type:"string"},commitments:commitmentSchema},required:["outline","text"],additionalProperties:false}});
     } catch (error) {
       if (!requestStopped(error)) throw error;
@@ -1953,8 +1953,17 @@ export class CCApplication {
     const reply = requesterReadyText(workCompletion(output?.text?.trim() || result.text, false).result);
     if (!this.#available() || !reply) return;
     const commitments=replyCommitments(output?.commitments ?? (output?.expectedAt ? {expectedAt:output.expectedAt} : undefined));
-    await this.#reply(source,{text:reply,outline:output?.outline},operation,task,false,undefined,notice.id,undefined,undefined,false,false,undefined,false,task,false,undefined,commitments);
-    this.ledger.finishEstimate(notice);
+    try {
+      await this.#reply(source,{text:reply,outline:output?.outline},operation,task,false,undefined,notice.id,undefined,undefined,false,false,undefined,false,task,false,undefined,commitments);
+      this.ledger.finishEstimate(notice);
+    } catch (error) {
+      if (!replyReviewRejected(error)) throw error;
+      // A rejected estimate reply is not a new task breakpoint. Do not replay
+      // the same stale estimate and re-enter Reply Review indefinitely.
+      this.ledger.finishEstimate(notice);
+      this.#event("estimate.reply-rejected", "Estimate reply rejected; stale estimate consumed without replay", "review", task.id,
+        undefined, {state:"failed",traceId:notice.id});
+    }
   }
 
   #recordPatrolRejection(notice: DueNotice, error: unknown) {
