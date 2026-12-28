@@ -32,6 +32,9 @@ test("round-scoped settlement does not close the parent task", () => {
   const parsed = parseSettlement({decision:{kind:"quiet_close",scope:"round",reason:"Only the confirmation round is complete."}});
   assert.equal(parsed?.decision.scope,"round");
   assert.equal(parseSettlement({decision:{kind:"complete",scope:"round",reason:"Invalid parent completion."}}),undefined);
+  assert.equal(parseSettlement({decision:{kind:"wait",scope:"round",reason:"Invalid wait scope."},update:{action:"follow_up",plan:{
+    kind:"time",trigger:"automatic",condition:"Check again",assignee:"Lead",nextStep:"Check again",checkAt:"2090-01-01T00:00:00Z"
+  }}}),undefined);
 });
 
 const timer=(checkAt:string)=>({decision:{kind:"wait",reason:"等待核查结果"},update:{action:"follow_up",plan:{
