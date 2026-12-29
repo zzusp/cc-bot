@@ -14,7 +14,7 @@ describe("Native SDK scenarios", { concurrency: 2 }, () => {
 describe("Four-role delivery, foreground compaction and review rework", () => {
 test("actual SDK Thread Think contributes to Lead reasoning and existing reviewed delivery", { timeout:60000 }, async t=>{
   const original="Add a form field for the requested information.";
-  const finding="The information belongs to a canonical record.";
+  const finding="The information belongs to a canonical record; duplicating it would affect the export that reads the existing source.";
   const final="The implementation uses the canonical source.";
   let leadWorked=false, thinkRead=false, leadUsedFinding=false;
   let independentReady!:()=>void;
@@ -25,13 +25,17 @@ test("actual SDK Thread Think contributes to Lead reasoning and existing reviewe
     if(request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) return {type:"tool_use",id:"toolu_think_goal",name:"StructuredOutput",input:{accepted:true,goalStatus:"complete",finalApproved:true,reason:"The integrated result fulfills the fixture goal."}};
     if(system.includes("You are Think, the independent thinking member")){
       assert.ok(all.includes(original),"Think receives the original request, not only a summary");
+      for(const phrase of ["actual intent and business need","other issues with the same root cause","potential regressions","actionable recommendations","not the independent completion or authorization reviewer"])
+        assert.ok(system.includes(phrase),phrase);
       const to=system.match(/Your current Lead address is (cc-[a-z0-9-]+)/)?.[1];assert.ok(to);
       if(all.includes("toolu_think_finding"))return {type:"text",text:"Reasoning sent"};
       if(!all.includes("toolu_think_source"))return {type:"tool_use",id:"toolu_think_source",name:"Read",input:{file_path:join(f.workspace,"business-context.txt")}};
-      assert.ok(all.includes("Canonical record owns this information."));thinkRead=true;
+      assert.ok(all.includes("Canonical record owns this information."));assert.ok(all.includes("Exports use the canonical record."));thinkRead=true;
       return {type:"tool_use",id:"toolu_think_finding",name:"SendMessage",wait:independent,input:{to,message:finding,summary:"Share independent reasoning"}};
     }
     if(system.includes("You are Work")){
+      for(const phrase of ["Consult Think early via native SendMessage","real intent is uncertain","consequential decision","alternatives or impact","repeated blockers","continue independent work","not an approval or mandatory step"])
+        assert.ok(system.includes(phrase),phrase);
       if(all.includes("toolu_think_delivery"))return {type:"tool_use",id:"toolu_think_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:"The integrated result has been delivered."}}};
       if(!all.includes("toolu_ask_think")){
         const to=system.match(/fixed independent thinking member in this Thread at (cc-think-[a-f0-9]+)/)?.[1];assert.ok(to);
@@ -56,7 +60,7 @@ test("actual SDK Thread Think contributes to Lead reasoning and existing reviewe
     if(current.includes("toolu_think_route"))return {type:"tool_use",id:"toolu_think_route_end",name:"StructuredOutput",input:{action:"ignore"}};
     return {type:"tool_use",id:"toolu_think_route_plan",name:"StructuredOutput",input:{action:"work",title:"Form requirement",operationGoal:"verified",outline:{conclusion:"好，我先看下。"},text:"好，我先看下。",instruction:original}};
   });
-  await writeFile(join(f.workspace,"business-context.txt"),"Canonical record owns this information.");
+  await writeFile(join(f.workspace,"business-context.txt"),"Canonical record owns this information. Exports use the canonical record.");
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
   const {TaskLedger}=await import("../src/ledger/index.ts");

@@ -319,9 +319,8 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
     };
     options = { ...options, guidance: [options.guidance,
       "Think is your fixed independent thinking member in this Thread at " + think.address + ". " +
-      "Consult Think by native SendMessage when a problem would benefit from deeper independent thought. Give your objective, understanding, relevant facts and open questions, not just a request to repeat a lookup. " +
-      "Ask early when useful and continue independently achievable work while Think investigates. Discuss significant findings and follow-up questions with the same Think. Consider its evidence and alternatives when making decisions that depend on them. " +
-      "You own the decision: whether to change the plan, ask the requester, mention a concern, or proceed. Think is an advisor, not an approval or mandatory step."
+      "Consult Think early via native SendMessage when the real intent is uncertain, a complex proposal or consequential decision needs independent reasoning about alternatives or impact, or repeated blockers suggest a different approach. Share the objective, your understanding, relevant facts and open questions; continue independent work while Think investigates. " +
+      "Discuss material changes with the same Think and weigh its evidence when making decisions that depend on it. You own the decision and execution. Think advises; consultation is not an approval or mandatory step."
     ].join("\n"), hooks: {...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
       {matcher:"^SendMessage$",hooks:[async event=>{
         if (event.hook_event_name!=="PreToolUse" || event.agent_id || closed) return {};

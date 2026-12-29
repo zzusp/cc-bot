@@ -441,6 +441,10 @@ test("Think uses the full Work capability with its own advisory role", () => {
   assert.equal(think.permissionMode,work.permissionMode);
   assert.match(JSON.stringify(think.systemPrompt),/You are Think, the independent thinking member/);
   assert.match(JSON.stringify(think.systemPrompt),/alternatives and their tradeoffs/);
+  const system=JSON.stringify(think.systemPrompt);
+  for(const phrase of ["actual intent and business need","problem or root cause","proposed change is necessary or the best solution","Analyze the full impact","other issues with the same root cause","potential regressions","what could stop working","actionable recommendations","Lead owns decisions, implementation and outward replies"])
+    assert.ok(system.includes(phrase),phrase);
+  assert.match(system,/not the independent completion or authorization reviewer/);
   assert.doesNotMatch(JSON.stringify(think.systemPrompt),/You are Work\. Execute/);
 });
 
