@@ -52,6 +52,8 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
   const original="Local original goal: verify the scheduled status.";
   const finding="Local Watch recovered the scheduled status source.";
   let taskId="", observedOriginal=0, observedContinuation=0;
+  const preparing=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  let blockedPreparation=false;
   const f=await fixture(t,(req,i)=>{
     const sys=JSON.stringify(req.system),last=JSON.stringify(req.messages.at(-1)),all=JSON.stringify(req.messages);
     const pub=preparedRouterSend(req,"toolu_watch_pub_"+i);
@@ -86,7 +88,13 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){
     return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"fixture-reply"};
   }}]});
-  const app=new CCApplication({...f,ledger,channels});
+  const app=new CCApplication({...f,ledger,channels,async findMemoryHints(query){
+    if(!blockedPreparation && query.includes(finding) && query.includes("Verify the recovered scheduled status source.")){
+      blockedPreparation=true;preparing.resolve();await release.promise;
+    }
+    return [];
+  }});
+  let watch:Promise<unknown>|undefined;
   try {
     channels.receive({channel:"fixture",conversationId:"original-room",messageId:"original",senderId:"owner",text:original,kind:"message",revision:"1",occurredAt:Date.now()});
     await app.poll(); await app.waitForWork();
@@ -97,13 +105,24 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
     assert.ok(previousLead);
     assert.ok(observedOriginal);
     assert.ok(before.followUp);
-    ledger.saveSchedule({id:"watch-self-check",instruction:"Wake Watch",checkAt:new Date(Date.now()-1000).toISOString(),recurrence:{kind:"interval",minutes:240},taskId:null});
-    await app.patrol();await app.waitForPatrol();await app.waitForWork();
+    const now=Date.now();
+    // Make the normal Lead timer due just after the Watch occurrence. Hold the
+    // Watch's dispatch preparation so the normal patrol competes for that task.
+    ledger.record(taskId,{kind:"follow-up",plan:{...before.followUp.plan,checkAt:new Date(now-1000).toISOString()}});
+    ledger.saveSchedule({id:"watch-self-check",instruction:"Wake Watch",checkAt:new Date(now-2000).toISOString(),recurrence:{kind:"interval",minutes:240},taskId:null});
+    watch=app.patrol();
+    await Promise.race([preparing.promise,watch.then(()=>assert.fail("Watch did not reach the selected Lead dispatch"))]);
+    assert.equal(app.ownsTaskExecution(taskId),true,"Watch now owns the same task before async dispatch preparation finishes");
+    app.dispatchPatrol();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,1,"the competing due patrol did not start a second Lead");
+    release.resolve();
+    await watch;await app.waitForPatrol();await app.waitForWork();
     assert.ok(observedContinuation,JSON.stringify(ledger.watchRuns()));
     assert.equal(ledger.tasks().length,1);
     assert.equal(ledger.task(taskId)?.sessions.work,previousLead);
     assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,2);
     assert.equal(ledger.events(taskId).filter(e=>e.kind==="work-complete"&&e.sessionId===previousLead).length,2);
     assert.match(JSON.stringify(ledger.watchRuns()[0]!.verification),/Original task assignment submitted/);
-  }finally{await app.close();store.close();ledger.close();}
+  }finally{release.resolve();await watch?.catch(()=>{});await app.close();store.close();ledger.close();}
 });

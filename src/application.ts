@@ -1425,18 +1425,25 @@ export class CCApplication {
           if (!task) verification = "No existing task was selected; no assignment was sent.";
           else if (this.#patrolTaskActive(task.id)) verification = "Original task already has active execution: " + task.id;
           else {
-            const instruction = decision.instruction ?? task.title;
-            if (this.#options.run) {
-              const previous = this.ledger.events(task.id).findLast(event => event.kind === "start")?.id;
-              await this.#startWork(task,instruction,undefined,undefined,checkId,undefined,undefined,[],notice,
-                undefined,[JSON.stringify(report)]);
-              const started = this.ledger.events(task.id).findLast(event => event.kind === "start");
-              verification = started && started.id !== previous
-                ? "Original task execution started: " + task.id + "; event " + started.id
-                : "No new execution event for original task: " + task.id;
-            } else {
-              const submitted = await this.#dispatchDueLead(notice,task,decision,JSON.stringify(report));
-              verification = "Original task assignment " + (submitted ? "submitted" : "not confirmed") + ": " + task.id;
+            // Watch has selected an actual task, so share the ordinary patrol
+            // ownership during preparation and dispatch of that original Lead.
+            this.#patrolTasks.add(task.id);
+            try {
+              const instruction = decision.instruction ?? task.title;
+              if (this.#options.run) {
+                const previous = this.ledger.events(task.id).findLast(event => event.kind === "start")?.id;
+                await this.#startWork(task,instruction,undefined,undefined,checkId,undefined,undefined,[],notice,
+                  undefined,[JSON.stringify(report)]);
+                const started = this.ledger.events(task.id).findLast(event => event.kind === "start");
+                verification = started && started.id !== previous
+                  ? "Original task execution started: " + task.id + "; event " + started.id
+                  : "No new execution event for original task: " + task.id;
+              } else {
+                const submitted = await this.#dispatchDueLead(notice,task,decision,JSON.stringify(report));
+                verification = "Original task assignment " + (submitted ? "submitted" : "not confirmed") + ": " + task.id;
+              }
+            } finally {
+              this.#patrolTasks.delete(task.id);
             }
           }
         } else if (decision?.action === "assist" && decision.assistance?.text.trim()) {
