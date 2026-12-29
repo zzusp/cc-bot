@@ -17,7 +17,7 @@ test("all four roles use native SDK bypass and Router can query its runtime data
     assert.equal(options.permissionMode, "bypassPermissions");
     assert.equal(options.extraArgs?.autocompact,"193000");
     assert.equal(options.allowDangerouslySkipPermissions, true);
-    assert.equal(Array.isArray(options.tools) && options.tools.includes("Bash"), role === "work" || role === "router");
+    assert.ok(Array.isArray(options.tools) && options.tools.includes("Bash"));
   }
 });
 
@@ -290,24 +290,32 @@ test("verification forks the original native client context without starting the
   assert.equal(await readFile(statePath,"utf8"),originalScheme);
 });
 
-test("the review role does not offer shell or write tools to the model", { timeout: 60000 }, async (t) => {
-  const f = await fixture(t, () => ({ type: "text", text: "Review connected" }));
-  let result: string | undefined;
-  for await (const event of startSession({ ...f, role: "review", input: "Confirm the review role" })) {
-    if (event.type === "result" && event.subtype === "success") result = event.result;
+for (const role of ["control","review","goal-review"] as const)
+test(role+" can directly verify evidence with the Thread's native tools", {timeout:60000}, async t=>{
+  const f=await fixture(t,(request,n)=>{
+    const names=request.tools.map((tool:{name:string})=>tool.name);
+    for(const name of ["Read","Bash","Edit","Write","Skill","Agent","Workflow","SendMessage","ListAgents","TaskCreate","TaskList","TaskGet","TaskUpdate","TaskStop"])
+      assert.ok(names.includes(name),name+" in "+role);
+    if(n===1) return {type:"tool_use",id:"toolu_thread_read",name:"Bash",input:{command:"echo confirmed-thread-evidence",description:"Check fixture evidence"}};
+    assert.match(JSON.stringify(request.messages.at(-1)),/confirmed-thread-evidence/);
+    return {type:"text",text:"Evidence verified."};
+  });
+  let result:string|undefined;
+  for await(const event of startSession({...f,role,input:"Verify the recorded evidence."})) {
+    if(event.type==="result"&&event.subtype==="success") result=event.result;
   }
-  assert.equal(result, "Review connected");
-  const toolNames = f.requests[0].tools.map((x: { name: string }) => x.name);
-  assert.ok(toolNames.includes("Read"));
-  assert.equal(toolNames.some((name: string) => /^(Bash|Write|Edit|mcp__)/.test(name)), false);
+  assert.equal(result,"Evidence verified.");
 });
+
 
 test("a scoped outward review uses one native verdict without spawning specialists", { timeout: 30000 }, async (t) => {
   const verdict = {accepted:true,reason:"The notice is supported."};
   const f = await fixture(t, request => {
     assert.ok(request.tools.some((tool: {name:string}) => tool.name === "StructuredOutput"));
     assert.ok(request.tools.some((tool: {name:string}) => tool.name === "Read"));
-    assert.ok(!request.tools.some((tool: {name:string}) => /^(Agent|Workflow|Write|Edit|Bash|SendMessage)$/.test(tool.name)));
+    for(const name of ["Agent","Workflow","Write","Edit","Bash","SendMessage","TaskCreate","TaskGet","TaskList","TaskUpdate"])
+      assert.ok(request.tools.some((tool:{name:string})=>tool.name===name),name);
+    assert.match(JSON.stringify(request.system),/independent authorization operation reviewer/);
     return {type:"tool_use",id:"toolu_outward_verdict",name:"StructuredOutput",input:verdict};
   });
   const {runRole}=await import("../src/role-runner.ts");
@@ -389,6 +397,9 @@ for(const followUpSocket of [false,true]) test("Lead sizes its team on demand, r
   const f = await fixture(t, body => {
     const system = JSON.stringify(body.system), history = JSON.stringify(body.messages);
     if (system.includes("independent team member")) {
+      assert.doesNotMatch(system,/or delegate further/);
+      for(const name of ["Read","Agent","Workflow","Bash","Edit","Write","TaskCreate","TaskList","TaskGet","TaskUpdate"])
+        assert.ok(body.tools.some((tool:{name:string})=>tool.name===name),name+" in Team member");
       const n = history.match(/fixture-assignment-(\d)/g)?.at(-1)?.at(-1);
       assert.ok(n);
       if (n==="1") assert.ok(history.includes("fixture-assignment-0"), "follow-up retains the original member context");
@@ -444,6 +455,8 @@ test("native peer messaging Think investigates during Lead work and resumes the 
   const f=await fixture(t,body=>{
     const system=JSON.stringify(body.system), history=JSON.stringify(body.messages);
     if(system.includes("You are Think, the independent thinking member")){
+      for(const name of ["Read","Agent","Workflow","Bash","Edit","Write","TaskCreate","TaskList","TaskGet","TaskUpdate"])
+        assert.ok(body.tools.some((tool:{name:string})=>tool.name===name),name+" in Think");
       assert.ok(history.includes("original-request-"+phase),history.slice(-1000));
       assert.ok(history.includes("business-background-"+phase));
       const latest=JSON.stringify(body.messages.at(-1));
@@ -843,33 +856,66 @@ test("resident Router does not consume an older native peer result as the next u
   } finally {finishPeer.resolve();await Promise.all([router.close(),sender.close()]);}
 });
 
-test("resumed Lead switches between ledger decision and real execution even with a recorded SDK prompt", {timeout:60000}, async t=>{
+test("resumed Lead can directly read evidence and maintain TODO in every substantive turn", {timeout:60000}, async t=>{
   let path:string;
-  const f=await fixture(t,(_body,n)=>n===2
-    ? {type:"tool_use",id:"toolu_execute_read",name:"Read",input:{file_path:path}}
-    : {type:"text",text:"done"});
+  const modes=[
+    {name:"execute",options:{}},
+    {name:"ledger-decision",options:{readOnlyProgress:true}},
+    {name:"task-message",options:{readOnlyProgress:true,readTaskEvidence:true,nativeReplyPeer:true}},
+    {name:"verification",options:{readOnlyProgress:true,liveVerification:true,nativeReplyPeer:true}},
+    {name:"settlement",options:{readOnlyProgress:true}}
+  ];
+  let i=0;
+  let taskId:string|undefined;
+  let toolNames:string[]|undefined;
+  const f=await fixture(t,(body)=>{
+    const mode=modes[i]!.name, all=JSON.stringify(body.messages);
+    // Every actual model request, including resume from an older prompt,
+    // uses the same set of ordinary Work tools.
+    const names=body.tools.map((tool:{name:string})=>tool.name).sort();
+    toolNames??=names;
+    assert.deepEqual(names,toolNames);
+    for(const name of ["Read","Bash","Edit","Write","Skill","Agent","Workflow","SendMessage","ListAgents","TaskCreate","TaskList","TaskGet","TaskUpdate","TaskStop"])
+      assert.ok(names.includes(name),name+" in "+mode);
+    if(!all.includes("toolu_fixture_read_"+mode)) return {type:"tool_use",id:"toolu_fixture_read_"+mode,name:"Read",input:{file_path:path}};
+    assert.match(all,/confirmed-by-native-read/);
+    if(!all.includes("toolu_fixture_todo_"+mode)) {
+      if(mode==="execute") return {type:"tool_use",id:"toolu_fixture_todo_"+mode,name:"TaskCreate",input:{subject:"Return the verified result",description:"Unresolved until checked."}};
+      if(mode==="ledger-decision"||mode==="task-message") return {type:"tool_use",id:"toolu_fixture_todo_"+mode,name:"TaskList",input:{}};
+      assert.ok(taskId);
+      if(mode==="settlement")return {type:"tool_use",id:"toolu_fixture_todo_"+mode,name:"TaskUpdate",input:{taskId,status:"completed"}};
+      return {type:"tool_use",id:"toolu_fixture_todo_"+mode,name:"TaskGet",input:{taskId}};
+    }
+    const result=JSON.stringify(body.messages.at(-1));
+    if(mode==="execute"){
+      taskId=result.match(/Task #(\d+) created/i)?.[1];
+      assert.ok(taskId);
+    } else if(mode==="settlement") assert.match(result,/updated/i);
+    else assert.match(result,/Return the verified result/);
+    return {type:"text",text:"done"};
+  });
   path=join(f.workspace,"status.txt");
   await writeFile(path,"confirmed-by-native-read");
   let sessionId:string|undefined;
-  for(const mode of ["decide","execute","decide-again"]) {
-    const decision=mode!=="execute";
-    const options=buildSessionOptions({...f,role:"work",resume:sessionId,readOnlyProgress:decision,guidance:"active-mode-"+mode+"."});
-    // Simulate a session recorded before the fix, then reuse that exact session twice.
+  for(i=0;i<modes.length;i++){
+    const mode=modes[i]!;
+    const options=buildSessionOptions({...f,role:"work",resume:sessionId,...mode.options,guidance:"active-mode-"+mode.name+"."});
+    // The actual session was created before the current prompt.
     if(!sessionId) options.systemPrompt={type:"preset",preset:"claude_code",append:"legacy-decision-only",snapshot:true};
-    for await(const e of query({prompt:mode,options})) if(e.type==="result") {
+    for await(const e of query({prompt:mode.name,options})) if(e.type==="result") {
       assert.equal(e.subtype,"success");
       sessionId??=e.session_id;
       assert.equal(e.session_id,sessionId);
     }
     assert.ok(sessionId);
     const request=f.requests.at(-1);
-    if(mode==="decide"){assert.match(JSON.stringify(request.system),/legacy-decision-only/);continue;}
-    assert.ok(JSON.stringify(request.system).includes("active-mode-"+mode+"."));
+    if(i===0){assert.match(JSON.stringify(request.system),/legacy-decision-only/);continue;}
+    assert.ok(JSON.stringify(request.system).includes("active-mode-"+mode.name+"."));
     assert.doesNotMatch(JSON.stringify(request.system),/legacy-decision-only/);
-    assert.equal(request.tools.some((tool:{name:string})=>tool.name==="Bash"),!decision);
-    if(!decision)assert.match(JSON.stringify(request.messages),/confirmed-by-native-read/);
   }
+  assert.ok(f.requests.every(r=>!r.messages.some(m=>JSON.stringify(m).includes('"name":"Agent","input"'))),"Lead used its own evidence and task tools");
 });
+
 
 test("resumed reviewer receives the current return address", {timeout:60000}, async t=>{
   const f=await fixture(t,()=>({type:"text",text:"checked"}));

@@ -20,7 +20,6 @@ export const reviewAgents: Record<string, AgentDefinition> = Object.fromEntries(
     description,
     prompt: prompt + "\n\nCC Bot assignment: inspect only the work assigned by the parent Review. Use the supplied change and evidence; a PR is not required. Report evidence and any proposed change to Review, never edit, commit, send, or update task state.",
     model: "inherit",
-    tools: name === "ui-ue-reviewer" ? ["Read", "Glob", "Grep", "Bash"] : ["Read", "Glob", "Grep"],
     omitClaudeMd: true
   }];
 }));

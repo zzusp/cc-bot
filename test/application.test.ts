@@ -210,7 +210,7 @@ for (const confirmationResult of ["verified", "verified-no-checkpoint", "unbound
           ...(repair && {verifiedOperation:{receiptId:verified?"verified-client":"old-client",nextStep:"Authenticated read succeeded."}})});
       }
       assert.equal(options.reviewScope,"outward");
-      assert.equal(options.agents,undefined);
+      assert.ok(options.agents?.["code-reviewer"],"the authorization reviewer retains the configured specialist capabilities");
       assert.equal(turn.attachments,undefined);
       assert.ok(turn.evidence?.some(e=>e.includes("Provider") || e.includes("provider")));
       assert.ok(!turn.evidence?.some(e=>e.includes(authorization.userCode)));
@@ -2223,7 +2223,7 @@ test("Lead writes the public result and Goal Review checks evidence without rewr
     }
     assert.equal(options.role,"goal-review");
     reviews++;
-    assert.equal(options.agents?.["result-ownership-reviewer"],undefined);
+    assert.ok(options.agents?.["result-ownership-reviewer"],"Goal Review retains the configured reviewer specialist capabilities");
     assert.match(options.guidance ?? "",/task goal completion/);
     assert.ok(turn.evidence?.some(x=>x.includes("Two fixture records match")));
     return result("goal-review","",{accepted:true,goalStatus:"complete",finalApproved:true,reason:"Recorded evidence satisfies the goal."});

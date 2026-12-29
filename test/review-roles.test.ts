@@ -6,7 +6,7 @@ test("Review exposes a focused UI/UE specialist without changing Review authorit
   const reviewer = reviewAgents["ui-ue-reviewer"];
   assert.ok(reviewer);
   assert.match(reviewer.description ?? "", /UI and interactions/i);
-  assert.deepEqual(reviewer.tools, ["Read", "Glob", "Grep", "Bash"]);
+  assert.equal(reviewer.tools, undefined, "SDK specialist inherits the parent session's tools");
   assert.match(reviewer.prompt ?? "", /already implemented page and interaction behavior/i);
   assert.match(reviewer.prompt ?? "", /style and visual hierarchy/i);
   assert.match(reviewer.prompt ?? "", /Layout behavior/i);

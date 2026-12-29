@@ -5693,9 +5693,9 @@ export class CCApplication {
           const live=this.#liveWork.get(input.taskId!);
           if (live) live.waiting=waiting;
         }}),
-        role, workspace, dataDir, model, env, effort, autoCompactEnabled: role !== "router" || !this.#options.shadowRouterCompaction, teamLead: !!workTaskId && !input.readOnlyProgress && !input.replyReview,
-        ...(workTaskId && !input.readOnlyProgress && !input.replyReview && {teamModels:this.#options.modelForTeam?.()}),
-        ...(workTaskId && !input.readOnlyProgress && !input.liveVerification && !input.replyReview && {
+        role, workspace, dataDir, model, env, effort, autoCompactEnabled: role !== "router" || !this.#options.shadowRouterCompaction, teamLead: !!workTaskId && !input.replyReview,
+        ...(workTaskId && !input.replyReview && {teamModels:this.#options.modelForTeam?.()}),
+        ...(workTaskId && !input.replyReview && {
           thinkMember: {
             address:"cc-think-"+id([dataDir,workTaskId,"think"]).slice(0,32), task:workTaskId,
             resume:thinkSession,
@@ -5722,9 +5722,9 @@ export class CCApplication {
         outputFormat: input.schema ? { type: "json_schema", schema: input.schema } : undefined,
         agents: workTaskId ? { [workControlAgent]: {
           description: "Get current read-only task status, source metadata, and confirmed or unconfirmed receipts for your assigned task.",
-          prompt: "You are the read-only Control facts specialist. Answer the question using only the provided facts. Point out what is not recorded.",
-          tools: [], omitClaudeMd: true, model: "inherit"
-        } } : role === "review" && !input.relay && !input.replyReview && !input.reviewScope ? reviewAgents : undefined,
+          prompt: "You are the Control facts specialist. Answer the question using the provided current facts and inspect the relevant recorded evidence yourself when needed. Point out what remains unrecorded. Report facts, not business decisions or external messages.",
+          omitClaudeMd: true, model: "inherit"
+        } } : (role === "review" || role === "goal-review") && !input.relay && !input.threadSend ? reviewAgents : undefined,
         hooks: workTaskId ? { ...relayHooks, PreToolUse: [...(relayHooks?.PreToolUse ?? []), { matcher: "^Agent$", hooks: [async event => {
           if (event.hook_event_name !== "PreToolUse") return {};
           const request = event.tool_input as { subagent_type?: unknown; prompt?:unknown };

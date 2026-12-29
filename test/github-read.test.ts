@@ -69,6 +69,18 @@ test("ordinary Control, Work and Review get the fixed read-only GitHub connector
       assert.equal(JSON.stringify(options.systemPrompt).includes(token), false);
     }
   }
+  const lead=buildSessionOptions({...paths,role:"work",env});
+  for(const mode of [{readOnlyProgress:true},{readOnlyProgress:true,readTaskEvidence:true},{readOnlyProgress:true,liveVerification:true}]) {
+    const turn=buildSessionOptions({...paths,role:"work",env,...mode});
+    assert.deepEqual(turn.mcpServers,lead.mcpServers);
+    assert.deepEqual(turn.allowedTools,lead.allowedTools);
+    assert.equal(JSON.stringify(turn.systemPrompt).includes(token),false);
+  }
+  for(const role of ["control","review","goal-review"] as const){
+    const options=buildSessionOptions({...paths,role,env,...(role==="review"&&{reviewScope:"outward" as const})});
+    assert.deepEqual(options.mcpServers,lead.mcpServers);
+    assert.deepEqual(options.allowedTools,lead.allowedTools);
+  }
   assert.equal(env.CC_BOT_GITHUB_READ_TOKEN_FILE, credentialFile);
 });
 

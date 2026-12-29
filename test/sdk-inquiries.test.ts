@@ -38,6 +38,13 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
     if(last.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
     if(sys.includes("independent outward reply reviewer")) assert.fail("Ordinary inquiry must not start content Review");
     if(sys.includes("Send the reply directly to Router via native SendMessage")){
+      // This is the actual SDK request sent by the application's Lead inquiry,
+      // not a helper role or a generated options object.
+      for(const name of ["Read","Bash","Edit","Write","Skill","Agent","Workflow","SendMessage","ListAgents","TaskCreate","TaskList","TaskGet","TaskUpdate","TaskStop"])
+        assert.ok(request.tools?.some(tool=>tool.name===name),name+" in Lead "+kind);
+      assert.match(sys,/Choose how many independent members you need, including none/);
+      assert.match(sys,/Think is your fixed independent thinking member/);
+
       if(last.includes("<cross-session-message")&&last.includes("router-inquiry:")) sawOriginalRouter=true;
       if(verification&&!all.includes(checkId)){
         assert.ok(request.tools?.some(tool=>tool.name==="Bash"));

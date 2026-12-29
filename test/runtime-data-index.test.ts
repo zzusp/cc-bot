@@ -42,24 +42,70 @@ test("read-capable SDK children get the same clue without changing their tools",
   assert.equal(agents.reviewer.prompt, "Inspect the assigned work.");
 });
 
-test("mechanical send, no-read progress and memory-only modes do not gain a new capability", () => {
-  for (const options of [{relayOnly:true}, {threadSend:true}, {readOnlyProgress:true}, {reviewScope:"memory"}]) {
+test("only substantive Lead turns get the runtime index; mechanical and memory-only turns do not", () => {
+  for (const options of [{relayOnly:true}, {threadSend:true}, {reviewScope:"memory"}]) {
     assert.doesNotMatch(prompt("work", options), clue);
   }
+  assert.match(prompt("work", {readOnlyProgress:true}), clue);
   assert.match(prompt("work", {readOnlyProgress:true, nativeReplyPeer:true, readTaskEvidence:true}), clue);
 });
 
-test("a task continuation decision can read evidence without gaining execution tools", () => {
-  for (const nativeReplyPeer of [true,false]) {
-    const options = buildSessionOptions({ ...base, role:"work", readOnlyProgress:true, readTaskEvidence:true, nativeReplyPeer, resume:"lead" });
-    for(const name of ["Read","Glob","Grep"]) assert.ok(Array.isArray(options.tools) && options.tools.includes(name));
-    for(const name of ["Bash","Write","Edit","Workflow"]) assert.ok(Array.isArray(options.tools) && !options.tools.includes(name));
-    assert.match(prompt("work", {readOnlyProgress:true,readTaskEvidence:true}), /choose work so the original Lead continues/);
+test("all substantive Lead turns keep the same tools, capabilities and resources", () => {
+  const resources = { additionalDirectories:[dataDir], plugins:[{type:"local" as const,path:workspace}], skills:["example"] };
+  const defaults = {...base, role:"work" as const, resources, env:{GH_TOKEN:"fixture-not-a-real-token"}, resume:"lead"};
+  const execution = buildSessionOptions(defaults);
+  for (const mode of [
+    {readOnlyProgress:true},
+    {readOnlyProgress:true,readTaskEvidence:true},
+    {readOnlyProgress:true,readTaskEvidence:true,nativeReplyPeer:true},
+    {readOnlyProgress:true,liveVerification:true},
+    {readOnlyProgress:true,liveVerification:true,nativeReplyPeer:true}
+  ]) {
+    const options = buildSessionOptions({...defaults,...mode});
+    assert.deepEqual(options.tools,execution.tools);
+    assert.deepEqual(options.allowedTools,execution.allowedTools);
+    assert.deepEqual(options.additionalDirectories,resources.additionalDirectories);
+    assert.deepEqual(options.plugins,resources.plugins);
+    assert.deepEqual(options.skills,resources.skills);
+    const text=JSON.stringify(options.systemPrompt);
+    assert.match(text,/authenticated GitHub credential is available/);
+    assert.match(text,/Capability is not authorization/);
+    assert.match(text,/For authorized business schedules/);
+    assert.ok(!text.includes("fixture-not-a-real-token"));
+    if(mode.liveVerification) assert.match(text,/Never run a mutating command, start login or repeat the original action/);
+    else assert.match(text,/Do not execute business actions/);
   }
-  const execution = buildSessionOptions({ ...base, role:"work", resume:"lead" });
-  assert.ok(Array.isArray(execution.tools) && execution.tools.includes("Bash"));
-  assert.match(prompt("work"), /Capability is not authorization/);
+  for (const name of ["Read","Glob","Grep","Skill","Bash","Write","Edit","Agent","Workflow","ListAgents","SendMessage","TaskCreate","TaskList","TaskGet","TaskUpdate","TaskStop"]) {
+    assert.ok(execution.tools?.includes(name),name);
+    assert.ok(execution.allowedTools?.includes(name),name);
+  }
+  assert.match(prompt("work", {readOnlyProgress:true,readTaskEvidence:true}), /choose work so the original Lead continues/);
+  for (const mode of [{relayOnly:true},{threadSend:true}]) {
+    const relay=buildSessionOptions({...defaults,...mode});
+    assert.deepEqual(relay.tools,["SendMessage"]);
+    assert.deepEqual(relay.allowedTools,["SendMessage"]);
+    assert.equal(relay.additionalDirectories,undefined);
+  }
 });
+
+
+test("Thread roles share their tools but keep their own responsibilities",()=>{
+  const work=buildSessionOptions({...base,role:"work"});
+  for(const role of ["control","review","goal-review"] as const) {
+    const options=buildSessionOptions({...base,role});
+    assert.deepEqual(options.tools,work.tools);
+    assert.deepEqual(options.allowedTools,work.allowedTools);
+  }
+  const outward=buildSessionOptions({...base,role:"review",reviewScope:"outward"});
+  assert.deepEqual(outward.tools,work.tools);
+  assert.deepEqual(outward.allowedTools,work.allowedTools);
+  assert.match(JSON.stringify(outward.systemPrompt),/authorization operation reviewer/);
+  const memory=buildSessionOptions({...base,role:"review",reviewScope:"memory"});
+  assert.deepEqual(memory.tools,["Read","Grep","Glob"]);
+  assert.deepEqual(memory.allowedTools,["Read","Grep","Glob"]);
+  assert.match(JSON.stringify(memory.systemPrompt),/Independently extract durable knowledge/);
+});
+
 
 
 test("factual disagreement guidance reaches decision-making roles without changing tools", () => {

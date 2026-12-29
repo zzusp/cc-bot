@@ -6,14 +6,16 @@ import { fixture } from "./sdk-fixture.ts";
 
 const tasks = ["TaskCreate", "TaskGet", "TaskUpdate", "TaskList"];
 
-test("Lead opts into the SDK's native task tracking tools", () => {
+test("substantive Thread sessions opt into the SDK's native task tracking tools", () => {
   const common = { workspace: tmpdir(), dataDir: tmpdir(), env: {} };
-  const work = buildSessionOptions({ ...common, role: "work" });
-  for (const tool of tasks) {
-    assert.ok(work.tools?.includes(tool));
-    assert.ok(work.allowedTools?.includes(tool));
+  for (const role of ["work", "review", "goal-review", "control"] as const) {
+    const options = buildSessionOptions({...common,role});
+    for (const tool of tasks) {
+      assert.ok(options.tools?.includes(tool));
+      assert.ok(options.allowedTools?.includes(tool));
+    }
   }
-  for (const role of ["router", "review", "goal-review", "control", "contact", "watch"] as const) {
+  for (const role of ["router", "contact", "watch"] as const) {
     const options = buildSessionOptions({ ...common, role });
     for (const tool of tasks) assert.ok(!options.tools?.includes(tool));
   }
