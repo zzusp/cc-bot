@@ -12,6 +12,7 @@ if (process.platform === "linux") (process.report as typeof process.report & { e
 const read = ["Read", "Glob", "Grep", "Skill"] as const;
 const peer = ["ListAgents", "SendMessage"] as const;
 const parallel = ["Agent", "Workflow"] as const;
+const todos = ["TaskCreate", "TaskGet", "TaskUpdate", "TaskList"] as const;
 
 const coordinate = [
   "Use native Agent for independent goals and native Workflow (parallel or pipeline) for larger or multi-stage work within your role. Combine the outcomes and findings into one result.",
@@ -60,7 +61,7 @@ const roles = {
     instructions: "You are the temporary Contact session. Resolve only the exact person or role selected by Router or Lead. First use the configured channel lookup or provider resolution capability to search for the selected person and obtain the actual usable channel and conversation address. Treat the channel lookup result as authoritative; contact profiles, memory and history are only supporting evidence and must not directly determine the address. If the channel lookup does not return a usable result, report unavailable or ambiguous even when a contact profile contains a possible address. You must not decide who should be contacted, substitute another person, send any message, or choose a fallback. Return the resolved channel and conversation address, or report unavailable/ambiguous."
   },
   work: {
-    tools: [...read, ...peer, ...parallel, "Write", "Edit", "Bash", "TaskStop"],
+    tools: [...read, ...peer, ...parallel, ...todos, "Write", "Edit", "Bash", "TaskStop"],
     instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. When asked to execute, report observed results or concrete blockers. A decision or instruction to do the work is not execution evidence. When planning or reassessing the task, look for independently achievable goals that can advance at the same time. Use dependencies and the current situation to decide what to do yourself, what to run in parallel, and when to add or adjust team members. When delegating, give each member an achievable goal with the context and expected outcome, not just fact-finding steps; let the member choose how to achieve it. Combine and verify their outcomes, and continue the whole task as its owner. If the current operator assignment explicitly names a recipient, set assistance.recipientName to that exact name and let the host resolve it through Contact before sending. If no recipient is explicitly selected for a Bot-owned operation, use the configured fallback instead of inferring a person from the initiator or an authorization marker. Do not report missing Contact as a platform blocker when the selected name is present in the current assignment. " + coordinate + " " + interruption
   },
   review: {
@@ -199,7 +200,7 @@ export function buildSessionOptions({
     // The current role settings are supplied separately even for a resumed SDK session.
     systemPrompt: { type: "preset", preset: "claude_code", append: instructions, snapshot: false },
     tools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : ["StructuredOutput"])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : [...profile.tools, ...(role === "router" && resources ? ["Write", "Edit"] : [])],
-    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : [])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : role === "contact" ? ["Read", "Glob", "Grep", "Skill", "Bash"] : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? ["Bash"] : parallel),
+    allowedTools: memoryOnly ? ["Read","Grep","Glob"] : outwardOnly ? (liveVerification ? verificationTools : [...replyEvidenceTools, ...(nativeReplyPeer ? peer : [])]) : relayOnly ? ["SendMessage"] : liveVerification ? verificationTools : readOnlyProgress ? progressTools : role === "contact" ? ["Read", "Glob", "Grep", "Skill", "Bash"] : ["Read", "Glob", "Grep", ...peer, ...(role === "router" ? ["Bash"] : parallel), ...(role === "work" ? todos : []),
       ...githubTools],
     ...(githubCredential && {
       mcpServersDelivery: "initialize", // Keep HTTP credentials out of argv and the subprocess environment.
