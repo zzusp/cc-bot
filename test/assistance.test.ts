@@ -277,13 +277,13 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
   }
 });
 
-for (const found of [false,true,"reject","disconnect"] as const) test("the original Lead uses linked responsibility to choose a helper or notify the owner: "+found,async t=>{
+for (const found of [false,true,"provider-rejected","transport-disconnected"] as const) test("the original Lead uses linked responsibility to choose a helper or notify the owner: "+found,async t=>{
   const dir=await mkdtemp(join(tmpdir(),"cc-lead-duty-"));
   const ledger=new TaskLedger(join(dir,"tasks.sqlite")), store=new ChannelStore(join(dir,"channels.sqlite"));
   const deadline=date(30),ownerRef={...source,messageId:"task-owner"};
   const assignmentRef={...source,messageId:"explicit-duty"};
   const sends:SendIntent[]=[];
-  let historyCalls=0;
+  let historyCalls=0, contentReviews=0;
   const channels=new ChannelGateway({store,adapters:[{
     id:"fixture",
     async history(){historyCalls++;return [];},
@@ -291,7 +291,12 @@ for (const found of [false,true,"reject","disconnect"] as const) test("the origi
       assert.equal(name,"Alice");
       return {channel:"fixture",conversationId:"verified-alice-room",recipientId:"alice"};
     },
-    async send(intent){sends.push(intent);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"new-help"};}
+    async send(intent){
+      sends.push(intent);
+      if(found==="transport-disconnected") throw new Error("Provider transport disconnected");
+      if(found==="provider-rejected") return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"failed"};
+      return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"new-help"};
+    }
   }]});
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,
     resources:async()=>({indexes:[found?"Directory: Alice is reachable; Bob generally owns databases.":"Directory: Bob's profile does not cover this database."]}),
@@ -302,8 +307,7 @@ for (const found of [false,true,"reject","disconnect"] as const) test("the origi
       assert.match(options.guidance??"",/Directory:/);
       return decision(found?{action:"assist",assistance:{recipientName:"Alice",text:"Can you confirm the missing migration timestamp?",nextStep:"Compare the migration timestamp",checkAt:"2090-01-01T00:00:00Z"}}
         :{action:"close",blockedOwnerRef:ownerRef,blockedSummary:{blocker:"I can't reach the owner of the migration database.",ask:"Who has read access and can provide the migration timestamp?"}});
-    }, found==="disconnect" ? async()=>{throw new Error("Review disconnected");}
-      : found==="reject" ? async()=>decision({accepted:false,text:"",reason:"Missing evidence"}) : undefined)});
+    }, async()=>{contentReviews++; throw new Error("Ordinary assistance must not start content review");})});
   t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   channels.receive(incoming(source.messageId,"Check the migration."));
   channels.receive({...incoming(ownerRef.messageId,"I own this task."),senderId:"owner"});
@@ -314,22 +318,17 @@ for (const found of [false,true,"reject","disconnect"] as const) test("the origi
   ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"original-lead"});
   ledger.recordReceipt({id:"previous-wait",taskId:task.id,source,outcome:"sent",purpose:"assistance",messageId:"old-help",recipientId:"different-helper",
     assistance:{channel:"fixture",conversationId:"old-room",nextStep:"Get the missing timestamp",checkAt:deadline,requestedAt:date(1)}});
-  if(found==="disconnect"){
-    await assert.rejects(app.patrol(deadline),/Review disconnected/);
-    assert.equal(sends.length,0);
-    assert.equal(ledger.nextDue(deadline)?.kind,"follow-up");
-    assert.equal(ledger.task(task.id)?.followUp?.plan.assignee,"different-helper");
-    return;
-  }
   assert.equal((await app.patrol(deadline))?.taskId,task.id);
-  if(found==="reject"){
-    assert.equal(ledger.nextDue("2090-01-01T00:00:00Z")?.kind,"interruption");
-    assert.equal(sends.length,0);
-    assert.equal(ledger.task(task.id)?.interruption?.reason,"reply-review-rejected");
-    assert.equal(ledger.task(task.id)?.followUp,undefined);
+  assert.equal(contentReviews,0);
+  assert.equal(sends.length,1);
+  if(found==="provider-rejected" || found==="transport-disconnected"){
+    const receipt=ledger.receipt(sends[0]!.id);
+    assert.equal(receipt?.purpose,"assistance");
+    assert.equal(receipt?.outcome,found==="provider-rejected"?"failed":"unknown");
+    assert.equal(sends[0]?.conversationId,"verified-alice-room");
+    assert.notEqual(ledger.task(task.id)?.followUp?.plan.assignee,"alice","unconfirmed delivery must not create a person wait");
     return;
   }
-  assert.equal(sends.length,1);
   if(found){
     assert.equal(sends[0]?.conversationId,"verified-alice-room");
     const plan=ledger.task(task.id)?.followUp?.plan;
@@ -455,19 +454,23 @@ for (const mode of ["work", "pending", "revise"] as const) test("the original Le
       decisions++;
       assert.match(turn.evidence?.join(" ")??"",/No provider send was attempted/);
       if(revise){
-        if(decisions===2) assert.match(turn.currentFacts?.join(" ")??"",/Unsupported send claim/);
-        return decision({action:"assist",assistance:{text:decisions===1?"I already sent it.":"Please share the observed timestamp.",nextStep:"Check timestamp",checkAt:"2091-01-01T00:00:00.000Z"}});
+        return decision({action:"assist",assistance:{text:"Please share the observed timestamp.",nextStep:"Check timestamp",checkAt:"2091-01-01T00:00:00.000Z"}});
       }
       return decision({action:"work",instruction:"Continue the original task using the retained evidence"});
     }
     if (options.readOnlyProgress) return decision({action:"close"});
     if (turn.objective === "Continue the original task using the retained evidence") executions++;
     return {sessionId:"same-lead",text:"Continued from retained evidence",output:undefined,durationMs:0,usage:{inputTokens:0,outputTokens:0}};
-  },async (_options,turn)=>decision(turn.message.includes("already sent")?{accepted:false,reason:"Unsupported send claim"}:{accepted:true}))});
-  if(revise) assert.equal(app.setAssistanceFallbackChannel("fixture",source.conversationId),true);
+  },async()=>{throw new Error("Ordinary recovery must not start content review");})});
   t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   await app.patrol("2090-01-01T00:00:00.000Z");
   await app.waitForWork();
+  if(revise){
+    assert.equal(sent.length,0,"the first attempt had no feedback route");
+    assert.equal(app.setAssistanceFallbackChannel("fixture",source.conversationId),true);
+    await app.patrol("2090-01-01T00:01:00.000Z");
+    await app.waitForWork();
+  }
   assert.equal(decisions,revise?2:1);
   assert.equal(executions,mode==="work"?1:0);
   assert.equal(sent.length,revise?1:0);
