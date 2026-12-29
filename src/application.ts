@@ -1316,7 +1316,7 @@ export class CCApplication {
       if (!reservation?.beginSend()) return;
       const message=reference+"\n"+JSON.stringify({taskId:estimate.taskId,due:estimate.expectedAt,kind:estimate.kind,source:current.promise.source,
         expectedAt:current.task.expectedAt,checkInAt:current.task.checkInAt,checkAt:current.task.followUp?.plan.checkAt})+
-        "\nA public progress or completion commitment is due. Consider the current facts and communicate through the ordinary reviewed reply path. "+commitmentGuide;
+        "\nA public progress or completion commitment is due. Consider the current facts and communicate through the ordinary direct reply path. "+commitmentGuide;
       this.#estimatePatrol=this.#role("control",{objective:"Ledger notice",message},{
         taskId:estimate.taskId,traceId:estimate.id,relay:{to:live.name,message,summary:"Public commitment due"},
         relayCurrent:()=>this.#liveWork.get(estimate.taskId)===live
@@ -1565,7 +1565,7 @@ export class CCApplication {
           ? ["Observed interruption: " + task.interruption.detail] : []),
         ...(assistanceGap?.detail ? ["Assistance audit finding: " + assistanceGap.detail] : []),
         ...(assistanceReceipt ? ["Recorded assistance receipt: " + JSON.stringify(this.#receiptEvidence(assistanceReceipt))] : []),
-        ...(verifiedRequesterReply ? ["The latest requester follow-up already received its confirmed, reviewed reply: " +
+        ...(verifiedRequesterReply ? ["The latest requester follow-up already received its confirmed reply: " +
           JSON.stringify({question:lastRequesterMessage?.message.text,reply:verifiedRequesterReply.sentText})] : []),
         ...(task?.work ? ["Latest Work findings: " + task.work.result] : []),
         ...(task?.review?.reason ? [task.review.verifiedBy === "lead" ? "Lead verification: " + task.review.reason : "Latest Review scope: " + task.review.reason] : []),
@@ -4929,7 +4929,7 @@ export class CCApplication {
         ...input, task: task.id,
         objective: needsNextDecision
           ? (settlementOnly ? "The unchanged blocker has already been reported. The last recovery attempt produced no new observation. Do not restart on this same notice. The current review conclusion is: " + verdict.reason + ". If a real future condition can change, identify it and its check time; otherwise close and give the internal reason in instruction. " : "") + "The status reply was already sent. Choose the task's next lifecycle decision, not another draft: close if there is no concrete unsatisfied step you can take now or wake up for; choose work for a specific remaining action; follow_up for a concrete future dependency; or assist to ask a verified person or the configured fallback conversation for what is missing. The required instruction is for your next execution turn, not for the requester: name the exact remaining action, its inputs and observable outcome. If the requester is asking about current state, check it without rerunning the original state-changing operation unless separately requested. When closing on the blocker already reported, put the reason in instruction. Do not generate outward prose in this decision."
-          : "As the original task Lead, act on the independent Review's interim verdict. Do not deliver this as final or redo the review. Fix internal evidence transfer yourself; never ask the requester to provide logs or grant access merely because Review could not see evidence from a query the Lead already ran. Ask only for a specific missing external input that is actually needed and cannot be obtained through existing authorized access. Continue the task, request named assistance, wait for a real dependency, or record a truthful blocked closure. If the requester asked to stop and report the gap, choose close and put the exact requester-facing text in text. Use reply for factual interim findings that do not close the task. Base the wording on this round, not an earlier attempt. Use assist when a person must act. Reserve timers for automatic events or confirmed appointments. " + diagnosisGuide + " " + input.objective
+          : "As the original task Lead, act on the independent goal or operation verdict. Do not deliver this as final or redo the review. Fix internal evidence transfer yourself; never ask the requester to provide logs or grant access merely because Review could not see evidence from a query the Lead already ran. Ask only for a specific missing external input that is actually needed and cannot be obtained through existing authorized access. Continue the task, request named assistance, wait for a real dependency, or record a truthful blocked closure. If the requester asked to stop and report the gap, choose close and put the exact requester-facing text in text. Use reply for factual interim findings that do not close the task. Base the wording on this round, not an earlier attempt. Use assist when a person must act. Reserve timers for automatic events or confirmed appointments. " + diagnosisGuide + " " + input.objective
       }, { ...scope, resume: work.sessionId, handoff: peer, readOnlyProgress: true, schema: needsNextDecision ? {
         ...reviewDispositionSchema,
         required: ["action", "instruction"],

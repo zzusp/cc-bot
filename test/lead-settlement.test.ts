@@ -119,7 +119,7 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
           repairs++;
           return answer("ordinary-reply-closed",close);
         }
-        assert.match(sys,/final delivery for the current round/);
+        assert.match(sys,/handed it to Router with final:true/);
         assert.match(sys,/latest input only shares information without a new request/);
         const task=row()!, round=task.settlement?.roundId;
         assert.ok(round && task.source);
