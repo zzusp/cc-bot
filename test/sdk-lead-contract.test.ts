@@ -7,7 +7,7 @@ import test from "node:test";
 import { startSession } from "../src/runtime.ts";
 
 
-import { fixture, preparedRouterSend, pendingReviewOutput } from "./sdk-fixture.ts";
+import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
 for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-contact-resolution","help-explicit-disposition","help-after-work-preparation","help-explicit-origin",
   "feishu-private-p2p", "feishu-private-group", "feishu-ref-group", "feishu-ref-p2p", "feishu-private-unknown", "feishu-public-group",
@@ -24,8 +24,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const paired=finalAfterHelp || scenario.startsWith("help-report") || scenario==="report-help";
   const explicitOrigin=scenario==="help-explicit-origin" || feishu && !fallback;
   const explicitPrivateAddress=scenario==="help-explicit-private-address";
-  const delayedReview=scenario==="help-after-work-preparation";
-  const explicitDisposition=scenario==="help-explicit-disposition" || delayedReview || explicitOrigin || explicitPrivateAddress;
+  const preparation=scenario==="help-after-work-preparation";
+  const explicitDisposition=scenario==="help-explicit-disposition" || preparation || explicitOrigin || explicitPrivateAddress;
   const contactLookup=scenario==="help-contact-resolution";
   const help=explicitDisposition||paired||scenario==="help" || contactLookup || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const deniedReport=scenario==="blocked-denied-route", crossReport=scenario==="blocked-cross-route" || deniedReport;
@@ -36,7 +36,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const quietFinal=scenario.startsWith("quiet-close-");
   const explicitFinalResult=scenario==="artifact"||scenario==="mismatch"||scenario==="deadline"||scenario==="self-check"||scenario==="recovery";
   const operation=scenario==="quiet-close-operation", nativeArtifact=scenario==="quiet-close-artifact"||scenario==="native-artifact";
-  const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly&&!platformFinal||quietFinal||nativeArtifact, editedBlocker=scenario==="edited";
+  const closingNote=scenario==="closing"||localOnly&&!platformFinal||quietFinal||nativeArtifact, editedBlocker=scenario==="edited";
   test("Lead sends directly in the original turn: role contract "+scenario, {timeout:75000}, async t => {
   const file=scenario==="artifact"||scenario==="mismatch"||nativeArtifact ? {name:scenario!=="mismatch"?"artifacts/status.txt":"status.txt",kind:"file"} : undefined;
   let consulted=false, sawRequirements=false, sawContext=false, sentFile=false, planWake=false, sawLedgerOnly=false;
@@ -66,9 +66,9 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   let memoryPath = "", routerSawHint = false, leadReadMemory = false, workSawMemoryIndex = false, missedFirstSend = false;
   const supplement="Continue the signed status task: record the updated signed observation.";
   const resumedCandidate="Updated signed result is amber.";
-  let resumedTask:string|undefined, resumedFlow:{review:{to:string;firstLine:string;waitFor:string};deliver:{to:string;firstLine:string}}|undefined;
-  let originalReviewer:string|undefined;
-  let requested=false,reviewed=false,verdictReceived=false,normalHandoff=false;
+  let resumedTask:string|undefined, resumedFlow:{deliver:{to:string;firstLine:string}}|undefined;
+  let originalDispatchReference:string|undefined;
+  let reviewed=false,normalHandoff=false;
   const f=await fixture(t,request=>{
     const latest=JSON.stringify(request.messages.at(-1));
     if ((contactLookup || scenario==="assist") && latest.includes("selectedPerson") && latest.includes("Alice")) {
@@ -81,7 +81,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if (request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) {
       reviewed=true;
       if(scenario==="mismatch") assert.match(latest,/unrelated.txt/,"Goal Review sees the actual declared artifact");
-      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:!changedAfterReview&&scenario!=="mismatch",goalStatus:changedAfterReview||scenario==="mismatch"?"deviated":deadlineClose||blocked?"partial":"complete",finalApproved:!changedAfterReview&&scenario!=="mismatch",...(file && scenario!=="mismatch" && {artifact:file}),reason:scenario==="mismatch"?"The declared artifact is not the generated fixture file.":changedAfterReview?"The proposed current goal is not supported by the fixture evidence.":"The recorded fixture warrants ending; no further action remains."}};
+      if(operation) assert.match(latest,/toolu_verify_operation/,"Goal Review receives the actual Work tool receipt");
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:!changedAfterReview&&scenario!=="mismatch",goalStatus:changedAfterReview||scenario==="mismatch"?"deviated":deadlineClose||blocked?"partial":"complete",finalApproved:!changedAfterReview&&scenario!=="mismatch",...(file && scenario!=="mismatch" && {artifact:file}),...(operation&&{verifiedOperation:{receiptId:"toolu_verify_operation",nextStep:"Verified signed fixture status: green."}}),reason:scenario==="mismatch"?"The declared artifact is not the generated fixture file.":changedAfterReview?"The proposed current goal is not supported by the fixture evidence.":"The recorded fixture warrants ending; no further action remains."}};
     }
     if(deadlineClose){
       const report="The fixture response window ended without a reply.";
@@ -128,8 +129,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         assert.equal(packet.workReply?.review,undefined);
         if(resumedTask){
           resumedFlow=packet.workReply;
-          assert.notEqual(resumedFlow!.deliver.firstLine,originalReviewer,"the prior dispatch reference is not reused");
-        } else originalReviewer=packet.workReply.deliver.firstLine;
+          assert.notEqual(resumedFlow!.deliver.firstLine,originalDispatchReference,"the prior dispatch reference is not reused");
+        } else originalDispatchReference=packet.workReply.deliver.firstLine;
       }
       if (!hasImage) return publication;
       const split = publication.input.message.indexOf("\n");
@@ -171,11 +172,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     }
     if(sys.includes("You are the independent Thread reviewer")) throw Error("Ordinary native messages must not invoke content Review");
     if(sys.includes("You are Work") || scenario==="deadline" && all.includes("Your Thread Review is available")){
-      if(scenario==="help-report") {
-        assert.match(sys,/Continue any independently achievable task work while a verdict, delivery check or internal cooperation is pending/);
-        assert.match(sys,/Only when the outstanding result is a real dependency and nothing else can advance/);
-        assert.match(sys,/cross-session handoff reference is not a channel receipt identifier/);
-      }
+      if(scenario==="help-report") assert.doesNotMatch(sys,/Your Thread Review is available/,"interim reports do not wait for reviewer peers");
       if(scenario==="plan"&&planWake){
         const newest=request.messages.slice().reverse().map(m=>typeof m.content==="string"?m.content:m.content.map(b=>b.text??"").join("\n")).find(v=>v.includes("<event>ledger-notice</event>"));
         assert.ok(newest,"scheduled continuation is a new ledger notice");
@@ -249,6 +246,9 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       }
       if(scenario==="plan") {const plan={nextStep:"Check signed status",checkAt:new Date(Date.now()+3600000).toISOString(),kind:"time",trigger:"automatic",condition:"Scheduled status publication",assignee:"Lead"};return {type:"tool_use",id:"toolu_timer",name:"StructuredOutput",input:{decision:{kind:"wait",reason:plan.condition},update:{action:"follow_up",plan}}};}
       if(last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:localOnly?"quiet_close":"complete",reason:"The fixture was checked."}}};
+      if(scenario==="revision" && !all.includes("toolu_verify_revision"))return {type:"tool_use",name:"Bash",id:"toolu_verify_revision",input:{command:"printf '%s\\n' 'Exact signed status is green.'",description:"Resolve the vague status before sending"}};
+      if(scenario==="revision")assert.match(all,/Exact signed status is green/);
+      if(operation && !all.includes("toolu_verify_operation"))return {type:"tool_use",name:"Bash",id:"toolu_verify_operation",input:{command:"printf '%s\\n' 'Signed fixture status: green.'",description:"Verify the isolated signed fixture"}};
       if(file){const root=join(f.workspace,"tasks"); const path=join(root,readdirSync(root)[0]!,file.name);mkdirSync(dirname(path),{recursive:true});writeFileSync(path,"green");}
       normalHandoff=true;
       return dispatch("toolu_normal_approved_handoff",finalReply,"room",!localOnly,file?{artifact:scenario==="mismatch"?{name:"unrelated.txt",kind:"file"}:file}:{});
@@ -603,7 +603,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.equal(task.phase,"running");
       assert.equal(task.review?.artifact,undefined);
       assert.equal(task.review?.accepted,false,"Goal Review must reject a missing artifact");
-      assert.ok(task.interruption,"the task remains actionable after rejection");
+      assert.equal(task.interruption?.reason,"goal-review-rejected","the task remains actionable after rejection");
       assert.ok(!sentFile && !sent.includes(finalReply));
       return;
     }
@@ -676,7 +676,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     }
     assert.equal(task.phase,changedAfterReview?"running":blocked?"closed":"delivered",JSON.stringify({work:task.work?.result,artifact:task.work?.artifact,review:task.review,breakpoint:task.interruption,s:task.settlement,sentFile}));
     assert.equal(sent.filter(text=>text===finalReply).length,changedAfterReview?0:1);
-    if(miss==="structured") assert.equal(task.review?.requesterReply,candidate);
+    if(scenario==="revision") assert.ok(!sent.includes("Unclear status."),"Lead completes its own evidence check before sending the exact result");
     if(closingNote&&!nativeArtifact){
       assert.equal(task.settlement?.state,"passed");
       assert.equal(task.settlement?.decision?.kind,"complete");
@@ -697,7 +697,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.equal(sent.filter(text=>text===resumedCandidate).length,1);
       assert.ok(!ledger.events(task.id).some(e=>e.kind==="interrupted"),"normal continuation needs no ledger recovery");
     }
-    if(changedAfterReview){assert.equal(task.review?.role,"goal-review");assert.equal(task.review?.accepted,false);assert.ok(task.interruption,"a rejected completed goal remains actionable");}
+    if(changedAfterReview){assert.equal(task.review?.role,"goal-review");assert.equal(task.review?.accepted,false);assert.equal(task.interruption?.reason,"goal-review-rejected","a rejected completed goal remains actionable");}
     if(blocked)assert.ok(task.closure?.reportReceiptId);
     if(file){assert.deepEqual(task.review?.artifact,file);assert.ok(sentFile);}
     if(scenario==="native-artifact") {
@@ -727,7 +727,7 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
   const candidate="Example skill installed; the version command returned 0.7.6.";
   const publicReply=candidate;
   const verdictReason=accepted ? "Exact saved version output checked." : "No evidence of the reported version.";
-  let requests=0, verdicts=0, leadReceived=false, earlyExit=false;
+  let requests=0, verdicts=0;
   const f=await fixture(t,request=>{
     const all=JSON.stringify(request.messages), last=JSON.stringify(request.messages.at(-1)), sys=JSON.stringify(request.system);
     if(request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) {
@@ -740,7 +740,6 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
     if(sys.includes("You are the independent Thread reviewer"))throw Error("Do not restart legacy content Review");
     if(sys.includes("You are the task Lead handling a task message or ledger reminder")){
       assert.ok(!request.tools?.some(tool=>tool.name==="Bash"),"recovery cannot replay the original execution");
-      leadReceived=true;
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_saved_stop",input:{action:"close",instruction:verdictReason}};
     }
     return {type:"tool_use",name:"StructuredOutput",id:"toolu_saved_router",input:{action:"ignore"}};
@@ -802,7 +801,7 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
     if(!accepted) assert.equal(ledger.events(task.id).filter(e=>e.kind==="review" && !e.accepted && e.workEventId===workId).length,1,
       "a rejected native verdict is persisted so recovery can count it");
     assert.equal(current.phase,accepted?"delivered":"running");
-    assert.equal(current.interruption?.reason,accepted?undefined:"reply-review-rejected");
+    assert.equal(current.interruption?.reason,accepted?undefined:"goal-review-rejected");
     if(!accepted)assert.equal(current.interruption?.detail,verdictReason);
     assert.deepEqual(sent,accepted?[publicReply]:[]);
     const future=new Date(Date.now()+900000).toISOString();
@@ -812,7 +811,7 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
       const due=reopened.nextDue(future);
       if(accepted)assert.equal(due,undefined);
       else {
-        assert.ok(due?.kind==="interruption" && due.reason==="reply-review-rejected");
+        assert.ok(due?.kind==="interruption" && due.reason==="goal-review-rejected");
         assert.equal(reopened.currentDueTask(due)?.sessions.work,originalLead);
         assert.equal(reopened.currentDueTask(due)?.work?.result,candidate);
       }
@@ -828,7 +827,7 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
   const checkAt=new Date(Date.now()+3_600_000).toISOString();
   const sent:{id:string;text:string;conversationId:string}[]=[];
   const outcomes:{receiptId?:string;state:string;recipient?:string;messageId?:string;reason?:string}[]=[];
-  let handoff:{review:{to:string;firstLine:string};deliver:{to:string;firstLine:string}}|undefined;
+  let handoff:{deliver:{to:string;firstLine:string}}|undefined;
   const f=await fixture(t,request=>{
     const sys=JSON.stringify(request.system), last=JSON.stringify(request.messages.at(-1)), all=JSON.stringify(request.messages);
     if((sys.includes("Review goal integrity, not wording") || request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)))
@@ -917,7 +916,7 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
     authorization:{verificationUrl:url,userCode:code,expiresAt,presentation:"originating-client"}};
   const candidate="Please confirm the existing fixture operation at the official provider.";
   const source={channel:"fixture",conversationId:"group",messageId:"original"};
-  let workflow:{review:{to:string;firstLine:string};deliver:{to:string;firstLine:string}}|undefined;
+  let workflow:{deliver:{to:string;firstLine:string}}|undefined;
   let reviews=0, seenReceipt:string|undefined, observedState:string|undefined;
   const sent:{id:string;text:string;conversationId:string}[]=[];
   const f=await fixture(t,request=>{
@@ -940,21 +939,14 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
       if(last.includes("toolu_auth_dispatch")){
         const collect=(x:unknown):string[]=>typeof x==="string"?[x]:Array.isArray(x)?x.flatMap(collect):x&&typeof x==="object"?Object.values(x).flatMap(collect):[];
         const evidence=/Actual assistance outcome: (\{[^}]+\})/.exec(collect(request.messages.at(-1)).join("\n"))?.[1];
-        if(scenario==="unmatched-provider") {
-          assert.match(last,/authorization checkpoint does not match observed provider output/i);
+        if(scenario!=="confirmed") {
+          assert.match(last,scenario==="unmatched-provider"?/authorization checkpoint does not match observed provider output/i:/official confirmation recipient could not be resolved to a private channel/i);
           observedState="not-sent";
-          return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_unsent",input:{decision:{kind:"quiet_close",reason:"The operation fields did not match observed evidence."}}};
+          return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_unsent",input:{decision:{kind:"quiet_close",reason:scenario==="unmatched-provider"?"The operation fields did not match observed evidence.":"No verified private recipient was available."}}};
         }
         assert.ok(evidence);
         const receipt=JSON.parse(evidence);
         observedState=receipt.state;
-        if(scenario!=="confirmed"){
-          if(scenario==="unavailable-route") {
-            assert.equal(receipt.state,"not-sent");
-            assert.equal(receipt.reason,"route-unavailable");
-          } else assert.equal(receipt.state,"sent","an ordinary assistance message may be sent; no unverified provider fields are attached");
-          return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_unsent",input:{decision:{kind:"quiet_close",reason:"No matched provider confirmation was sent; there is no person wait."}}};
-        }
         assert.equal(receipt.state,"sent");
         assert.equal(receipt.messageId,"fixture-provider-receipt");
         seenReceipt=receipt.receiptId;
@@ -983,7 +975,7 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
     channels.receive({...source,senderId:"owner",occurredAt:Date.now(),text:"Start the authorized fixture operation using my own account and verify it.",kind:"message",revision:"1"});
     await app.poll();await app.waitForWork();
     const actual=sent.filter(v=>v.text.includes(code)||v.text.includes(url));
-    assert.equal(reviews,scenario==="unmatched-provider"?0:1,"only matched authorization invokes specialist Review");
+    assert.equal(reviews,scenario==="confirmed"?1:0,"only matched authorization with a verified private route invokes specialist Review");
     if(scenario!=="confirmed"){
       assert.equal(observedState,"not-sent");
       assert.equal(actual.length,0);
