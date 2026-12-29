@@ -3497,3 +3497,29 @@ test("two unchanged external due checks close without delivery, then a cross-con
   assert.ok(f.ledger.events(taskId).some(e=>e.kind==="resume"));
   assert.deepEqual(f.ledger.events(taskId).find(e=>e.kind==="close" && e.waiting)?.waiting,last);
 });
+
+test("an unbound scheduled decision can advance the existing goal instead of creating a duplicate", async t => {
+  const future = new Date(Date.now()+3_600_000).toISOString();
+  const now = new Date(Date.now()+1000).toISOString();
+  let observed = false;
+  const f = await fixture(t, async (o,turn) => {
+    if (o.role==="router" && turn.event==="ledger-notice") {
+      assert.match(turn.currentFacts?.join("\n")??"", /existing-autonomous-goal/);
+      observed = true;
+      return result("router","",{action:"work",taskId:"existing-autonomous-goal",instruction:"Continue the verified original goal"});
+    }
+    if (o.role==="work") return result("work", "Original goal fulfilled.");
+    if (o.role==="goal-review" || o.role==="review")
+      return result("review","",{accepted:true,finalApproved:true,reason:"Original goal fulfilled"});
+    return result("router","",{action:"close",instruction:"Original goal fulfilled"});
+  });
+  const task = f.ledger.createTask({id:"existing-autonomous-goal",title:"Original autonomous goal"});
+  f.ledger.record(task.id,{kind:"follow-up",plan:{kind:"time",nextStep:"Continue",assignee:"Lead",checkAt:future}});
+  const schedule=f.ledger.saveSchedule({id:"autonomous-work",checkAt:now,instruction:"Choose useful work autonomously",recurrence:{kind:"interval",minutes:30}});
+  await f.app.patrol(now); await f.app.waitForWork();
+  assert.ok(observed);
+  assert.equal(f.ledger.tasks().length,1);
+  assert.equal(f.ledger.task(task.id)?.work?.result,"Original goal fulfilled.");
+  assert.equal(f.ledger.events(task.id).filter(e=>e.kind==="start").length,1);
+  assert.notEqual(f.ledger.schedules().find(s=>s.id===schedule.id)?.revision,schedule.revision);
+});

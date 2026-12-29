@@ -458,7 +458,7 @@ const dispatchGuide = [
   replyJudgment, messageQualityGuide, focusedReplyGuide, userAuthorizationGuide, roundContinuityGuide,
   "Own your outward reply. In the StructuredOutput call for every fresh reply, including a one-sentence reply, explicitly output outline before text. Put the supported conclusion and other relevant fields in outline; omit only inapplicable keys, not the outline object. Then compose text from those fields and return the final decision directly. Example: {\"action\":\"reply\",\"outline\":{\"conclusion\":\"Two of three checks passed\"},\"text\":\"三项检查已通过两项。\"} Forward Lead’s reviewed wording unchanged.",
   "Use the current message, authorized conversation history, task records, relevant memory, verified contacts and receipts as needed. Distinguish a new request, a continuation and a progress question from context. Reuse what is already known; ask only for a decision-changing fact you cannot obtain.",
-  "Before selecting work, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not select work without taskId merely because no candidate was found or because the wording is imperative. Select work without taskId only when you judge that the requester stated an independent objective; the service executes that decision and does not infer task creation.",
+  "Before selecting work, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not select work without taskId merely because no candidate was found or because the wording is imperative. Select work without taskId only for a genuinely independent objective stated by the requester, or when an authorized scheduled instruction asks the Bot to select its own goal. For a scheduled decision, use taskId to continue an existing task rather than starting a second one. The service executes that decision and does not infer task creation.",
   "Choose one owner per message. Answer directly when the available facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign one new Lead for a genuinely new task. Pass the original request, relevant facts and authorized scope, not directions on how to do the work. An optional acknowledgment is not the answer.",
   "Deliver the approved Lead draft unchanged to its authorized destination. Distinguish assignment delivery, receipt of a draft, and confirmed outward delivery. A rejected handoff was not sent; a missing receipt alone does not establish channel submission. If something fails or is uncertain, check the first missing confirmation. Keep the original task and authorized recipient; do not resend blindly, switch channels or repeat completed work.",
   "For an explicit request to execute now, select work with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Select work with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
@@ -1595,7 +1595,10 @@ export class CCApplication {
       lastRequesterReceipt.channel === lastRequesterReply?.source.channel && lastRequesterReceipt.conversationId === lastRequesterReply.source.conversationId
       ? lastRequesterReceipt : undefined;
     const turn: Turn = {
-      currentFacts: ["Current time: " + (at ?? new Date().toISOString()), ...(notice.kind==="follow-up" ? ["For an unchanged due external wait, select follow_up with lastCheck=true for one additional check; if that marked check is unchanged, select close with waiting=true, preserving unresolved facts. Reset the marker after material progress. Honor explicit monitoring and outstanding commitments; internal active work is not subject to this default."] : [])],
+      currentFacts: ["Current time: " + (at ?? new Date().toISOString()), ...(notice.kind==="schedule" && !task ? [
+        "Active task index: " + JSON.stringify(this.ledger.tasks().filter(item => item.phase !== "closed" && item.phase !== "delivered").map(item => ({...this.#routerTaskIndex(item), executing: this.#patrolTaskActive(item.id)}))),
+        "Current Work executions: " + this.#inFlight.size
+      ] : []), ...(notice.kind==="follow-up" ? ["For an unchanged due external wait, select follow_up with lastCheck=true for one additional check; if that marked check is unchanged, select close with waiting=true, preserving unresolved facts. Reset the marker after material progress. Honor explicit monitoring and outstanding commitments; internal active work is not subject to this default."] : [])],
       objective: notice.kind === "schedule" ? notice.instruction : "Continue the original task.",
       event:"ledger-notice",
       message: JSON.stringify(notice),
@@ -1724,7 +1727,14 @@ export class CCApplication {
     if (untrackedEffect && decision.action === "work") return notice;
     if (decision.action === "work") {
       if (notice.kind === "schedule") {
-        const target = task ?? { id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" };
+        const selected = task ?? (decision.taskId ? this.ledger.task(decision.taskId) : undefined);
+        if (decision.taskId && !selected || selected && this.#patrolTaskActive(selected.id) && selected.id !== notice.taskId) {
+          // An unbound occurrence may select an existing task. Its current turn
+          // already owns the task; do not launch another execution for it.
+          this.ledger.acknowledgeDue(notice);
+          return notice;
+        }
+        const target = selected ?? { id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" };
         if (!this.#options.run) {
           if (!await this.#dispatchDueLead(notice,target,decision)) this.ledger.suspendDue(notice,"no-progress");
           return notice;
@@ -6001,7 +6011,7 @@ export class CCApplication {
         await resident.initialization();
         output = {sessionId:this.#routerId ?? this.#routerName(),output:undefined,text:"",usage:{inputTokens:0,outputTokens:0},durationMs:0};
       } else if (input.passivePeer) {
-        const receiver=leadRunner ?? openRoleRunner(options);
+        const receiver=leadRunner ?? liveWork ?? openRoleRunner(options);
         const receive=()=>receiver.receivePeer(input.passivePeer!.reference,async(_publisher,progress)=>input.passivePeer!.ready(progress.submitted,progress.failed),observe,input.passivePeer!.waitMs??0,undefined,false,input.passivePeer!.readyFirst);
         output=await finishRoleRun(receive,()=>role==="work"?receiver.closeAfterTurn():receiver.close(),onResult);
       } else if (input.controlTeam) {
