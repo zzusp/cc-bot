@@ -635,7 +635,6 @@ type LeadDispatchIntent = {
   reference: string; receiver: string; workEventId: string; taskId: string;
   available: Promise<boolean>;
   observePacket: (text:string, approval?: NativeAssistanceHandoff | NativeReport) => NativeDispatch | undefined;
-  reviewedReply?: boolean;
   finalReport?: NativeReport;
   assistance?: NativeAssistanceHandoff & {receiptId:string};
   operationReceipts?: WorkToolReceipt[];
@@ -4282,7 +4281,7 @@ export class CCApplication {
       const localOnly=!!current.source && this.channels.isLocalOnly(current.source.channel);
       try {
         if (current.source && !this.#options.run) dispatchIntent = this.#prepareDispatchIntent(task.id, workEventId, traceId,undefined,
-          !receiveOnly && current.resultDelivery?.kind!=="artifact", async (approval,operation) => {
+          async (approval,operation) => {
             const latest=this.ledger.task(task.id);
             if (!latest?.source || latest.phase!=="running") return;
             if ("route" in approval) {
@@ -4295,7 +4294,7 @@ export class CCApplication {
                 if (!file && (approval.artifact || approval.final && latest.resultDelivery?.kind === "artifact")) throw new RoleRunError("approved-artifact-unavailable");
                 const replyTo=approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
                 if (replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel,target.source.conversationId,replyTo,true)) throw new RoleRunError("unavailable-reply-destination");
-                await this.#reply(target.source,{text:approval.text,replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
+                await this.#reply({...target.source,messageId:replyTo},{text:approval.text,replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
                   !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.final ? workEventId : undefined,approval.commitments);
               }
               return;
@@ -4403,7 +4402,7 @@ export class CCApplication {
               ]
             : [...carriedRequirements, ...new Set(sources.flatMap(entry => this.#sourceHistory(entry))), ...priorFacts],
           currentFacts: ["Original business assignment and independently chosen result audience: "+JSON.stringify({source:current.source,text:original?.message.text}),
-            ...sources.map(entry=> "Task source: "+JSON.stringify({source:sourceOf(entry),text:entry.message.text,assistanceResponse:!!(quoteOf(entry)&&this.ledger.taskForAssistanceReply(quoteOf(entry)!,entry.message.senderId))})),
+            ...sources.map(entry=> "Task source: "+JSON.stringify({source:sourceOf(entry),text:entry.message.text,assistanceResponse:!!(quoteOf(entry)&&this.ledger.taskForAssistanceReply(quoteOf(entry)!,entry.message.senderId)),recentReceipts:this.ledger.recentReceiptsInScope(current.id,sourceOf(entry)).filter(receipt=>receipt.source.messageId===entry.message.messageId).map(receipt=>this.#receiptEvidence(receipt))})),
             "Choose the result destination based on the business assignment and actual unanswered feedback, not just the most recent assistance confirmation.",
             ...assistanceFacts, ...(originalLeadContinuation?[instruction,"Current external commitments and internal check: "+JSON.stringify({expectedAt:current.expectedAt,checkInAt:current.checkInAt,checkAt:current.followUp?.plan.checkAt})]:[]),
             ...this.#deliveryFacts(current), ...(current.operationGoal ? [
@@ -4799,6 +4798,7 @@ export class CCApplication {
       const latest = currentResult();
       if (!latest) return;
       await this.#assist(latest, judged.source, {
+          privateOnly:true,
           replyTo: work.responseRequest?.source.messageId,
           text: authorizationConfirmationText(challenge),
           checkAt: challenge.expiresAt,
@@ -5261,13 +5261,13 @@ export class CCApplication {
     return receipt;
   }
 
-  #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(), reviewedReply = false,
+  #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(),
     deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome>) {
     const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: (()=>Promise<void>)[] = [];
     let received=false, finalReceived=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
     let receivingRouter: ReturnType<typeof openRoleRunner>|undefined;
-    const target: LeadDispatchIntent = {reference,receiver:this.#routerName(),workEventId,taskId,reviewedReply,
+    const target: LeadDispatchIntent = {reference,receiver:this.#routerName(),workEventId,taskId,
       available:this.startRouter().then(() => {receivingRouter=this.#router;return true;}, () => false),
       observePacket:(text,approval)=>{
         text=text.trim();
