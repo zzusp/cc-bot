@@ -53,6 +53,7 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
     let continued="",partial=0,externalChecks=0,endingReviews=0,externalResume=false;
     const gate=Promise.withResolvers<void>();
     const reminder=Promise.withResolvers<void>();
+    const firstWorkflowWait=Promise.withResolvers<void>();
     const f=await fixture(t,body=>{
       const sys=JSON.stringify(body.system),last=JSON.stringify(body.messages.at(-1)),all=JSON.stringify(body.messages);
       if ((sys.includes("Review goal integrity, not wording") || body.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus))) {
@@ -155,7 +156,8 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
         if(mode==="workflow")return tool("launch","Workflow",{script:'export const meta={name:"probe",description:"verify"};return await agent("leaf-probe",{label:"check"});'});
       }
       if(mode==="premature")return answer("first",close);
-      return answer("first",timer(new Date(Date.now()+60000).toISOString()));
+      const first=answer("first",timer(new Date(Date.now()+60000).toISOString()));
+      return mode==="workflow" ? {...first,wait:firstWorkflowWait.promise} : first;
     });
     const store=new ChannelStore(join(f.dataDir,"in.sqlite"));
     const db=join(f.dataDir,"tasks.sqlite");
@@ -175,7 +177,18 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
       if(mode==="exhaust" || mode==="timeout")assert.ok(app.setAssistanceFallbackChannel("fixture","operations"));
       const poll=app.poll();
       if(["agent","peer","timeout","workflow","premature"].includes(mode)){
-        await until(()=>leaf && !!row()?.sessions.work && (mode==="workflow" || mode==="premature" || !!row()?.followUp));
+        if(mode==="workflow"){
+          // Exercise the observed CI ordering deterministically: the SDK leaf
+          // starts before the fixture returns the Lead's first wait decision.
+          await until(()=>leaf && !!row()?.sessions.work);
+          assert.equal(row()?.followUp,undefined);
+          assert.equal(received,0);
+          firstWorkflowWait.resolve();
+        }
+        // A Workflow leaf can start before the Lead records its initial wait.
+        // Capture the actual first follow-up before advancing its deadline; otherwise
+        // the first wait may be mistaken for the replacement after a ledger notice.
+        await until(()=>leaf && !!row()?.sessions.work && (mode==="premature" || !!row()?.followUp));
         const initial=row()!,due=initial.followUp?.plan.checkAt;
         if(mode==="premature"){
           await until(()=>{app.dispatchPatrol();return published>0;});
@@ -194,6 +207,8 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
           assert.equal(published,1);
           assert.match(sends[1]!,/^task-blockage:/);
         }else if(mode!=="agent"){
+          assert.ok(initial.followUp && due,"the first persisted wait supplies the exact deadline");
+          assert.equal(received,0);
           await until(()=>{app.dispatchPatrol(due);return !!row()?.followUp && row()?.followUp?.eventId!==initial.followUp?.eventId;});
           assert.equal(received,1);
           assert.equal(published,1);
@@ -419,6 +434,6 @@ for (const mode of ["external-wait","timer","peer","timeout","agent","premature"
         assert.equal(repairs,2);
       }
       assert.equal(sends.length,mode==="exhaust"||mode==="timeout"?2:1,"等待及安静关闭不额外外发");
-    }finally{reminder.resolve();gate.resolve();await app.close();store.close();ledger.close();}
+    }finally{firstWorkflowWait.resolve();reminder.resolve();gate.resolve();await app.close();store.close();ledger.close();}
   });
 }
