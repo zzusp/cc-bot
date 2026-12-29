@@ -678,3 +678,26 @@ test("Goal Review verdicts keep their own session through successive results and
   assert.equal(task.review?.workEventId,"second");
   assert.equal(task.review?.finalApproved,true);
 });
+
+test("a Goal Reviewed final result settles its exact selected cross-conversation delivery without changing task sources", t=>{
+  const ledger=new TaskLedger(":memory:");
+  t.after(()=>ledger.close());
+  const target={channel:"another-channel",conversationId:"private-recipient",messageId:"conversation-anchor"};
+  ledger.createTask({id:"cross",title:"Verify and send to the selected recipient",source});
+  ledger.record("cross",{kind:"start",roundId:"round"});
+  ledger.record("cross",{kind:"link-session",role:"work",sessionId:"lead"});
+  ledger.record("cross",{kind:"work-complete",id:"round",sessionId:"lead",result:"Verified result",resultRequest:{source:target,sequence:2}});
+  ledger.leadResult("cross","round",0,"complete",{decision:{kind:"complete",reason:"Verified result; final delivery selected"}});
+  ledger.record("cross",{kind:"review",role:"goal-review",sessionId:"review",workEventId:"round",accepted:true,finalApproved:true});
+  const wrong={id:"wrong",taskId:"cross",source,final:true as const,workEventId:"round",outcome:"sent" as const,messageId:"wrong-route-message"};
+  ledger.recordReceipt(wrong,true);
+  assert.equal(ledger.finishGoalReviewedDelivery("cross","round","wrong"),undefined,"the original request conversation is not the selected destination");
+  const sent=ledger.recordReceipt({...wrong,id:"round:delivery",source:target,messageId:"actual-provider-message"},true);
+  assert.equal(ledger.task("cross")?.phase,"running");
+  const delivered=ledger.finishGoalReviewedDelivery("cross","round",sent.id);
+  assert.equal(delivered?.phase,"delivered");
+  assert.equal(delivered?.settlement?.state,"passed");
+  assert.equal(delivered?.delivery?.receiptId,sent.id);
+  assert.deepEqual(delivered?.sources,[source],"a destination is not a new task origin");
+  assert.equal(ledger.receipt(sent.id)?.messageId,"actual-provider-message");
+});

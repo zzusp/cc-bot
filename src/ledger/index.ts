@@ -1245,8 +1245,11 @@ export class TaskLedger {
 
   #sentReceipt(task: Task, id: string, purpose: "reply" | "assistance"): RecordedReceipt {
     const receipt = this.receipt(id);
+    // A final result belongs to the exact destination selected by Lead, even
+    // when the original request came from another conversation.
+    const destinations = purpose === "reply" && task.work?.resultRequest ? [task.work.resultRequest.source] : task.sources;
     if (!receipt || receipt.taskId !== task.id || receipt.purpose !== purpose || receipt.outcome !== "sent" ||
-      !task.sources.some(source => sameSource(source, receipt.source))) {
+      !destinations.some(source => sameSource(source, receipt.source))) {
       throw new Error("No confirmed " + purpose + " receipt for this task and source");
     }
     return receipt;
