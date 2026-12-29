@@ -5,11 +5,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { startSession } from "../src/runtime.ts";
+import { startChannelLookup } from "../src/channels/lookup.ts";
+import { fileURLToPath } from "node:url";
+import { FeishuChannel } from "../src/channels/feishu.ts";
+import { feishuRooms } from "../src/channels/feishu-subscriptions.ts";
 
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-contact-resolution","help-explicit-disposition","help-after-work-preparation","help-explicit-origin",
+for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-contact-resolution","help-contact-scoped","help-explicit-disposition","help-after-work-preparation","help-explicit-origin",
   "feishu-private-p2p", "feishu-private-group", "feishu-ref-group", "feishu-ref-p2p", "feishu-private-unknown", "feishu-public-group",
   "feishu-fallback-p2p", "feishu-fallback-group", "feishu-fallback-unknown", "help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-new-requirement","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
   const feishu = scenario.startsWith("feishu-");
@@ -26,7 +30,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const explicitPrivateAddress=scenario==="help-explicit-private-address";
   const preparation=scenario==="help-after-work-preparation";
   const explicitDisposition=scenario==="help-explicit-disposition" || preparation || explicitOrigin || explicitPrivateAddress;
-  const contactLookup=scenario==="help-contact-resolution";
+  const contactScoped=scenario==="help-contact-scoped";
+  const contactLookup=scenario==="help-contact-resolution" || contactScoped;
   const help=explicitDisposition||paired||scenario==="help" || contactLookup || scenario==="help-pending" || groupFallback || crossChannel || unresolved;
   const deniedReport=scenario==="blocked-denied-route", crossReport=scenario==="blocked-cross-route" || deniedReport;
   const blockedReport=scenario==="blocked" || scenario==="blocked-new-requirement" || crossReport, reportRoute=crossReport?"selected-room":"room";
@@ -45,7 +50,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     ? "记下了。以后查发布记录就看发布页。" : "Status is green from the signed fixture.";
   const feishuTarget = fallback ? {channelId:"feishu"} : {recipientRef:scenario.startsWith("feishu-ref-")
     ? {channel:"feishu",conversationId:"room",messageId:"owned"} : "owner"};
-  const assistance={action:"assist",assistance:{...(feishu ? {privateOnly, ...feishuTarget} : explicitOrigin?{}:groupFallback?{channelId:"helper"}:{recipientName:"Alice",...((crossChannel && !explicitChannel) || unresolved ? {privateOnly:true} : {}),...(explicitPrivate || explicitChannel ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
+  const assistance={action:"assist",assistance:{...(feishu ? {privateOnly, ...feishuTarget} : explicitOrigin?{}:groupFallback?{channelId:"helper"}:{recipientName:"Alice",...((crossChannel && !explicitChannel) || unresolved ? {privateOnly:true} : {}),...(contactScoped ? {channelId:"feishu"} : explicitPrivate || explicitChannel ? {channelId:"helper"} : {})}),text:candidate,nextStep:"Verify the timestamp",checkAt:"2090-01-01T00:00:00Z"}};
   const update=finalAfterHelp?"The missing timestamp arrived. The signed status is green.":scenario==="help-report-same"?candidate:"Verification is waiting on the signed timestamp. I will check again once it arrives.";
   let externalReceiptPath="";
   const externalReceipt="External platform record 12388 is visible on the original request.";
@@ -69,15 +74,29 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   let resumedTask:string|undefined, resumedFlow:{deliver:{to:string;firstLine:string}}|undefined;
   let originalDispatchReference:string|undefined;
   let reviewed=false,normalHandoff=false;
+  const contactTarget=contactScoped?{channel:"contact-alice",conversationId:"oc_alice",recipientId:"ou_alice"}:{channel:scenario==="assist"?"fixture":"helper",conversationId:scenario==="assist"?"room":"helper-room",recipientId:"alice"};
+  const lookupOperator=fileURLToPath(new URL("../src/operators/channels.ts",import.meta.url)).replaceAll("\\","/");
+  let contactLookupVerified=false;
   const f=await fixture(t,request=>{
     const latest=JSON.stringify(request.messages.at(-1));
-    if ((contactLookup || scenario==="assist") && latest.includes("selectedPerson") && latest.includes("Alice")) {
-      assert.match(JSON.stringify(request.system),/CC_DINGTALK_BINARY/);
-      assert.match(JSON.stringify(request.system),/conversation-info --open-dingtalk-id/);
+    const system=JSON.stringify(request.system);
+    if ((contactLookup || scenario==="assist") && system.includes("You are the temporary Contact session")) {
+      assert.match(system,/Use the Bot channel operator/);
+      assert.doesNotMatch(system,/CC_DINGTALK_BINARY|conversation-info --open-dingtalk-id/);
+      if (latest.includes("toolu_contact_resolution")) return {type:"text",text:"Resolved."};
+      if (latest.includes("toolu_contact_lookup")) {
+        const result=request.messages.at(-1)?.content?.find((block:any)=>block.type==="tool_result"&&block.tool_use_id==="toolu_contact_lookup");
+        assert.ok(result&&!result.is_error);
+        const text=typeof result.content==="string"?result.content:result.content?.find((block:any)=>block.type==="text")?.text;
+        const {status,channel,conversationId,recipientId}=JSON.parse(text.split(/\r?\n/)[0].trim());
+        assert.equal(status,"resolved");
+        assert.deepEqual({channel,conversationId,recipientId},contactTarget);
+        contactLookupVerified=true;
+        return {type:"tool_use",name:"StructuredOutput",id:"toolu_contact_resolution",input:{status,channel,conversationId,recipientId}};
+      }
       assert.doesNotMatch(latest,/selectedChannel[^,}]*assist/);
-      return {type:"tool_use",name:"StructuredOutput",id:"toolu_contact_resolution",input:{status:"resolved",channel:scenario==="assist"?"fixture":"helper",conversationId:scenario==="assist"?"room":"helper-room",recipientId:"alice"}};
+      return {type:"tool_use",name:"Bash",id:"toolu_contact_lookup",input:{command:'node '+JSON.stringify(lookupOperator)+' lookup '+(contactScoped?'feishu':contactTarget.channel)+' Alice',description:"Query live Bot channel"}};
     }
-    if ((contactLookup || scenario==="assist") && latest.includes("toolu_contact_resolution")) return {type:"text",text:"Resolved."};
     if (request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) {
       reviewed=true;
       if(scenario==="mismatch") assert.match(latest,/unrelated.txt/,"Goal Review sees the actual declared artifact");
@@ -167,7 +186,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       assert.ok(receiptId);
       return {type:"tool_use",id:"toolu_wait_for_help",name:"StructuredOutput",wait:unresolved||explicitPrivateAddress?undefined:routerSentHelp.promise,
         input:{decision:{kind:"blocked",reason:"Missing timestamp"},update:{action:"follow_up",plan:{
-          kind:"person",assignee:explicitOrigin?"room":groupFallback?"helper-room":"alice",receiptId,
+          kind:"person",assignee:explicitOrigin?"room":groupFallback?"helper-room":contactScoped?"ou_alice":"alice",receiptId,
           checkAt:assistance.assistance.checkAt,nextStep:assistance.assistance.nextStep}}}};
     }
     if(sys.includes("You are the independent Thread reviewer")) throw Error("Ordinary native messages must not invoke content Review");
@@ -285,7 +304,29 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const providerRelease=Promise.withResolvers<void>(), providerStarted=Promise.withResolvers<void>(), providerDone=Promise.withResolvers<string>();
   t.after(()=>providerRelease.resolve());
   t.signal.addEventListener("abort",()=>providerRelease.resolve(),{once:true});
-  const channels=new ChannelGateway({store,adapters:[{id:feishu ? "feishu" : "fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
+  let scopedAdapter:FeishuChannel|undefined;
+  if(contactScoped){
+    const rooms=feishuRooms(f.dataDir,"fixture");
+    rooms.save({channelId:"contact-alice",conversationId:"oc_alice",conversationType:"chat",targetKind:"id",
+      target:"ou_alice",name:"Alice",peerId:"ou_alice",writesAuthorized:true});
+    scopedAdapter=new FeishuChannel({appId:"fixture",appSecret:"unused",rooms,fetch:async(url,init)=>{
+      const path=new URL(String(url));
+      if(path.pathname.includes("/auth/"))return Response.json({code:0,tenant_access_token:"fixture",expire:3600});
+      if(path.pathname.endsWith("/employees/search"))return Response.json({code:0,data:{employees:[
+        {base_info:{employee_id:"ou_alice",name:{name:{default_value:"Alice"}}}}
+      ],page_response:{has_more:false}}});
+      if(path.searchParams.has("receive_id_type")){
+        const body=JSON.parse(String(init?.body));
+        assert.equal(body.receive_id,"oc_alice");
+        assert.ok(body.content.includes(candidate));
+        helpSends.push(candidate);
+        routerSentHelp.resolve();
+        return Response.json({code:0,data:{message_id:"help-confirmed",chat_id:"oc_alice"}});
+      }
+      throw Error("Unexpected Feishu fixture call");
+    }});
+  }
+  const channels=new ChannelGateway({store,adapters:[{id:feishu ? "feishu" : "fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(name){return scenario==="assist" && name==="Alice" ? contactTarget : help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
     consulted=true;
     return [{channel:"fixture",conversationId:"room",messageId:"answer",kind:"message",senderId:"helper",text:"verified helper answer",revision:"1",occurredAt:Date.parse("2026-01-01T01:00:00Z")}];
   },async receiveResource(ref) {
@@ -337,7 +378,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if(scenario==="blocked-cross-route") await waitForBlockedWork();
     selectedSends.push(i.text);
     return {id:i.id,state:"sent" as const,channel:i.channel,conversationId:i.conversationId,messageId:"selected-confirmed"};
-  }}] : []),...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
+  }}] : []),...(scopedAdapter?[scopedAdapter]:[]),...(help && !contactScoped ? [{id:"helper",...(contactLookup && {async resolveDirectAssistanceRecipient(name:string){return name==="Alice"?contactTarget:undefined;}}),...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
     return name==="Alice" ? {channel:"helper",conversationId:"verified-private",recipientId:"alice"} : undefined;
   }}),async send(i:Parameters<NonNullable<import("../src/channels/types.ts").ChannelAdapter["send"]>>[0]){
     assert.ok(!explicitOrigin,"explicit origin route must not go to configured fallback");
@@ -364,6 +405,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       ...(providerFailed ? {state:"failed" as const,reason:"provider-refused"} : scenario==="help-pending" || scenario==="help-report-pending"
         ? {state:"pending" as const,providerId:"provider-pending"} : {state:"sent" as const,messageId:"help-confirmed"})};
   }}] : [])]});
+  const lookupServer=contactLookup || scenario==="assist" ? await startChannelLookup(f.dataDir,channels) : undefined;
   const {openKnowledge}=await import("../src/knowledge/index.ts");
   const knowledge=await openKnowledge(f.dataDir);
   memoryPath=join(knowledge.memoryEntriesDir,"signed-status.md");
@@ -392,7 +434,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       store.receive({channel:"feishu",conversationId:"fallback-room",messageId:"prior",senderId:"other",kind:"message",
         conversationType:roomType,text:"Previous",revision:"1",occurredAt:Date.now()});
       channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
-    } else if(help){
+    } else if(help && !contactScoped){
       assert.equal(app.setAssistanceFallbackChannel("helper","helper-room"),true);
       if(!groupFallback) store.receive({channel:"helper",conversationId:"helper-room",messageId:"helper-member",senderId:"alice",senderName:"Alice",text:"I handle schedules.",kind:"message",revision:"1",occurredAt:Date.now()});
       if(!groupFallback) channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
@@ -425,6 +467,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       }
       assert.ok(["control","work","assist"].every(action=>actions.includes(action)),JSON.stringify(actions));
       if(scenario==="assist"){
+        assert.ok(contactLookupVerified,"Contact used the live Bot channel lookup");
         assert.equal(sent.length,1,JSON.stringify({task:ledger.task("existing"),events:app.snapshot().events.slice(0,20).map(e=>[e.role,e.kind,e.state,e.code,e.label]),requests:f.requests.slice(-6).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,500))}));
         assert.equal(ledger.task("existing")?.followUp?.plan.assignee,"alice");
         assert.equal(consulted,false);
@@ -464,6 +507,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     const workSettled=app.waitForWork();
     if(quietFinal) await Promise.race([providerStarted.promise,workSettled]);
     else await workSettled;
+    if(contactLookup) assert.ok(contactLookupVerified,"Contact used the live Bot channel lookup");
     assert.ok(!f.requests.some(r=>JSON.stringify(r.system).includes("You are the independent Thread reviewer")),"ordinary native messages never use content Review");
     if (hasImage) { assert.ok(leadSawImage); assert.ok(imageDownloads>=1 && imageDownloads<=2,"materialize at most the Router preview and the task image"); }
     if (needsClarification) { assert.equal(routerSupplements,1); assert.ok(leadSawSupplement); }
@@ -523,7 +567,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       return;
     }
     if(help){
-      assert.ok(app.snapshot().events?.some(e=>e.kind==="router.delivery.received"));
+      assert.ok(app.snapshot().events?.some(e=>e.kind==="router.delivery.received"),JSON.stringify({task,events:app.snapshot().events?.slice(0,25).map(e=>[e.role,e.kind,e.state,e.code,e.label])}));
       assert.equal(task.phase,"running");
       if (feishu) {
         const receipt=ledger.receipt(task.work!.eventId+":assistance");
@@ -577,6 +621,11 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
         assert.equal(sent.filter(text=>text===update).length,1);
         assert.ok(!report?.final && !task.delivery);
         assert.ok(task.work?.result);
+      }
+      if(contactScoped){
+        assert.equal(receipt?.assistance?.channel,"contact-alice");
+        assert.equal(receipt?.assistance?.conversationId,"oc_alice");
+        assert.equal(receipt?.recipientId,"ou_alice");
       }
       const pending=scenario==="help-pending" || scenario==="help-report-pending";
       assert.equal(receipt?.outcome,pending?"unknown":"sent");
@@ -717,7 +766,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if(scenario==="blocked")assert.equal(ledger.receipt(task.work!.eventId+":round-outcome")?.outcome,"sent");
     if(blocked)assert.deepEqual({sawRequirements,sawContext},{sawRequirements:true,sawContext:true});
     assert.ok(!f.requests.some(r=>JSON.stringify(r.messages).includes("Speak directly to your teammate from this original session.")));
-  }finally{providerRelease.resolve();routerSentHelp.resolve();await app.close();store.close();ledger.close();}
+  }finally{providerRelease.resolve();routerSentHelp.resolve();await app.close();await lookupServer?.close();store.close();ledger.close();}
 });
 
 

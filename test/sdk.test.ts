@@ -9,6 +9,9 @@ import { buildSessionOptions, startSession } from "../src/runtime.ts";
 import { reviewAgents } from "../src/review/roles.ts";
 import { openConversation } from "../src/conversation.ts";
 import { fixture } from "./sdk-fixture.ts";
+import { fileURLToPath } from "node:url";
+import { ChannelGateway, ChannelStore, DingTalkChannel } from "../src/channels/index.ts";
+import { startChannelLookup, queryChannelLookup } from "../src/channels/lookup.ts";
 
 test("all four roles use native SDK bypass and Router can query its runtime data", () => {
   const workspace = tmpdir();
@@ -28,6 +31,72 @@ test("temporary Contact role is read-only and returns a route without peer tools
   assert.ok(!options.allowedTools?.includes("SendMessage"));
   assert.ok(!options.allowedTools?.includes("Agent"));
   assert.match(JSON.stringify(options.systemPrompt), /temporary Contact session/);
+});
+
+test("native Contact independently queries live Bot channels through one operator", {timeout:30000}, async t => {
+  const operator=fileURLToPath(new URL("../src/operators/channels.ts",import.meta.url)).replaceAll("\\","/");
+  const command=(args:string)=>"node "+JSON.stringify(operator)+" "+args;
+  const wire:string[][]=[], extensionQueries:string[]=[];
+  const resolved: {channel:string;conversationId:string;recipientId:string}[]=[];
+  const f=await fixture(t,body=>{
+    const system=JSON.stringify(body.system);
+    assert.match(system,/Use the Bot channel operator/);
+    assert.doesNotMatch(system,/CC_DINGTALK_BINARY|conversation-info --open-dingtalk-id/);
+    const result=body.messages.at(-1)?.content?.find((block:any)=>block.type==="tool_result");
+    if(!result) return {type:"tool_use",name:"Bash",id:"toolu_channel_list",input:{command:command("list"),description:"List Bot lookup channels"}};
+    assert.ok(!result.is_error);
+    const text=typeof result.content==="string"?result.content:result.content?.find((block:any)=>block.type==="text")?.text;
+    const value=JSON.parse(text.split(/\r?\n/)[0].trim());
+    if(result.tool_use_id==="toolu_channel_list"){
+      assert.deepEqual(value.channels,["dingtalk","extension"]);
+      return {type:"tool_use",name:"Bash",id:"toolu_channel_ding",input:{command:command('lookup dingtalk "Exact name"'),description:"Look up selected person"}};
+    }
+    assert.equal(value.status,"resolved");
+    const {channel,conversationId,recipientId}=value;
+    resolved.push({channel,conversationId,recipientId});
+    if(result.tool_use_id==="toolu_channel_ding") return {type:"tool_use",name:"Bash",id:"toolu_channel_extension",input:{command:command('lookup extension "Exact name"'),description:"Look up selected person through the other configured channel"}};
+    return {type:"text",text:"Both live routes checked."};
+  });
+  const ding=new DingTalkChannel({selfSenderId:"fixture-self",transport:{
+    async *events(){throw Error("lookup must not subscribe")},
+    async run(args){
+      wire.push([...args]);
+      if(args.includes("+search-user"))return {outcome:"success",data:{count:1,users:[{name:"Exact name",openDingTalkId:"named-peer"}]}};
+      if(args.includes("+conversation-info"))return {outcome:"success",data:{conversationInfo:{openConversationId:"private-room",singleChat:true}}};
+      if(args.includes("+messages-send"))return {outcome:"success",data:{sendReceipt:{openTaskId:"pending"}}};
+      if(args.includes("+messages-query-send-status"))return {outcome:"success",data:{result:{sendStatus:"SUCCESS",openMessageId:"confirmed",openConversationId:"private-room"}}};
+      throw Error("unhandled fixture query");
+    }
+  }});
+  const store=new ChannelStore(":memory:");
+  const gateway=new ChannelGateway({store,adapters:[ding,{
+    id:"extension",
+    async resolveDirectAssistanceRecipient(name){extensionQueries.push(name); return {channel:"extension",conversationId:"ext-room",recipientId:"ext-peer"};},
+    async send(intent){return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"ext-confirmed"};}
+  }]});
+  const lookup=await startChannelLookup(f.dataDir,gateway);
+  try{
+    for await(const e of startSession({...f,role:"contact",input:"Find the selected Exact name on available Bot channels."})){
+      if(e.type==="result") assert.equal(e.subtype,"success");
+    }
+    assert.deepEqual(resolved,[
+      {channel:"dingtalk",conversationId:"private-room",recipientId:"named-peer"},
+      {channel:"extension",conversationId:"ext-room",recipientId:"ext-peer"}
+    ]);
+    assert.deepEqual(extensionQueries,["Exact name"]);
+    assert.ok(wire[0]?.includes("+search-user")&&wire[1]?.includes("+conversation-info"));
+    // Lookup ran on the live adapter: its resolved peer is already available
+    // for the existing send path, not merely an address from a separate process.
+    const receipt=await gateway.send({...resolved[0]!,id:"fixture-ding-send",text:"Fixture only"});
+    assert.equal(receipt.state,"pending");
+    assert.equal((await gateway.refresh(receipt.id))?.messageId,"confirmed");
+    assert.ok(wire.find(args=>args.includes("+messages-send"))?.includes("--chat-id"));
+    assert.equal((await gateway.send({...resolved[1]!,id:"fixture-extension-send",text:"Fixture only"})).messageId,"ext-confirmed");
+  } finally {
+    await lookup.close();
+    store.close();
+  }
+  await assert.rejects(queryChannelLookup(f.dataDir));
 });
 
 test("native peer receipt timeout starts after SendMessage submission", { timeout: 10000 }, async t => {

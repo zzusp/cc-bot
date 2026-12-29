@@ -2,6 +2,7 @@ import { access, mkdir } from "node:fs/promises";
 import { isAbsolute, relative, sep, join, resolve } from "node:path";
 import { CCApplication } from "./application.ts";
 import { ChannelGateway, ChannelStore } from "./channels/index.ts";
+import { startChannelLookup } from "./channels/lookup.ts";
 import type { ChannelAdapter } from "./channels/index.ts";
 import type { DingTalkSubscriptionConfig } from "./channels/dingtalk-subscriptions.ts";
 import { TaskLedger } from "./ledger/index.ts";
@@ -118,6 +119,7 @@ export async function startService(options: ServiceOptions) {
     history: (before, _, traceId) => eventHistory.page(before, traceId),
     reviews: (taskId, before, limit) => ledger.reviewHistory(taskId, before, limit)
   });
+  const channelLookup = await startChannelLookup(dataDir, channels);
   let active: Promise<void> | undefined;
   let activeReplies: Promise<void> | undefined;
   let activeDeliveries: Promise<void> | undefined;
@@ -260,6 +262,7 @@ export async function startService(options: ServiceOptions) {
       await learning.idle();
       await app.waitForWork();
       await app.close();
+      await channelLookup.close();
       await web?.close();
       changes?.close();
       await usageHistory?.idle().catch(() => {});

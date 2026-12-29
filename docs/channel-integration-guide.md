@@ -360,3 +360,7 @@ Gateway 始终要求调用方提供完整目标：
 - [ ] 恢复失败有明确状态和可核对证据。
 - [ ] 交接边界已按消息 ID 和回执核对。
 
+
+## Contact lookup
+
+The shared channel operator (`node src/operators/channels.ts list`, `node src/operators/channels.ts lookup <channel-id> <person-name> [provider-recipient-id]`) queries the running Bot instance through local IPC. Set `CC_BOT_DATA_DIR` to the instance data directory when calling externally. A channel extension provides lookup by implementing the existing `ChannelAdapter.resolveDirectAssistanceRecipient` method. Provider-specific authentication and lookup stay within the adapter; the result is the actual resolved address or lookup status, not a contact-profile guess.
