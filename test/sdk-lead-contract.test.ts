@@ -1046,7 +1046,8 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
       if(last.includes("toolu_auth_verdict"))return {type:"text",text:"Verdict returned."};
       reviews++;
       assert.ok(last.includes(candidate));
-      if(scenario!=="unmatched-provider")assert.ok(last.includes("accountHolderHandoff")&&last.includes("native-tool-output"));
+      if(scenario!=="unmatched-provider")assert.ok(last.includes("native-tool-output"));
+      assert.ok(!last.includes("accountHolderHandoff"));
       assert.ok(!last.includes(code)&&!last.includes(url),"private provider fields are not in Review context");
       const to=/SendMessage to (cc-(?:lead|inquiry|scheduled)-[0-9a-f]+)/i.exec(sys)?.[1];
       const ref=/review-verdict:[0-9a-f-]+/.exec(last)?.[0];
@@ -1063,9 +1064,11 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
         const receipt=JSON.parse(evidence);
         observedState=receipt.state;
         if(scenario!=="confirmed"){
-          assert.equal(receipt.state,"not-sent");
-          assert.equal(receipt.reason,scenario==="unavailable-route"?"route-unavailable":"authorization-evidence-unavailable");
-          return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_unsent",input:{decision:{kind:"quiet_close",reason:"No private confirmation was sent; there is no person wait."}}};
+          if(scenario==="unavailable-route") {
+            assert.equal(receipt.state,"not-sent");
+            assert.equal(receipt.reason,"route-unavailable");
+          } else assert.equal(receipt.state,"sent","an ordinary assistance message may be sent; no unverified provider fields are attached");
+          return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_unsent",input:{decision:{kind:"quiet_close",reason:"No matched provider confirmation was sent; there is no person wait."}}};
         }
         assert.equal(receipt.state,"sent");
         assert.equal(receipt.messageId,"fixture-provider-receipt");
@@ -1074,7 +1077,7 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
       }
       if(last.includes("Confirmed private operation evidence."))return {type:"tool_use",name:"SendMessage",id:"toolu_auth_dispatch",input:{to:workflow.deliver.to,message:workflow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"assist",disposition:{action:"assist"}}),summary:"Dispatch approved assistance"}};
       if(all.includes("toolu_auth_review"))return pendingReviewOutput("toolu_auth_pending");
-      if(last.includes(operation.receiptId))return {type:"tool_use",name:"SendMessage",id:"toolu_auth_review",input:{to:workflow.review.to,message:workflow.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,route:"assist",evidence:"The official fixture emitted a user confirmation challenge.",operation,disposition:{action:"assist",assistance:{accountHolderAuthorization:true,text:candidate,nextStep:operation.nextStep,checkAt:expiresAt}}}),summary:"Review private operation evidence"}};
+      if(last.includes(operation.receiptId))return {type:"tool_use",name:"SendMessage",id:"toolu_auth_review",input:{to:workflow.review.to,message:workflow.review.firstLine+"\n"+JSON.stringify({outline:{conclusion:candidate},candidate,route:"assist",evidence:"The official fixture emitted a user confirmation challenge.",operation,disposition:{action:"assist",assistance:{text:candidate,nextStep:operation.nextStep,checkAt:expiresAt}}}),summary:"Review private operation evidence"}};
       return {type:"tool_use",name:"Bash",id:operation.receiptId,input:{command:"printf '%s\\n' 'Open "+url+" and confirm "+(scenario==="unmatched-provider"?"OTHER-FIXTURE":code)+"'",description:"Run isolated fixture"}};
     }
     if(last.includes("lead-dispatch:"))assert.ok(!last.includes(code)&&!last.includes(url),"provider fields never enter the Router packet");
@@ -1093,12 +1096,13 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
   }}]});
   const app=new CCApplication({...f,channels,ledger});
   try {
+    if(scenario!=="unavailable-route") assert.ok(app.setAssistanceFallbackChannel("fixture","owner-dm",true));
     channels.receive({...source,senderId:"owner",occurredAt:Date.now(),text:"Start the authorized fixture operation using my own account and verify it.",kind:"message",revision:"1"});
     await app.poll();await app.waitForWork();
     const actual=sent.filter(v=>v.text.includes(code)||v.text.includes(url));
     assert.equal(reviews,1,"no second host review");
     if(scenario!=="confirmed"){
-      assert.equal(observedState,"not-sent");
+      assert.equal(observedState,scenario==="unmatched-provider"?"sent":"not-sent");
       assert.equal(actual.length,0);
       assert.equal(ledger.tasks()[0]?.followUp,undefined);
       return;
