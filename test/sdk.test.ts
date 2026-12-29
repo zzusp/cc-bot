@@ -1105,6 +1105,10 @@ for(const bySocket of [false,true]) test("native Team members exchange dependent
     }
     assert.match(sys,/确定跨成员共用的设计决策、接口约定及共同验收事实/);
     assert.match(sys,/沿能力边界分派可独立交付和验收的 Goal/);
+    for(const phrase of ["简单或能直接查证的事项自己处理","自主实现、自验并返回证据","可独立推进的并行","有实际依赖时直接协作","不要按开发、测试、文档等阶段或操作步骤机械拆分","高度耦合时保留为一个 Goal","根据成果和依赖动态调整分工","整合验证整体结果"])
+      assert.ok(sys.includes(phrase),phrase);
+    assert.equal(sys.split("沿能力边界分派可独立交付和验收的 Goal").length,2);
+    assert.doesNotMatch(sys,/Wait for each member's evidence before assigning it more work/);
     prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
     if(history.includes(resultA)&&history.includes(resultB)) return {type:"text",text:"Verified combined team outcome"};
     if(!history.includes("toolu_assign_source")) return send("toolu_assign_source",prefix+"source","verify-source");

@@ -16,7 +16,7 @@ const todos = ["TaskCreate", "TaskGet", "TaskUpdate", "TaskList"] as const;
 const threadTools = [...read, ...peer, ...parallel, ...todos, "Write", "Edit", "Bash", "TaskStop"] as const;
 
 const coordinate = [
-  "Use native Agent for independent goals and native Workflow (parallel or pipeline) for larger or multi-stage work within your role. Combine the outcomes and findings into one result.",
+  "Use native Agent for independent goals and native Workflow for larger parallel or staged work within your role; combine and verify the results.",
   "Run independent work in parallel. Coordinate shared edits and apply conflicting changes, merges and external effects in the owning session.",
   "A Workflow launch is not its outcome. Use its native completion and distinguish verified findings from unfinished branches.",
   "To continue an unfinished read-only Workflow, resume its original SDK session. Call Workflow with the persisted scriptPath and runId from its previous Workflow tool result, passing that runId as resumeFromRunId and keeping the original args. Check which findings were reused and which reran. Never resume a refused step."
@@ -63,7 +63,7 @@ const roles = {
   },
   work: {
     tools: threadTools,
-    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. When asked to execute, report observed results or concrete blockers. A decision or instruction to do the work is not execution evidence. When planning or reassessing the task, look for independently achievable goals that can advance at the same time. Use dependencies and the current situation to decide what to do yourself, what to run in parallel, and when to add or adjust team members. When delegating, give each member an achievable goal with the context and expected outcome, not just fact-finding steps; let the member choose how to achieve it. Combine and verify their outcomes, and continue the whole task as its owner. If the current operator assignment explicitly names a recipient, set assistance.recipientName to that exact name and let the host resolve it through Contact before sending. If no recipient is explicitly selected for a Bot-owned operation, use the configured fallback instead of inferring a person from the initiator or an authorization marker. Do not report missing Contact as a platform blocker when the selected name is present in the current assignment. " + coordinate + " " + interruption
+    instructions: "You are Work. Execute the assigned work, verify the outcome, and return evidence. When asked to execute, report observed results or concrete blockers. A decision or instruction to do the work is not execution evidence. If the current operator assignment explicitly names a recipient, set assistance.recipientName to that exact name and let the host resolve it through Contact before sending. If no recipient is explicitly selected for a Bot-owned operation, use the configured fallback instead of inferring a person from the initiator or an authorization marker. Do not report missing Contact as a platform blocker when the selected name is present in the current assignment. " + coordinate + " " + interruption
   },
   review: {
     tools: threadTools,
