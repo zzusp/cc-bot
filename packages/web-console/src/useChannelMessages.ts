@@ -22,7 +22,7 @@ export function useChannelMessages(id?: string) {
     const visible = () => !pausedRef.current && document.visibilityState !== 'hidden';
     let wasVisible = visible();
     setState({id, data: null, error: null, olderError: null, loading: !!id, olderLoading: false, updatedAt: null});
-    if (!id) return;
+    if (!id) { visibility.current = () => {}; return; }
     const read = async (older = false) => {
       if (disposed || !visible() || older && !snapshot) return;
       if (busy) { if (!older && !history) pending = true; return; }
@@ -62,25 +62,27 @@ export function useChannelMessages(id?: string) {
       if (olderError instanceof ApiError && olderError.status === 409) refresh();
       else if (snapshot && (snapshot.pages.messages.nextOffset != null || snapshot.pages.outbox.nextOffset != null)) void read(true);
     }};
-    const unsubscribe = subscribeConsoleChanges(event => {
+    let unsubscribe: (() => void) | undefined;
+    const subscribe = () => { if (visible() && !unsubscribe) unsubscribe = subscribeConsoleChanges(event => {
       if (event.kind === 'ready') connected = true;
       else if (event.kind === 'disconnected') connected = false;
       if (history || !visible() || (event.kind === 'change' && !event.scopes?.includes('channels'))) return;
       if (event.kind === 'ready') failures = 0;
       void read();
-    });
+    }); };
+    const detach = () => { unsubscribe?.(); unsubscribe = undefined; connected = false; };
     const resume = () => {
       const next = visible();
-      if (!next) { clearTimeout(timer); controller?.abort(); }
-      else if (!wasVisible && !history) { failures = 0; void read(); }
+      if (!next) { clearTimeout(timer); controller?.abort(); detach(); }
+      else if (!wasVisible) { const interrupted = busy; subscribe(); if (!history && (!busy || interrupted)) { failures = 0; void read(); } }
       wasVisible = next;
     };
     visibility.current = resume;
     const online = () => {if (!history && visible()) { failures = 0; void read(); }};
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', online);
-    if (!busy) void read();
-    return () => {disposed = true; controller?.abort(); clearTimeout(timer); unsubscribe(); document.removeEventListener('visibilitychange', resume); window.removeEventListener('online', online);};
+    subscribe(); if (!busy) void read();
+    return () => {disposed = true; controller?.abort(); clearTimeout(timer); detach(); document.removeEventListener('visibilitychange', resume); window.removeEventListener('online', online);};
   }, [id]);
   useEffect(() => { visibility.current(); }, [paused]);
   const current = state.id === id ? state : {...state, data: null, error: null, olderError: null, loading: !!id, olderLoading: false, updatedAt: null};

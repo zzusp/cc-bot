@@ -142,7 +142,8 @@ export function useExecutionStream(endpoint: string, batchSize = defaultBatchSiz
         }
       }
     };
-    const unsubscribe = subscribeConsoleChanges(event => {
+    let unsubscribe: (() => void) | undefined;
+    const subscribe = () => { if (visible() && !unsubscribe) unsubscribe = subscribeConsoleChanges(event => {
       if (event.kind === 'ready') connected = true;
       else if (event.kind === 'disconnected') connected = false;
       if (!visible() || revoked(current.error)) return;
@@ -151,21 +152,22 @@ export function useExecutionStream(endpoint: string, batchSize = defaultBatchSiz
       if (!affected) return;
       if (event.kind === 'ready') failures = 0;
       void read('newer');
-    });
+    }); };
+    const detach = () => { unsubscribe?.(); unsubscribe = undefined; connected = false; };
     dispatch.current = kind => { if (kind === 'reset') failures = 0; void read(kind); };
     const resume = () => {
       const next = visible();
-      if (!next) { clearTimeout(timer); controller?.abort(); }
-      else if (!wasVisible) { failures = 0; void read('newer'); }
+      if (!next) { clearTimeout(timer); controller?.abort(); detach(); }
+      else if (!wasVisible) { const interrupted = busy; failures = 0; subscribe(); if (!busy || interrupted) void read('newer'); }
       wasVisible = next;
     };
     visibility.current = resume;
     const online = () => { if (visible()) { failures = 0; void read('newer'); } };
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', online);
-    if (!busy) void read('newer');
+    subscribe(); if (!busy) void read('newer');
     return () => {
-      disposed = true; controller?.abort(); clearTimeout(timer); unsubscribe();
+      disposed = true; controller?.abort(); clearTimeout(timer); detach();
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('online', online);
     };
