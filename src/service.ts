@@ -150,9 +150,9 @@ export async function startService(options: ServiceOptions) {
           await knowledge.observeContactSenders(senders);
           contactSequence = senders.at(-1)?.sequence ?? contactSequence;
           nextContactScan = Date.now() + (senders.length === 200 ? 0 : 10_000);
-        })().catch(() => {
+        })().catch((error: unknown) => {
           nextContactScan = Date.now() + 60_000;
-          if (!stop.signal.aborted) console.error("Contact roster update failed");
+          if (!stop.signal.aborted) console.error("Contact roster update failed", error instanceof Error ? error.name : "unknown", (error as NodeJS.ErrnoException | undefined)?.code ?? "");
         }).finally(() => { contactScan = undefined; });
       }
       if (now >= nextAssistanceLedgerCheck) {

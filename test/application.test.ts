@@ -1432,7 +1432,7 @@ test("a background recheck never sends reviewed interim text to the old requeste
     if ((options.role === "review" || options.role === "goal-review")) return result("review", "", { accepted: true, reason: "Incomplete." });
     if (turn.objective.includes("passed temporary review")) {
       finished = true;
-      assert.match(turn.objective, /no current requester message/);
+      assert.match(turn.objective, /A background follow-up alone does not require an outward update/);
       return result("router", "", { action: "follow_up", text: "Must not send to the old request", followUp: next });
     }
     return result("router", "", { action: "work", taskId, instruction: "Run the scheduled check." });
@@ -1446,7 +1446,7 @@ test("a background recheck never sends reviewed interim text to the old requeste
   await f.app.waitForWork();
   assert.ok(finished);
   assert.equal(f.sent.length, 0);
-  assert.deepEqual(f.ledger.task(taskId)?.followUp?.plan, { ...next, checkAt: "2030-01-01T06:10:00.000Z" });
+  assert.deepEqual(f.ledger.task(taskId)?.followUp?.plan, { ...next, checkAt: "2030-01-01T06:10:00.000Z" },JSON.stringify({task:f.ledger.task(taskId),events:f.ledger.events(taskId).slice(-7),failed:f.app.snapshot().events.filter(e=>e.state==="failed").slice(0,5)}));
 });
 
 test("a reviewed interim result cannot leave the original authorized conversation", async t => {
