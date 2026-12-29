@@ -561,22 +561,18 @@ export class TaskLedger {
     });
   }
 
-  passGoalReviewedSettlement(taskId:string, roundId:string) {
+  finishGoalReviewedDelivery(taskId:string, roundId:string, receiptId:string) {
     return this.#transaction(()=>{
-      const task=this.#requireTask(taskId), s=task.settlement;
-      if (!s || s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId || isTerminal(task)) return;
+      const task=this.#requireTask(taskId), s=task.settlement, receipt=this.receipt(receiptId);
+      if (!s || s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId ||
+          !task.review?.accepted || !task.review.finalApproved || task.review.role!=="goal-review" ||
+          task.review.workEventId!==roundId || receipt?.outcome!=="sent" ||
+          !receipt.final || receipt.workEventId!==roundId || !deliveryFulfillsRequest(task,receipt)) return;
+      if (task.phase==="running") this.#record(task,{kind:"delivered",receiptId});
+      if (task.phase!=="delivered") return;
       const value={...s,state:"passed" as const};
       delete value.claimed;
       this.#record(task,{kind:"settlement",value});
-      return value;
-    });
-  }
-
-  closeGoalReviewedSettlement(taskId:string, roundId:string, receiptId:string) {
-    return this.#transaction(()=>{
-      const task=this.#requireTask(taskId), s=task.settlement, receipt=this.receipt(receiptId);
-      if (!s || s.state!=="passed" || s.roundId!==roundId || receipt?.outcome!=="sent" || isTerminal(task)) return;
-      this.#record(task,{kind:"close",reason:"Goal Review approved the task result and its final delivery was confirmed.",reportReceiptId:receiptId});
       return this.#requireTask(taskId);
     });
   }
@@ -1112,12 +1108,12 @@ export class TaskLedger {
           (event.workEventId && event.workEventId !== task.work.eventId)) {
           throw new Error("Review has no matching work result");
         }
-        this.#sameSession(task, "review", event.sessionId);
+        this.#sameSession(task, event.role ?? "review", event.sessionId);
         task.reviewDisposition = undefined;
         if (task.operationGoal && !task.work.operation && event.accepted && event.finalApproved && event.verification?.stage === "verified")
           task.work.operation = operationCheckpoint(event.verification, task.work.toolReceipts ?? []);
         const finalApproved = event.finalApproved;
-        task.review = { eventId: event.id, workEventId: task.work.eventId, requirements: event.requirements, requirementEventId: task.requirementEventId, sessionId: event.sessionId, accepted: event.accepted, reason: event.reason,
+        task.review = { eventId: event.id, workEventId: task.work.eventId, requirements: event.requirements, requirementEventId: task.requirementEventId, sessionId: event.sessionId, ...(event.role && {role:event.role}), accepted: event.accepted, reason: event.reason,
           ...(event.accepted && event.artifact && { artifact: event.artifact }),
           ...(event.accepted && finalApproved !== undefined && { finalApproved }),
           ...(event.accepted && event.authorizationHandoffApproved !== undefined && { authorizationHandoffApproved: event.authorizationHandoffApproved }),
@@ -1221,7 +1217,7 @@ export class TaskLedger {
     }
   }
 
-  #sameSession(task: Task, role: "work" | "review", sessionId: string): void {
+  #sameSession(task: Task, role: "work" | "review" | "goal-review", sessionId: string): void {
     if (task.sessions[role] && task.sessions[role] !== sessionId) {
       throw new Error(role + " result belongs to a different session");
     }

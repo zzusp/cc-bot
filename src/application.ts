@@ -389,6 +389,16 @@ const goalReviewSchema = {
   additionalProperties: false
 };
 
+const goalCandidateSchema = {
+  ...goalReviewSchema,
+  properties: {
+    ...goalReviewSchema.properties,
+    artifact: artifactSchema,
+    verifiedOperation: reviewSchema.properties.verifiedOperation,
+    finalApproved: { type: "boolean", description: "True only when the effective task goal is fulfilled and the result is ready for delivery. A partial result or a real wait is not task completion." }
+  }
+};
+
 const approvalEvidenceGuide = "Separate an observed denial, a pending approval, and an untested capability. Continue safe independent read-only checks; do not repeat a denied action. A past denial cannot prove present access: when access may have changed, verify a distinct, harmless operation. Never ask the requester to look for an approval screen or record that does not exist.";
 
 const focusedReplyGuide = "Treat the reply as part of an ongoing conversation, not a standalone work report. Consider the recipient, what they already know from the exchange, and what this message is meant to accomplish. Naturally pick up where the conversation left off; include names, background and full task descriptions only when they help the recipient understand or act. Choose the address, tone, wording and amount of detail that fit the relationship and situation, like a colleague. A formal report can be complete; a routine exchange can be brief. Answer the current question, not the whole thread. For blockers distinguish a missing link, a missing identity, a missing permission, and missing data. State the verified gap and make one actionable ask when the recipient can help. Do not repeat prior findings or list downstream checks unless they help the recipient act.";
@@ -560,7 +570,7 @@ const batchObjective =
   "Use an earlier message's taskIdIfNew only if its decision actually starts that new task. Produce at most one outward reply for consecutive messages with the same conclusion; reply to a specific source only when the combined input needs a new response. Do not treat planned actions as results or receipts.";
 
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
-type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" };
+type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" | "goal-review" };
 function mergeOperationReceipts(previous:WorkToolReceipt[]|undefined,current:WorkToolReceipt[]|undefined) {
   if (!previous) return current;
   const receipts=new Map((current ?? []).map(receipt=>[receipt.id,receipt]));
@@ -3399,14 +3409,6 @@ export class CCApplication {
   }
 
   async #goalReviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]): Promise<boolean> {
-    // The normal test harness supplies a custom runner and mocks the existing
-    // Review session. Keep this additional production session independently
-    // testable without forcing every legacy fixture to emulate a new peer.
-    // Legacy in-process fixtures provide a custom runner (or no model router)
-    // and intentionally emulate only the existing Review peer. The production
-    // service supplies modelForRole, so the independent session is enabled
-    // there without changing those deterministic fixtures.
-    if (this.#options.run || !this.#options.modelForRole) return true;
     const result = await this.#role("goal-review", {
       task: task.id,
       objective: "Independently review whether the task ending matches the effective goal",
@@ -3418,6 +3420,8 @@ export class CCApplication {
         ...(waiting ? ["Recorded wait that may justify an unfinished ending: " + JSON.stringify(waiting)] : []),
         ...(task.work?.result ? ["Latest Lead result: " + task.work.result] : []),
         ...(task.work?.instruction ? ["Latest Work instruction: " + task.work.instruction] : []),
+        ...(task.work?.toolReceipts?.length ? ["Observed Work tool receipts: " + JSON.stringify(task.work.toolReceipts)] : []),
+        ...(task.work?.reviewEvidence ? ["Lead verification evidence: " + task.work.reviewEvidence] : []),
         ...(task.review?.reason ? ["Existing Review finding: " + task.review.reason] : [])
       ],
       history: this.#linkedTaskHistory(task)
@@ -3430,14 +3434,16 @@ export class CCApplication {
       verdict.goalStatus !== "deviated" && verdict.goalStatus !== "unclear";
     this.#event("goal-review.verdict", "Goal Review returned an independent verdict", "goal-review", task.id,
       Math.round(result.durationMs), { traceId, state: accepted ? "completed" : "failed" });
-    return accepted;
+    const latest = this.ledger.task(task.id);
+    return accepted && latest?.phase === task.phase && latest.requirementEventId === task.requirementEventId && latest.candidateEventId === task.candidateEventId;
   }
 
   async #goalReviewCompletion(task: Task, traceId?: string): Promise<boolean> {
     const work = task.work;
     if (!work) return true;
     const key = [task.id, work.eventId, task.requirementEventId ?? ""].join(":");
-    if (this.#goalReviewedCandidates.has(key)) return true;
+    if (this.#goalReviewedCandidates.has(key) || task.review?.accepted && task.review.finalApproved &&
+        task.review.workEventId === work.eventId && task.review.role === "goal-review") return true;
     const accepted = await this.#goalReviewEnding(task, "Proposed completed result", work.result ?? task.title, traceId);
     if (!accepted) {
       this.ledger.record(task.id, {
@@ -3452,7 +3458,7 @@ export class CCApplication {
   }
 
   async #reviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]): Promise<boolean> {
-    void request;
+    if (!waiting && task.review?.accepted && task.review.finalApproved && task.review.workEventId === task.work?.eventId && task.review.sessionId === task.sessions["goal-review"]) return true;
     return await this.#goalReviewEnding(task, reason, request, traceId, waiting);
   }
 
@@ -3461,7 +3467,7 @@ export class CCApplication {
     const current = notice ? this.ledger.currentDueTask(notice) : this.ledger.task(task.id) ?? task;
     if (!current || current.phase === "closed" || current.phase === "delivered") return false;
     const owner = ownerRef && current.sources.some(scope => inConversation(scope, ownerRef)) && this.#observedRecipient(ownerRef);
-    const target = requestedSource ?? (owner ? ownerRef : current.source);
+    const target = owner ? ownerRef : requestedSource ?? current.source;
     let reply: DeliveryReceipt | undefined;
     try {
       if (target) reply = await this.#reply(target, body, operation + ":blocked-report", current, false, undefined, traceId,
@@ -3529,7 +3535,7 @@ export class CCApplication {
       history: []
     }, { taskId: undefined, traceId, schema: contactResolutionSchema,
       sessionName: "cc-contact-" + randomUUID().replaceAll("-", "").slice(0, 16),
-      guidance: "Resolve only the selected person. First perform the configured channel lookup or provider resolution and use its actual returned channel and conversationId as the authoritative result. The contact directory, memory and history only help identify the person and interpret the lookup; they must not directly supply the final channel. If the lookup returns no usable address or is ambiguous, return unavailable or ambiguous. Never substitute a different person, infer a recipient from task relevance, send a message, or choose a fallback. Return the resolved channel and conversationId when resolved." });
+      guidance: "Resolve only the selected person. First perform the actual lookup using the configured channel capability, and use its returned channel and conversationId as the authoritative address. The contact directory, memory and historical inbox are only identity clues: multiple historical conversations are not a channel-lookup ambiguity. For a configured DingTalk channel, the official DWS executable is CC_DINGTALK_BINARY (it may be an absolute path outside PATH; default dws); use the configured CC_DINGTALK_PROFILE with --profile when set. The read-only DWS lookup is contact +search-user --query <name> followed by chat +conversation-info --open-dingtalk-id <returned openDingTalkId> -f json. In the conversation result use the actual singleChat and openConversationId fields. For other channels use their configured provider lookup or installed channel skill. If the provider lookup itself returns no usable address or is ambiguous, return unavailable or ambiguous with that result. Never substitute a different person, infer a recipient from task relevance, send a message, or choose a fallback. Return the resolved channel, conversationId and provider recipientId from the lookup when resolved." });
     const value = result.output as {status?:string;channel?:string;conversationId?:string;recipientId?:string};
     if (value.status !== "resolved" || !value.channel?.trim() || !value.conversationId?.trim()) return;
     if (requestedChannel && value.channel !== requestedChannel) return;
@@ -4273,7 +4279,7 @@ export class CCApplication {
       // for a different reason (for example a stale person checkAt); leaving
       // that open settlement without an interruption makes the task silently
       // stop after Work has already produced a result.
-      if (s.rejection && !task.followUp && task.phase === "running" && !task.interruption) {
+      if (s.rejection && !s.sessionId && !task.followUp && task.phase === "running" && !task.interruption) {
         const reason = s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
         this.ledger.record(task.id, { kind:"interrupted", reason,
           detail:"Settlement rejected the Lead decision: " + s.rejection + ". Resume the saved Work result instead of leaving an ownerless open settlement." });
@@ -4447,7 +4453,7 @@ export class CCApplication {
       let executionResume = nativeIncoming?.isRecovery && !current.work ? undefined : current.sessions.work;
       let verificationReceiptId: string | undefined;
       let forkVerification = false;
-      let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; delivery: () => Promise<void> | undefined; finalDelivery: () => Promise<void>; close: () => void } | undefined;
+      let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; finalReceived: () => boolean; delivery: () => Promise<void> | undefined; finalDelivery: () => Promise<void>; close: () => void } | undefined;
       let peerReview: InTurnReview | undefined;
       let usedNativeDraft=false;
       const unavailableAssistance=new Set<string>();
@@ -4511,7 +4517,7 @@ export class CCApplication {
               if (!target) throw new RoleRunError("unavailable-reply-destination");
               if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation)) {
                 const file=approval.artifact && await this.#artifact(task.id,approval.artifact);
-                if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
+                if (!file && (approval.artifact || approval.final && latest.resultDelivery?.kind === "artifact")) throw new RoleRunError("approved-artifact-unavailable");
                 const replyTo=approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
                 if (replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel,target.source.conversationId,replyTo,true)) throw new RoleRunError("unavailable-reply-destination");
                 await this.#reply(target.source,{text:approval.text,replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
@@ -4577,7 +4583,7 @@ export class CCApplication {
         // started a fresh round. Keep the durable task facts, but let the new turn
         // recompute the next action from the current input.
         const staleLifecycle = !!current.interruption || !!current.followUp || !!current.settlement?.rejection;
-        const freshAfterInput = requestPhase === "new-input" && !!operationInput &&
+        const freshAfterInput = !ledgerContinuation && !!current.operationGoal && requestPhase === "new-input" && !!operationInput &&
           operationInputSequence !== operationInput.sequence && staleLifecycle;
         if (freshAfterInput) {
           executionResume = undefined;
@@ -4596,7 +4602,7 @@ export class CCApplication {
             ? "History from an ended attempt; not a current instruction to keep that attempt waiting: "
             : "Recorded requirement update: ") + entry.message.text)
         ];
-        const priorFacts = previous && !freshAfterInput ? [
+        const priorFacts = previous ? [
           "Prior Work report (compare with the underlying evidence; not a fresh verification): " + previous.result,
           ...(previous.operation ? ["Prior operation checkpoint: " + JSON.stringify(operationSummary(previous.operation)) +
             "."] : []),
@@ -4817,14 +4823,21 @@ export class CCApplication {
               }
             }
           }
-          const goalOnlyResult = !recorded.review && !recorded.operationGoal && !recorded.work?.operation?.authorization;
+          const settlementDecision = recorded.settlement?.decision;
+          // Work's structured round decision is separate from a deliverable.
+          // Waiting and quiet closure use their own settlement; an explicit
+          // completion needs the Lead's final delivery, not an ordinary reply.
+          const finalHandoff = dispatchIntent?.finalReceived() || this.ledger.finalReceiptsForWork(workEventId).length > 0;
+          const candidateForDelivery = !recorded.settlement || !recorded.settlement.rejection &&
+            (!settlementDecision || settlementDecision.kind === "complete") && finalHandoff;
+          const goalOnlyResult = candidateForDelivery && !recorded.review && !recorded.operationGoal && !recorded.work?.operation?.authorization;
           if (goalOnlyResult) {
             // Ordinary results are judged by Goal Review, not text Review. Run that
             // completion path before asking the channel operation to finalize.
             await this.#finishWork(this.ledger.task(task.id) ?? recorded, traceId);
             await dispatchIntent?.finalDelivery();
-            this.ledger.closeGoalReviewedSettlement(task.id, workEventId, workEventId + ":delivery");
-          } else if (!recorded.settlement || !recorded.followUp && recorded.settlement.decision?.kind!=="quiet_close" &&
+            this.ledger.finishGoalReviewedDelivery(task.id, workEventId, workEventId + ":delivery");
+          } else if (!recorded.settlement || candidateForDelivery && !recorded.followUp &&
               this.ledger.task(task.id)?.review?.finalApproved) {
             // Project a confirmed final result using the same channel operation. The
             // send already started at Router receipt; quiet close uses its receipt.
@@ -4917,19 +4930,13 @@ export class CCApplication {
       judged = settled;
       this.#event("lead.verified", "Lead recorded verification of the task result", "work", task.id, undefined, { traceId });
     }
-    const goalOnly = !judged.review && !work.operation?.authorization && !challengeCanBeApproved;
-    if (goalOnly) {
-      if (!await this.#goalReviewCompletion(current, traceId)) return;
-      if (current.settlement?.state === "open") this.ledger.passGoalReviewedSettlement(task.id, current.settlement.roundId);
-      judged = { ...judged, review: { sessionId:work.sessionId, accepted:true, finalApproved:true,
-        reason:"Goal Review approved the task result against the effective goal.", workEventId:work.eventId, requirements, at:new Date().toISOString() } };
-    }
+    const reviewRole = work.operation?.authorization || challengeCanBeApproved ? "review" as const : "goal-review" as const;
     if (!judged.review) {
       const requestRecords = [...(original ? [original] : []), ...updates];
       const receivedSessionEventId = work.eventId + ":review-received:" + requirements;
       const receivedSession = this.ledger.event(receivedSessionEventId);
       const interruptedCandidate = receivedSession?.kind === "link-session";
-      const resume = interruptedCandidate ? receivedSession.sessionId : current.sessions.review;
+      const resume = interruptedCandidate ? receivedSession.sessionId : current.sessions[reviewRole];
       try {
         const directory = join(this.#taskWorkspace(task.id), "inputs");
         const attachments = interruptedCandidate || challengeCanBeApproved ? undefined : [...new Set(await Promise.all(
@@ -4966,7 +4973,7 @@ export class CCApplication {
         } : interruptedCandidate ? {
           objective: "Continue the unfinished review of the same Work result already received in this session. Use the recorded request and findings; continue incomplete native Workflow checks from their original run.", message: "The previously received native review handoff remains unfinished."
         } : {
-          objective: "Independently review the current candidate against the latest user-authorized requirements and actual provider evidence. This is a new candidate; prior verdicts and role-supplied approaches cannot override those requirements.",
+          objective: "Independently review the current candidate against the latest user-authorized task goal and actual evidence. This is a new candidate; prior verdicts and role-supplied approaches cannot override those requirements.",
           message: original ? original.message.text || (original.message.attachments?.length
             ? "The original request is in the attached material." : "The original request has no text.")
             : current.source ? "The original message text is unavailable." : current.title,
@@ -4990,34 +4997,37 @@ export class CCApplication {
             "Work result to verify: " + work.result
           ]
         };
-        const reviewOptions = { taskId: task.id, traceId, reviewScope: challengeCanBeApproved ? "outward" as const : undefined, schema: challengeCanBeApproved ? outboundCheckpointSchema : reviewSchema, guidance: challengeCanBeApproved ? "Check whether the supplied official authorization handoff is requested, current and appropriate for its bound private recipient. The host matched the exact provider fields to native output. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is still pending." : reviewGuide, resume: challengeCanBeApproved ? undefined : resume, receivedSessionEventId,
+        const reviewOptions = { taskId: task.id, traceId, reviewScope: challengeCanBeApproved ? "outward" as const : undefined, schema: challengeCanBeApproved ? outboundCheckpointSchema : reviewRole === "goal-review" ? goalCandidateSchema : reviewSchema, guidance: challengeCanBeApproved ? "Check whether the supplied official authorization handoff is requested, current and appropriate for its bound private recipient. The host matched the exact provider fields to native output. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is still pending." : reviewRole === "goal-review" ? "Judge task goal completion and material evidence, not reply text. Reconstruct the effective goal and its corrections. A partial result or genuine dependency can be accepted with finalApproved=false; when the goal is not met, identify what remains so the original Lead decides the next action. Check task artifacts and actual provider evidence when relevant. Do not write, review or change the outward reply, address, tone or wording. Return the actual goal status and verdict." : reviewGuide, resume: challengeCanBeApproved ? undefined : resume, receivedSessionEventId,
           handoff: interruptedCandidate ? undefined : { taskId: task.id, sessionId: work.sessionId, from: "work" as const } };
-        const review = await this.#role("review", reviewTurn, reviewOptions).catch((error: unknown) => {
+        const review = await this.#role(reviewRole, reviewTurn, reviewOptions).catch((error: unknown) => {
           if (interruptedCandidate || !(error instanceof RoleRunError) || error.code !== "peer-not-received" ||
               this.ledger.event(receivedSessionEventId) || !currentResult()) throw error;
-          return this.#role("review", reviewTurn, { ...reviewOptions, resume: undefined });
+          return this.#role(reviewRole, reviewTurn, { ...reviewOptions, resume: undefined });
         });
         const verdict = review.output as { accepted: boolean; reason: string; artifact?: WorkArtifact; finalApproved?: boolean; authorizationHandoffApproved?: boolean; requesterReply?: string; verifiedOperation?: { receiptId: string; nextStep: string } };
-        if (verdict.accepted && verdict.requesterReply !== undefined && !approvedDraft(work.result, verdict)) {
+        if (reviewRole === "review" && verdict.accepted && verdict.requesterReply !== undefined && !approvedDraft(work.result, verdict)) {
           throw new ReplyDraftRejected("Review proposed different text instead of judging the original draft.");
         }
         // A rejection can only trigger rework, which reads the latest request. An approval
         // never applies to requirements that arrived after this review was started.
         if (!currentResult(!verdict.accepted) || dueReview && !this.ledger.currentDueTask(dueReview)) return;
-        this.ledger.record(task.id, {kind:"link-session",role:"review",sessionId:review.sessionId});
+        this.ledger.record(task.id, {kind:"link-session",role:reviewRole,sessionId:review.sessionId});
         const verification = current.operationGoal && !work.operation && verdict.accepted && verdict.finalApproved && verdict.verifiedOperation
           ? operationCheckpoint({ ...verdict.verifiedOperation, stage:"verified", nextOwner:"none" }, work.toolReceipts ?? []) : undefined;
-        const reviewed = { kind: "review" as const, sessionId: review.sessionId, accepted: verdict.accepted,
+        const reviewed = { kind: "review" as const, role:reviewRole, sessionId: review.sessionId, accepted: verdict.accepted,
           reason: verdict.reason, artifact: verdict.accepted ? verdict.artifact : undefined, workEventId: work.eventId,
           requirements,
           authorizationHandoffApproved: challengeCanBeApproved ? verdict.authorizationHandoffApproved === true && verdict.accepted === true : undefined,
           verification,
           finalApproved: verdict.accepted ? verdict.finalApproved : undefined,
-          requesterReply: verdict.finalApproved && verdict.requesterReply !== undefined
+          requesterReply: reviewRole === "review" && verdict.finalApproved && verdict.requesterReply !== undefined
             ? approvedDraft(work.result, verdict) || undefined : undefined };
         const settled = dueReview ? this.ledger.recordDueReview(dueReview, reviewed) : this.ledger.record(task.id, reviewed);
         if (!settled) return;
         judged = settled;
+        if (reviewRole === "goal-review" && verdict.accepted && verdict.finalApproved) {
+          this.#goalReviewedCandidates.add([task.id, work.eventId, current.requirementEventId ?? ""].join(":"));
+        }
       } catch (error) {
         if (error instanceof RoleRunError && error.availability) {
           this.#deferredReviews.set(task.id, work.eventId);
@@ -5041,7 +5051,7 @@ export class CCApplication {
       return;
     }
     const reviewId = verdict.eventId ?? work.eventId + ":legacy-review:" + verdict.at;
-    const handoff: PeerHandoff = { taskId: task.id, sessionId: verdict.sessionId, from: "review" };
+    const handoff: PeerHandoff = { taskId: task.id, sessionId: verdict.sessionId, from: verdict.role ?? "review" };
     if (!verdict.accepted) {
       if (judged.operationGoal && work.operation?.stage === "not-started") {
         const events = this.ledger.events(task.id);
@@ -5677,7 +5687,7 @@ export class CCApplication {
     deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome>) {
     const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: Promise<void>[] = [];
-    let received=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
+    let received=false, finalReceived=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
     let receivingRouter: ReturnType<typeof openRoleRunner>|undefined;
     const target: LeadDispatchIntent = {reference,receiver:this.#routerName(),workEventId,taskId,reviewedReply,
       available:this.startRouter().then(() => {receivingRouter=this.#router;return true;}, () => false),
@@ -5697,6 +5707,7 @@ export class CCApplication {
           this.#routerPeers.delete(text);
           packet.sent=true;
           received=true;
+          if (operation === workEventId + ":delivery") finalReceived=true;
           if (assistance) assistanceReceived=true;
           this.#event("router.delivery.received","Resident Router received the original Lead's outward message","router",
             taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
@@ -5720,6 +5731,7 @@ export class CCApplication {
         })]) : received;
       },
       received:()=>assistanceReceived ?? received,
+      finalReceived:()=>finalReceived,
       delivery:()=>Promise.all(deliveries).then(()=>{}),
       finalDelivery:()=>Promise.all(finalDeliveries).then(()=>{}),
       close:()=>{for(const [text,{accepted,processed}] of packets){
@@ -5986,7 +5998,8 @@ export class CCApplication {
                 team.approvedRoute=target?.conversationId ?? route;
               }
             }
-            const send=nativeIntent.observePacket(normalizedMessage,approval);
+            // Match the message actually sent by the SDK, not its normalized parsing copy.
+            const send=nativeIntent.observePacket(requested.message,approval);
             if (!send) return {};
             nativeDispatches.set(event.tool_use_id,send);
             if (approval && "disposition" in approval)

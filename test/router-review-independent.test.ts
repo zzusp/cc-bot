@@ -23,6 +23,6 @@ for (const batch of [false, true]) test("Router outlines and directly sends its 
     for(let i=0;i<(batch?2:1);i++) service.channels.receive({channel:"fixture",conversationId:"room",messageId:"q"+i,senderId:"requester",kind:"message",text:questions[i]!,occurredAt:Date.now(),revision:"1"});
     for(let n=0;n<200 && seen.length<(batch?2:1);n++) await new Promise(r=>setTimeout(r,100));
     assert.deepEqual(seen,replies.slice(0,batch?2:1));
-    assert.equal(service.app.snapshot().events?.filter(e=>e.role==="review").length??0,0);
+    assert.equal(service.app.snapshot().events?.filter(e=>(e.role === "review" || e.role === "goal-review")).length??0,0);
   } finally {await service.close();}
 });

@@ -34,6 +34,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const miss=scenario==="structured"||scenario==="stop"||scenario==="durable"?scenario:undefined;
   const localOnly=scenario==="local-only-report" || platformFinal;
   const quietFinal=scenario.startsWith("quiet-close-");
+  const explicitFinalResult=scenario==="artifact"||scenario==="mismatch"||scenario==="deadline"||scenario==="self-check"||scenario==="recovery";
   const operation=scenario==="quiet-close-operation", nativeArtifact=scenario==="quiet-close-artifact"||scenario==="native-artifact";
   const leadSelfCheck=scenario==="self-check", closingNote=scenario==="closing"||localOnly&&!platformFinal||quietFinal||nativeArtifact, editedBlocker=scenario==="edited";
   test("Lead chooses review in the original turn: role contract "+scenario, {timeout:75000}, async t => {
@@ -70,40 +71,23 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   let requested=false,reviewed=false,verdictReceived=false,normalHandoff=false;
   const f=await fixture(t,request=>{
     const latest=JSON.stringify(request.messages.at(-1));
-    if (contactLookup && latest.includes("selectedPerson") && latest.includes("Alice")) {
+    if ((contactLookup || scenario==="assist") && latest.includes("selectedPerson") && latest.includes("Alice")) {
+      assert.match(JSON.stringify(request.system),/CC_DINGTALK_BINARY/);
+      assert.match(JSON.stringify(request.system),/conversation-info --open-dingtalk-id/);
       assert.doesNotMatch(latest,/selectedChannel[^,}]*assist/);
-      return {type:"tool_use",name:"StructuredOutput",id:"toolu_contact_resolution",input:{status:"resolved",channel:"helper",conversationId:"helper-room",recipientId:"alice"}};
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_contact_resolution",input:{status:"resolved",channel:scenario==="assist"?"fixture":"helper",conversationId:scenario==="assist"?"room":"helper-room",recipientId:"alice"}};
     }
-    if (contactLookup && latest.includes("toolu_contact_resolution")) return {type:"text",text:"Resolved."};
-    if(JSON.stringify(request.system).includes("Review the proposed ending, not just the wording"))
-      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,finalApproved:true,reason:"The recorded fixture warrants ending; no further action remains."}};
+    if ((contactLookup || scenario==="assist") && latest.includes("toolu_contact_resolution")) return {type:"text",text:"Resolved."};
+    if (request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) {
+      if(deadlineClose) reviewed=true;
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,goalStatus:deadlineClose?"partial":"complete",finalApproved:true,reason:"The recorded fixture warrants ending; no further action remains."}};
+    }
     if(deadlineClose){
-      const sys=JSON.stringify(request.system), all=JSON.stringify(request.messages);
       const report="The fixture response window ended without a reply.";
-      if(sys.includes("You are Router")) return {type:"text",text:"Noted."};
-      if(sys.includes("independent outward reply reviewer")){
-        if(latest.includes("toolu_due_close_verdict"))return {type:"text",text:"Verdict sent."};
-        assert.ok(latest.includes(report));
-        const packet=request.messages.at(-1).content.find((block:{text?:string})=>block.text?.includes("<cross-session-message"));
-        const {lead:to,verdict:ref}=JSON.parse(/^reply-draft:[^\n]+\n(\{[^\n]*\})/m.exec(packet.text)![1]!).inquiryReview;
-        assert.ok(to&&ref);
-        reviewed=true;
-        return {type:"tool_use",id:"toolu_due_close_verdict",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({accepted:true,reason:"Faithful to the recorded deadline."}),summary:"Approve exact reply"}};
-      }
-      if(latest.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
-      if(latest.includes("toolu_due_close_send"))return {type:"tool_use",id:"toolu_due_closed",name:"StructuredOutput",
-        input:{action:"close",text:report,blockedSummary:{blocker:report,ask:""},instruction:"No further evidence is expected."}};
-      if(latest.includes("<cross-session-message")&&latest.includes("Faithful to the recorded deadline.")){
-        const to=sys.match(/call native SendMessage to (cc-[0-9a-f]{12})/)?.[1];
-        const ref="lead-dispatch:"+latest.match(/reply-verdict:([0-9a-f-]+)/)?.[1];
-        assert.ok(to&&ref);
-        return {type:"tool_use",id:"toolu_due_close_send",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({text:report,route:"room"}),summary:"Send approved reply to Router"}};
-      }
-      if(all.includes("toolu_due_close_draft"))return {type:"text",text:"Submitted for review."};
-      const to=sys.match(/SendMessage to (cc-reply-review-[0-9a-f]+)/)?.[1],ref=sys.match(/Put (reply-draft:[0-9a-f-]+)/)?.[1];
-      assert.ok(to&&ref,sys.slice(0,280)+" | "+latest.slice(0,500));
+      if(JSON.stringify(request.system).includes("You are Router")) return {type:"text",text:"Noted."};
+      if(latest.includes("Structured output provided successfully")) return {type:"text",text:"Recorded."};
       actions=request.tools.find(tool=>tool.name==="StructuredOutput")?.input_schema.properties.action.enum ?? [];
-      return {type:"tool_use",id:"toolu_due_close_draft",name:"SendMessage",input:{to,message:ref+"\n"+JSON.stringify({outline:{conclusion:report},text:report,route:"room",evidence:"The recorded request deadline passed."}),summary:"Review closure for the original requester"}};
+      return {type:"tool_use",id:"toolu_due_closed",name:"StructuredOutput",input:{action:"close",outline:{conclusion:report},text:report,blockedSummary:{blocker:report,ask:""},instruction:"No further evidence is expected."}};
     }
     if((scenario==="deadline"||scenario==="assist") && request.tools.some(tool=>tool.name==="StructuredOutput") &&
         latest.includes("<event>ledger-notice</event>") && latest.includes("Recorded request and deadline:")){
@@ -111,7 +95,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       if(!actions.length)actions=request.tools.find(t=>t.name==="StructuredOutput")?.input_schema.properties.action.enum ?? [];
       const checked=JSON.stringify(request.messages).includes("verified helper answer");
       if(scenario==="assist")return {type:"tool_use",id:"toolu_request_new_helper",name:"StructuredOutput",
-        input:{action:"assist",assistance:{recipientName:"Alice",text:"Check the fixture timestamp.",checkAt:"2090-01-01T00:00:00Z",nextStep:"Verify timestamp"}}};
+        input:{action:"assist",outline:{conclusion:"Check the fixture timestamp."},assistance:{recipientName:"Alice",outline:{conclusion:"Check the fixture timestamp."},text:"Check the fixture timestamp.",checkAt:"2090-01-01T00:00:00Z",nextStep:"Verify timestamp"}}};
       const action=checked?"work":"control";
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_"+action+request.messages.length,input:actions.includes(action)
         ? {action,instruction:checked?"Verify the signed status.":"Inspect the recorded assistance conversation."}
@@ -280,16 +264,16 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       const reference=(sys+all).match(/(review-request:[0-9a-f-]+) on the first line/)?.[1];
       assert.ok(route&&reference,"The original user assignment advertises a peer address, not a second assignment");
       if(changedAfterReview&&last.includes("Independent review accepted the current draft. Router handoff was not attempted."))return {type:"text",text:"A new, unreviewed result."};
-      if((closingNote||scenario==="revision")&&(last.includes("Independent review accepted the current draft. Router handoff was not attempted.") ||
+      if((closingNote||explicitFinalResult||scenario==="revision")&&(last.includes("Independent review accepted the current draft. Router handoff was not attempted.") ||
           last.includes("Accepted: scope and evidence match."))){
         verdictReceived=true;
         const [,address,ref]=/native SendMessage to (cc-[a-f0-9]{12}) with (lead-dispatch:[a-f0-9-]+)/i.exec(sys) ?? [];
         assert.ok(address&&ref);
         normalHandoff=true;
         return {type:"tool_use",name:"SendMessage",id:"toolu_normal_approved_handoff",input:{to:address,message:ref+"\n"+
-          JSON.stringify({text:finalReply,route:"room"}),summary:"Deliver the reviewed result to Router"}};
+          JSON.stringify({text:finalReply,route:"room",disposition:{action:"reply"}}),summary:"Deliver the reviewed result to Router"}};
       }
-      if((closingNote||scenario==="revision")&&last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:localOnly||quietFinal?"quiet_close":"complete",reason:"复核通过。"}}};
+      if((closingNote||explicitFinalResult||scenario==="revision")&&last.includes("toolu_normal_approved_handoff"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_complete",input:{decision:{kind:localOnly||quietFinal?"quiet_close":"complete",reason:"复核通过。"}}};
       if(scenario==="revision" && !all.includes("toolu_initial_request")) return {type:"tool_use",id:"toolu_initial_request",name:"SendMessage",input:{to:route,message:reference+"\n"+JSON.stringify({outline:{conclusion:"Unclear status."},candidate:"Unclear status.",evidence:"Fixture"}),summary:"First review"}};
       if(scenario==="revision" && all.includes("toolu_initial_request") && !all.includes("Specify the exact status."))return pendingReviewOutput("toolu_initial_wait");
       if (paired) {
@@ -383,6 +367,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   };
   const providerRelease=Promise.withResolvers<void>(), providerDone=Promise.withResolvers<string>();
   t.after(()=>providerRelease.resolve());
+  t.signal.addEventListener("abort",()=>providerRelease.resolve(),{once:true});
   const channels=new ChannelGateway({store,adapters:[{id:feishu ? "feishu" : "fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
     consulted=true;
     return [{channel:"fixture",conversationId:"room",messageId:"answer",kind:"message",senderId:"helper",text:"verified helper answer",revision:"1",occurredAt:Date.parse("2026-01-01T01:00:00Z")}];
@@ -476,7 +461,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     await knowledge.refreshIndexes();
   }
   const app=new CCApplication({...f,channels,ledger,findMemoryHints:knowledge.findMemoryHints,readMemoryIndex:knowledge.readMemoryIndex,
-    ...((explicitPrivateAddress || contactLookup) && {modelForRole:()=>({model:f.model,env:f.env})})});
+    ...((explicitPrivateAddress || contactLookup || scenario==="assist") && {modelForRole:()=>({model:f.model,env:f.env})})});
   try{
     if(crossReport){
       store.receive({channel:"selected",conversationId:"selected-room",messageId:"unrelated",senderId:"other",
@@ -521,7 +506,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       }
       assert.ok(["control","work","assist"].every(action=>actions.includes(action)),JSON.stringify(actions));
       if(scenario==="assist"){
-        assert.equal(sent.length,1);
+        assert.equal(sent.length,1,JSON.stringify({task:ledger.task("existing"),events:app.snapshot().events.slice(0,20).map(e=>[e.role,e.kind,e.state,e.code,e.label]),requests:f.requests.slice(-6).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,500))}));
         assert.equal(ledger.task("existing")?.followUp?.plan.assignee,"alice");
         assert.equal(consulted,false);
         return;
@@ -575,7 +560,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     assert.equal(task.work?.reviewOwner,"lead");
     if(recovery)assert.equal(task.id,"saved-study");
     if(editedBlocker) {
-      assert.ok(!task.review);
+      assert.notEqual(task.review?.finalApproved,true,"partial evidence cannot approve a final result or a replacement reply");
+      assert.equal(task.work?.result,candidate);
       assert.ok(!sent.includes(candidate) && !sent.includes(finalReply));
       return;
     }
@@ -812,7 +798,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if(scenario==="blocked")assert.equal(ledger.receipt(task.work!.eventId+":round-outcome")?.outcome,"sent");
     if(blocked)assert.deepEqual({sawRequirements,sawContext},{sawRequirements:true,sawContext:true});
     assert.ok(!f.requests.some(r=>JSON.stringify(r.messages).includes("Speak directly to your teammate from this original session.")));
-  }finally{await app.close();store.close();ledger.close();}
+  }finally{providerRelease.resolve();routerSentHelp.resolve();await app.close();store.close();ledger.close();}
 });
 
 
@@ -825,6 +811,7 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
   let requests=0, verdicts=0, leadReceived=false, earlyExit=false;
   const f=await fixture(t,request=>{
     const all=JSON.stringify(request.messages), last=JSON.stringify(request.messages.at(-1)), sys=JSON.stringify(request.system);
+    if(request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) return {type:"tool_use",id:"toolu_saved_goal",name:"StructuredOutput",input:{accepted,goalStatus:accepted?"complete":"deviated",finalApproved:accepted,reason:verdictReason}};
     if(last.includes("Seed an independent SDK Review."))return {type:"text",text:"Review session initialized."};
     if(last.includes("Seed an existing SDK Lead."))return {type:"text",text:candidate};
     if(sys.includes("You are the independent Thread reviewer")){
@@ -944,7 +931,7 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
   let handoff:{review:{to:string;firstLine:string};deliver:{to:string;firstLine:string}}|undefined;
   const f=await fixture(t,request=>{
     const sys=JSON.stringify(request.system), last=JSON.stringify(request.messages.at(-1)), all=JSON.stringify(request.messages);
-    if(sys.includes("Review the proposed ending, not just the wording"))
+    if((sys.includes("Review goal integrity, not wording") || request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)))
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,finalApproved:true,reason:"The second recipient was not reached; there is no outstanding wait."}};
     const prepared=preparedRouterSend(request,"toolu_two_assign");
     if(prepared){
@@ -1048,7 +1035,7 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
   const sent:{id:string;text:string;conversationId:string}[]=[];
   const f=await fixture(t,request=>{
     const sys=JSON.stringify(request.system),last=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
-    if(sys.includes("Review the proposed ending, not just the wording"))
+    if((sys.includes("Review goal integrity, not wording") || request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)))
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,finalApproved:true,reason:"No confirmation was sent and no person wait remains."}};
     const prepared=preparedRouterSend(request,"toolu_auth_assign");
     if(prepared){

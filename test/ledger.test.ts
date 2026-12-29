@@ -653,3 +653,28 @@ test("marked final external wait remains durable through a due Lead round and cl
   assert.ok(db.leadResult(taskId,"new",0,"progress",{decision:{kind:"wait",reason:"new evidence"},update:{action:"follow_up",plan:future}}));
   assert.equal(db.task(taskId)?.followUp?.plan.lastCheck,false);
 });
+
+
+test("Goal Review verdicts keep their own session through successive results and replay", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-goal-review-ledger-"));
+  const path=join(dir,"tasks.sqlite");
+  let db=new TaskLedger(path);
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  db.createTask({id:"goal",title:"Verify two facts",source});
+  db.record("goal",{kind:"start"});
+  db.record("goal",{kind:"link-session",role:"work",sessionId:"lead"});
+  db.record("goal",{kind:"link-session",role:"review",sessionId:"other-review"});
+  db.record("goal",{kind:"work-complete",id:"first",sessionId:"lead",result:"First fact verified"});
+  db.record("goal",{kind:"link-session",role:"goal-review",sessionId:"goal-review-1"});
+  db.record("goal",{kind:"review",role:"goal-review",sessionId:"goal-review-1",workEventId:"first",accepted:true,finalApproved:false});
+  db.record("goal",{kind:"work-complete",id:"second",sessionId:"lead",result:"Both facts verified"});
+  db.record("goal",{kind:"link-session",role:"goal-review",sessionId:"goal-review-2"});
+  db.record("goal",{kind:"review",role:"goal-review",sessionId:"goal-review-2",workEventId:"second",accepted:true,finalApproved:true});
+  db.close();db=new TaskLedger(path);
+  const task=db.task("goal")!;
+  assert.equal(task.sessions.review,"other-review");
+  assert.equal(task.sessions["goal-review"],"goal-review-2");
+  assert.equal(task.review?.role,"goal-review");
+  assert.equal(task.review?.workEventId,"second");
+  assert.equal(task.review?.finalApproved,true);
+});

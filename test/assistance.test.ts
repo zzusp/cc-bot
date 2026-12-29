@@ -156,7 +156,7 @@ test("a reviewed blocker without a named contact reports to the original request
   const report = "已核对历史记录。剩余问题需要外部协助，目前没有能确认的联系人，故障本身尚未解决。";
   const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,guidance},turn)=>{
     if(role==="work")return {...decision(undefined),sessionId:"work",text:"Read-only checks done; cannot identify the helper."};
-    if(role==="review")return {...decision(turn.objective==="Independently review the proposed task ending"?{accepted:true,finalApproved:true,reason:"No verified helper or evidence source is available; end this blocked attempt without claiming completion."}:{accepted:true,reason:"Verified partial findings"}),sessionId:"review"};
+    if((role === "review" || role === "goal-review"))return {...decision(turn.objective==="Independently review whether the task ending matches the effective goal"?{accepted:true,finalApproved:true,reason:"No verified helper or evidence source is available; end this blocked attempt without claiming completion."}:{accepted:true,reason:"Verified partial findings"}),sessionId:"review"};
     assert.match(guidance??"",/When no suitable or usable communication route remains, address the configured fallback conversation directly/);
     if (turn.objective.includes("passed temporary review")) {
       assert.match(turn.objective,/choose close with blockedSummary/);
@@ -227,7 +227,7 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
   let ran=0;
   let leadCalls=0;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume,readOnlyProgress},turn)=>{
-    if(role==="review")return {...decision({accepted:true,finalApproved:turn.objective==="Independently review the proposed task ending",reason:"The recorded response window ended; the fixture has no further action in this attempt."}),sessionId:"review"};
+    if((role === "review" || role === "goal-review"))return {...decision({accepted:true,finalApproved:turn.objective==="Independently review whether the task ending matches the effective goal",reason:"The recorded response window ended; the fixture has no further action in this attempt."}),sessionId:"review"};
     assert.equal(role,"work");
     assert.equal(resume,"original-work");
     assert.equal(turn.objective,"Continue the original task.");
@@ -245,8 +245,8 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
         return decision({action:"close",instruction:"Work verified"});
       }
       if(silent) return decision({action:"close",instruction:"The test message did not ask for a reply."});
-      if(mode==="text") return decision({action:"close",text:"示例同事还没有回复迁移前的角色和当前报表权限。"});
-      return decision({action:"close",blockedSummary:{blocker:"请示例同事在 18:30 前核对，但我还没收到迁移前的角色和当前报表权限。",ask:""}});
+      if(mode==="text") return decision({action:"close",blockedOwnerRef:ownerRef,text:"示例同事还没有回复迁移前的角色和当前报表权限。"});
+      return decision({action:"close",blockedOwnerRef:ownerRef,blockedSummary:{blocker:"请示例同事在 18:30 前核对，但我还没收到迁移前的角色和当前报表权限。",ask:""}});
     }
     checked++;
     return decision({action:"control",instruction:"Check the bound recipient conversation for a new result."});
@@ -296,7 +296,7 @@ for (const found of [false,true,"reject","disconnect"] as const) test("the origi
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,
     resources:async()=>({indexes:[found?"Directory: Alice is reachable; Bob generally owns databases.":"Directory: Bob's profile does not cover this database."]}),
     run:withReplyReview(async(options,turn)=>{
-      if(options.role==="review" && turn.objective==="Independently review the proposed task ending") return decision({accepted:true,finalApproved:true,reason:"No reachable migration owner; end this attempt with the reported gap."});
+      if((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return decision({accepted:true,finalApproved:true,reason:"No reachable migration owner; end this attempt with the reported gap."});
       assert.equal(options.role,"work");assert.equal(options.resume,"original-lead");assert.equal(historyCalls,0);
       assert.match(JSON.stringify(turn.history),/Alice owns the migration database for this task/);
       assert.match(options.guidance??"",/Directory:/);
@@ -365,7 +365,7 @@ test("patrol preserves the predecessor wake for a plan recorded before the ID wa
       resumed = resume;
       return { sessionId: "original-work", text: "Verified result", durationMs: 1 };
     }
-    if (role === "review") return { ...decision({ accepted: true, finalApproved:true, reason: "The prerequisite and dependent result are verified." }), sessionId: "review" };
+    if ((role === "review" || role === "goal-review")) return { ...decision({ accepted: true, finalApproved:true, reason: "The prerequisite and dependent result are verified." }), sessionId: "review" };
     // The notice is the protocol; the wording of the Router objective can change.
     if (!turn.message.startsWith("{")) return decision({ action: "close" });
     const notice = JSON.parse(turn.message);
@@ -408,7 +408,7 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
     assistance:{channel:source.channel,conversationId:source.conversationId,nextStep:"Read help",checkAt:date(30),requestedAt:date(1)},at:date(1)});
   let pass=0;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume},turn)=>{
-    if(role==="review" && turn.objective==="Independently review the proposed task ending") return decision({accepted:true,finalApproved:true,reason:"No delivery confirmation or available path remains; end this audit as blocked."});
+    if((role === "review" || role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return decision({accepted:true,finalApproved:true,reason:"No delivery confirmation or available path remains; end this audit as blocked."});
     assert.equal(role,assigned ? "work" : "router");
     if (assigned) assert.equal(resume,"the-original-lead");
     assert.equal(turn.objective,"Continue the original task.");
@@ -449,7 +449,7 @@ for (const mode of ["work", "pending", "revise"] as const) test("the original Le
   ledger.record("route-recovery",{id:"saved-work:assistance-route-unavailable",kind:"interrupted",reason:"assistance-failed",detail:"No provider send was attempted."});
   let decisions=0, executions=0;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async (options,turn)=>{
-    if(options.role==="review") return {sessionId:"review",text:"",output:{accepted:false,reason:"Fixture stops after continuation"},durationMs:0,usage:{inputTokens:0,outputTokens:0}};
+    if((options.role === "review" || options.role === "goal-review")) return {sessionId:"review",text:"",output:{accepted:false,reason:"Fixture stops after continuation"},durationMs:0,usage:{inputTokens:0,outputTokens:0}};
     assert.equal(options.resume,"same-lead");
     if(options.readOnlyProgress && turn.event==="ledger-notice"){
       decisions++;
@@ -701,7 +701,7 @@ test("a saved Feishu fallback needs confirmed p2p evidence to be private", async
   }
 });
 
-for (const type of ["chat","chat-room",undefined] as const) test("Feishu reply reviewer receives stored audience: "+type, async t => {
+for (const type of ["chat","chat-room",undefined] as const) test("Feishu Lead receives stored audience without content review: "+type, async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-feishu-review-"));
   const store = new ChannelStore(":memory:"), ledger = new TaskLedger(":memory:");
   const channels = new ChannelGateway({store, adapters:[{id:"feishu",async send(intent){
@@ -715,18 +715,17 @@ for (const type of ["chat","chat-room",undefined] as const) test("Feishu reply r
   ledger.record(task.id,{kind:"close",reason:"Already resolved"});
   let evidence: string | undefined;
   const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,
-    run:withReplyReview(async ({role})=>role==="router" ? decision({action:"assist",taskId:task.id,assistance})
-      : {...decision({action:"reply",text:"Already confirmed."}),sessionId:"original-lead"},
-    async (_,turn)=>{
-      evidence=turn.evidence?.find(line=>line.startsWith("Intended reply conversation: "));
-      return decision({accepted:true,text:turn.message,reason:"Confirmed"});
-    })});
+    run:withReplyReview(async ({role},turn)=>{
+      if(role==="router") return decision({action:"assist",taskId:task.id,assistance});
+      evidence=[...(turn.evidence??[]),...(turn.currentFacts??[])].find(line=>line.includes("Conversation facts"));
+      return {...decision({action:"reply",text:"Already confirmed."}),sessionId:"original-lead"};
+    },async()=>assert.fail("Content review must not run"))});
   t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   channels.receive({...incoming("follow-up","Please check again",ref.conversationId,ref.messageId),channel:"feishu"});
   await app.poll();
   await app.waitForControl();
   assert.ok(evidence);
-  assert.deepEqual(JSON.parse(evidence.slice("Intended reply conversation: ".length)),{
-    channel:"feishu",conversationId:ref.conversationId,conversationType:type ?? "unknown",private:type ? type==="chat" : null
-  });
+  assert.match(evidence,/feishu/);
+  assert.ok(evidence.includes(ref.conversationId));
+  if(type) assert.ok(evidence.includes(type));
 });

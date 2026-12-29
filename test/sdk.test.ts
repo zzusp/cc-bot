@@ -364,7 +364,7 @@ test("a verified Lead round updates existing memory and a separate native sessio
   },run:async(options,turn,observe,publisher,onResult)=>{
     if(options.replyReview) return fixtureResult("fixture-reply-review",{accepted:true,text:turn.message,reason:"The draft can be sent."});
     if(options.role==="router") return fixtureResult("fixture-router",{action:"work",title:"Check the comparison",instruction:"Compare the sample."});
-    if(options.role==="review") return fixtureResult("fixture-review",{accepted:true,finalApproved:false,reason:"Sample checked; wait for export."});
+    if((options.role === "review" || options.role === "goal-review")) return fixtureResult("fixture-review",{accepted:true,finalApproved:false,reason:"Sample checked; wait for export."});
     if(options.readOnlyProgress) return fixtureResult("fixture-disposition",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the planned export",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
     return runRole(options,turn,observe,publisher,onResult);
   }});

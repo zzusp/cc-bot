@@ -32,6 +32,7 @@ test("a second Work turn reads original screenshots through the linked same-room
   }] });
   const runs: { resume?: string; paths: string[]; message: string }[] = [];
   const app = new CCApplication({ channels, ledger, workspace: dir, dataDir: dir, run: withReplyReview(async (options, turn ) => {
+    if (options.role === "work" && options.readOnlyProgress) return fixtureResult("original-work","",{action:"follow_up",followUp:{kind:"time",checkAt:"2030-01-01T06:00:00Z",assignee:"Bot",nextStep:"Recheck the fixture."}});
     if (options.role === "work") {
       const paths = (turn.attachments ?? []).map(line => line.replace(/^Local attachment: /, ""));
       assert.equal(paths.length, 2);
@@ -39,7 +40,7 @@ test("a second Work turn reads original screenshots through the linked same-room
       runs.push({ resume: options.resume, paths: paths.sort(), message: turn.message });
       return fixtureResult("original-work", "Saw both screenshots.");
     }
-    if (options.role === "review") return fixtureResult("review", "", { accepted: true, reason: "Verified the fixture reads." });
+    if ((options.role === "review" || options.role === "goal-review")) return fixtureResult("review", "", { accepted: true, goalStatus:"partial",finalApproved:false,reason: "Verified the fixture reads." });
     if (turn.objective.includes("passed temporary review"))
       return fixtureResult("router", "", { action: "follow_up", followUp: {
         kind: "time", checkAt: "2030-01-01T06:00:00Z", assignee: "Bot", nextStep: "Recheck the fixture."
@@ -72,7 +73,7 @@ test("a second Work turn reads original screenshots through the linked same-room
   await app.poll();
   await app.waitForWork();
   assert.deepEqual(ledger.tasks().map(task => task.id), [taskId]);
-  assert.deepEqual(runs.map(x => x.resume), [undefined, "original-work"]);
+  assert.deepEqual(runs.map(x => x.resume), [undefined, "original-work"],"a recheck resumes the original Lead with the original evidence");
   assert.deepEqual(runs[1]?.paths, runs[0]?.paths);
   assert.equal(runs[1]?.message, "Check again now");
   receive(211, "cross-room image", { conversationId: "other-room", attachments: [{ ...screenshot, id: "cross-room-img" }] });

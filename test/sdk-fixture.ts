@@ -18,6 +18,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
   const workspace = join(dataDir, "work");
   await mkdir(workspace);
   const requests: any[] = [];
+  const fixtureErrors: unknown[] = [];
   const server = createServer(async (req, res) => {
     try {
       if (!req.url?.startsWith("/v1/messages")) {
@@ -43,6 +44,14 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
         : transportOnly && !options?.skipThreadPublisher ? fixtureThreadPeer(current)
         : isReplyReview && !options?.customReplyReview && !incoming.includes('reply-verdict:') ? fixtureReplyReview(body)
         : response(body, n));
+      const structured = (body.tools ?? []).find((tool:any) => tool.name === "StructuredOutput")?.input_schema;
+      if (structured?.properties?.goalStatus && output.name === "StructuredOutput" &&
+          typeof output.input?.accepted === "boolean" && typeof output.input?.finalApproved === "boolean" &&
+          output.input.goalStatus === undefined) {
+        // Existing scenario fixtures specify actual acceptance and completion.
+        // Encode the same outcome using the Goal Review result contract.
+        output.input.goalStatus = !output.input.accepted ? "deviated" : output.input.finalApproved ? "complete" : "partial";
+      }
       const { inputTokens, hold, wait, ...content } = output;
       if (wait) await wait;
       const textBlock = content.type === "text";
@@ -73,9 +82,13 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
       }
       res.end();
     } catch (error) {
-      console.error("SDK fixture request failed:", error);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
+      // A broken test expectation is not a transient provider outage. Return a
+      // non-retryable fixture error and fail the test with the original assertion.
+      fixtureErrors.push(error);
+      if (!res.headersSent) {
+        res.writeHead(400, {"content-type":"application/json"});
+        res.end(JSON.stringify({type:"error",error:{type:"invalid_request_error",message:"SDK fixture expectation failed"}}));
+      } else res.end();
     }
   });
   server.listen(0, "127.0.0.1");
@@ -84,6 +97,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    if (fixtureErrors.length) throw fixtureErrors[0];
   });
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE|CLAUDE_CONFIG_DIR|CC_BOT_)/i.test(key)

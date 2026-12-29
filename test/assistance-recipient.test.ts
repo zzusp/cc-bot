@@ -227,7 +227,7 @@ test("Lead asks the named person for specific missing evidence, not a general in
     if(role==="router") return turn.message==="The output has the total; the publish payload does not."
       ? result({action:"work",title:"Would otherwise create a duplicate",text:"Starting again",estimateMinutes:3})
       : result({action:"work",title:"Trace a missing value",outline:{conclusion:"我来查一下"},text:"我来查一下",instruction:"Find where the result went missing",estimateMinutes:3});
-    if(role==="review") return result({accepted:true,finalApproved:false,reason:"The log confirms the validation error; the upstream inputs are missing."});
+    if((role === "review" || role === "goal-review")) return result({accepted:true,goalStatus:executions>1?"complete":"partial",finalApproved:executions>1,reason:executions>1?"Both values have now been compared.":"The log confirms the validation error; the upstream inputs are missing."});
     if(!readOnlyProgress){
       if(++executions===1) return result(undefined,"The direct error is confirmed; the calculation output and frozen publish payload have not been compared.");
       assert.equal(resume,"session");

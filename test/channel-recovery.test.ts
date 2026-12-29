@@ -4,8 +4,10 @@ import {setTimeout as delay} from "node:timers/promises";
 import {channelRecovery,channelReconnectDelay} from "../src/channels/recovery.ts";
 test("channel startup batches, queues arrivals, and cancels remaining starts on shutdown",async()=>{
  const c=new AbortController(),r=channelRecovery(c.signal,{batch:2,spacingMs:15}),seen:number[]=[];
- for(let x=0;x<7;x++)r.start(()=>{seen.push(x);if(x===3)c.abort();});
- await delay(55);
+ const stopped=Promise.withResolvers<void>();
+ for(let x=0;x<7;x++)r.start(()=>{seen.push(x);if(x===3){c.abort();stopped.resolve();}});
+ await stopped.promise;
+ await delay(0);
  assert.deepEqual(seen,[0,1,2,3]);
 });
 test("recovery serializes global IO and keeps task results",async()=>{

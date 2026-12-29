@@ -23,7 +23,7 @@ test("web appends a verified self DM as receive-only without replacing existing 
         assert.deepEqual(args.slice(2, 4), ["--open-dingtalk-id", "configured-self"]);
         return {success: true, result: {conversationInfo: {openConversationId: "verified-self-chat", singleChat: true}}};
       }
-      if (args[1] === "+messages-send" && args.includes("--chat-id") && args.includes("verified-self-chat"))
+      if (args[1] === "+messages-send" && args.includes("--open-dingtalk-id") && args.includes("configured-self"))
         return {ok: true, data: {openConversationId: "verified-self-chat", openMessageId: "fixture-direct-receipt"}};
       if (args[1] === "+messages-send" && args.includes("group-0"))
         return {ok: true, data: {openConversationId: "group-0", openMessageId: "fixture-receipt"}};

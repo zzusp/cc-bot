@@ -111,7 +111,7 @@ test("an approval that arrives after a requirement update cannot send the former
   const store = new ChannelStore(":memory:");
   const channels = new ChannelGateway({store,adapters:[]});
   const app = new CCApplication({workspace:dir,dataDir:dir,channels,ledger,run:withReplyReview(async options => {
-    assert.equal(options.role,"review");
+    assert.equal(options.role,"goal-review");
     ledger.record("task",{kind:"add-source",source:{...source,messageId:"changed"},requirement:true});
     return role("review","",{accepted:true,finalApproved:true,reason:"old result only"});
   })});

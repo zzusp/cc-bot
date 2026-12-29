@@ -114,8 +114,8 @@ for (const stage of ["running", "returned", "reviewed", "delivery-not-started", 
         assert.match(turn.evidence?.join("\n") ?? "", /unknown-effect/);
         return result("sdk-original-work", "Resumed from verified state");
       }
-      if (options.role === "review" && turn.objective==="Independently review the proposed task ending") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The fixture internal result is fully verified."});
-      if (options.role === "review") {
+      if ((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The fixture internal result is fully verified."});
+      if ((options.role === "review" || options.role === "goal-review")) {
         calls.push("review");
         assert.equal(turn.message, "Start");
         assert.ok(!turn.evidence?.some(e=>e.includes("Assigned Work instruction:")));

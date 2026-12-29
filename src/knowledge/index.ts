@@ -544,10 +544,10 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
     session(role) {
       const router = role === "router";
       const contactOwner = router || role === "work";
-      const contactRead = contactOwner || role === "review";
+      const contactRead = contactOwner || role === "review" || role === "contact";
       return {
         additionalDirectories: contactRead ? [memoryDir, contactsDir] : [memoryDir],
-        indexPaths: router || role === "review" ? [memoryIndexPath, contactsIndexPath] : [memoryIndexPath],
+        indexPaths: router || role === "review" || role === "contact" ? [memoryIndexPath, contactsIndexPath] : [memoryIndexPath],
         guidance: [memoryReadGuidance, ...(router ? [memoryWriteGuidance, routerLearningGuidance, contactGuidance]
           : role === "work" ? [memoryWriteGuidance, leadLearningGuidance, contactGuidance] : [])].join("\n"),
         hooks: {

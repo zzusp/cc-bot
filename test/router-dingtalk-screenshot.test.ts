@@ -46,7 +46,7 @@ for (const batch of [false, true]) test("Router can read a DingTalk screenshot b
   const channels = new ChannelGateway({ store, adapters:[adapter] });
   let routerReads = 0;
   const app = new CCApplication({ workspace: dir, dataDir: dir, ledger, channels, run: withReplyReview(async (options, turn ) => {
-    if(options.role==="review" && turn.objective==="Independently review the proposed task ending") return {sessionId:"ending-review",text:"",output:{accepted:true,finalApproved:true,reason:"Requester explicitly approved closing the selected task."},durationMs:0};
+    if((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return {sessionId:"ending-review",text:"",output:{accepted:true,finalApproved:true,reason:"Requester explicitly approved closing the selected task."},durationMs:0};
     assert.equal(options.role, "router");
     let output: Record<string, unknown> = { action: "ignore" };
     if (turn.message === request || turn.objective.startsWith("Process this numbered batch")) {
@@ -142,7 +142,7 @@ test("a separately sent addressed request receives the same-room screenshot and 
       assert.ok(path);
       assert.deepEqual(await readFile(path), image);
       work.resolve();
-    } else if (options.role === "review") output = {accepted:false,reason:"Fixture stops before delivery"};
+    } else if ((options.role === "review" || options.role === "goal-review")) output = {accepted:false,reason:"Fixture stops before delivery"};
     return {sessionId:options.role+"-fixture",text:"",output,durationMs:1,firstOutputMs:1,usage:{inputTokens:1,outputTokens:1}};
   })});
   t.after(async () => { await app.waitForWork(); await app.close(); store.close(); ledger.close(); await rm(dir,{recursive:true,force:true}); });

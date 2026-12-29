@@ -67,7 +67,7 @@ test("queue audit leaves an unacknowledged source to Router and detects the same
   assert.equal(ledger.task("queued")?.interruption?.reason,"disconnected");
 });
 
-test("missing review goes to the same Lead read-only, then Review uses the existing work without starting it again", async t => {
+test("missing goal review goes to the same Lead read-only, then Goal Review uses the existing work without starting it again", async t => {
   const dir=await mkdtemp(join(tmpdir(),"cc-unreviewed-"));
   const ledger=new TaskLedger(":memory:");
   const store=new ChannelStore(":memory:");
@@ -87,7 +87,7 @@ test("missing review goes to the same Lead read-only, then Review uses the exist
       assert.ok(turn.evidence?.includes("Latest Work findings: Saved and verified"));
       return {sessionId:"original-lead",text:"",durationMs:1,output:{action:"review"}};
     }
-    assert.equal(options.role,"review");
+    assert.equal(options.role,"goal-review");
     assert.ok(turn.evidence?.includes("Work result to verify: Saved and verified"));
     return {sessionId:"original-review",text:"",durationMs:1,output:{accepted:true,finalApproved:true,reason:"Existing work checked"}};
   })});
@@ -103,7 +103,7 @@ test("missing review goes to the same Lead read-only, then Review uses the exist
   assert.deepEqual(calls,[]);
   await app.patrol(now);
   await app.waitForWork();
-  assert.deepEqual(calls,["work","review"]);
+  assert.deepEqual(calls,["work","goal-review"]);
   assert.equal(ledger.task(task.id)?.work?.eventId,"saved-result");
   assert.equal(ledger.task(task.id)?.phase,"delivered");
   assert.equal(ledger.events(task.id).filter(event=>event.kind==="start").length,1);
