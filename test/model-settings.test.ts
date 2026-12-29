@@ -18,7 +18,7 @@ test("model settings persist route credentials and role assignments; activation 
   const ver=()=>web.project().modelVersion;
   const startup=web.project();
   assert.equal(startup.model.contextWindow,472000);
-  assert.deepEqual(startup.roleModels.roles.map(r=>r.role),["router","review","goalReview","task"]);
+  assert.deepEqual(startup.roleModels.roles.map(r=>r.role),["router","review","task"]);
   assert.equal(store.forRole("router").env?.ANTHROPIC_AUTH_TOKEN,oldKey);
   await api("/settings/provider",{provider:"fixture-2",api:"anthropic-messages",action:"create",model:"fast",baseURL:"https://secondary.example.test/api",expectedVersion:ver()});
   await api("/settings/model-catalog",{provider:"fixture-2",action:"edit",id:"fast",model:"fast",name:"Fast",reasoningEfforts:{low:null},expectedVersion:ver()});
@@ -60,7 +60,7 @@ test("an old Control selection does not override Router or keep a retired bridge
   const settings=openModelSettings(dir,{});
   assert.deepEqual(settings.forRole("control"),settings.forRole("router"));
   assert.equal(settings.forRole("control").model,"router-model");
-  assert.deepEqual(settings.project().roleModels.roles.map(r=>r.role),["router","review","goalReview","task"]);
+  assert.deepEqual(settings.project().roleModels.roles.map(r=>r.role),["router","review","task"]);
   assert.deepEqual(settings.catalog().providers.map(p=>p.provider),["claude"]);
   await assert.rejects(settings.saveRole({role:"control",provider:"claude",model:"router-model",expectedVersion:settings.catalog().version}),/SETTINGS_INPUT_INVALID/);
   assert.equal(await readFile(file,"utf8"),JSON.stringify(data));
@@ -174,7 +174,7 @@ test("removing the bridge requires releasing explicit role references, not delet
   const store=openModelSettings(dir,bridged);
   await store.saveRole({role:"router",provider:"openai-chat",model:"chat",expectedVersion:store.catalog().version});
   assert.throws(()=>openModelSettings(dir,original),/OpenAI/);
-  for (const role of ["router","review","goalReview","task"]) {
+  for (const role of ["router","review","task"]) {
     await store.saveRole({role,provider:"claude",model:"original",expectedVersion:store.catalog().version});
   }
   const restarted=openModelSettings(dir,bridged);
@@ -275,4 +275,32 @@ test("Team model profiles expose capability facts and apply configured provider/
   await restarted.saveTeamModels({models:[],expectedVersion:restarted.project().modelVersion});
   assert.equal(restarted.forTeam().length,0);
   assert.equal(openModelSettings(dir,env).forTeam().length,0);
+});
+
+test("Goal Review inherits Reviewer selection, with no independent model configuration or active reference",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cc-goal-review-model-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,"credentials.model-settings.json");
+  const data={version:"legacy",providers:[{id:"claude",endpoint:"",models:[
+    {id:"reviewer",name:null,input:null,efforts:{low:null}},
+    {id:"old-goal-model",name:null,input:null,efforts:{high:null}},
+    {id:"next-reviewer",name:null,input:null,efforts:{medium:null}}
+  ]}],roles:{review:{provider:"claude",model:"reviewer",reasoningEffort:"low"},goalReview:{provider:"claude",model:"old-goal-model",reasoningEffort:"high"}}};
+  await writeFile(file,JSON.stringify(data));
+  const store=openModelSettings(dir,{});
+  assert.deepEqual(store.project().roleModels.roles.map(r=>r.role),["router","review","task"]);
+  assert.deepEqual(store.forRole("goal-review"),store.forRole("review"));
+  assert.equal(store.forRole("goal-review").model,"reviewer");
+  assert.equal(store.forRole("goal-review").effort,"low");
+  assert.equal(store.catalog().providers[0]?.models.find(m=>m.id==="old-goal-model")?.references.length,0);
+  // Loading existing deployments never overwrites the old rollback selection.
+  assert.equal(await readFile(file,"utf8"),JSON.stringify(data));
+  await assert.rejects(store.saveRole({role:"goalReview",provider:"claude",model:"old-goal-model",expectedVersion:store.catalog().version}),/SETTINGS_INPUT_INVALID/);
+  await store.saveRole({role:"review",provider:"claude",model:"next-reviewer",reasoningEffort:"medium",expectedVersion:store.catalog().version});
+  assert.deepEqual(store.forRole("goal-review"),store.forRole("review"));
+  assert.equal(store.forRole("goal-review").model,"next-reviewer");
+  assert.equal(store.forRole("goal-review").effort,"medium");
+  const restarted=openModelSettings(dir,{});
+  assert.deepEqual(restarted.forRole("goal-review"),restarted.forRole("review"));
+  assert.equal(restarted.forRole("goal-review").model,"next-reviewer");
 });

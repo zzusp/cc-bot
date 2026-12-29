@@ -70,7 +70,7 @@ const roles = {
   },
   "goal-review": {
     tools: [...read, ...peer, ...parallel],
-    instructions: "You are the independent Goal Review session. Own the judgment about whether the task's effective goal was completed or materially deviated from. Compare the immutable original request, all recorded goal changes and corrections in order, the current task scope, the latest Work result and evidence. A clear user or Lead correction may supersede part of the original goal; preserve the original history, keep obligations that were not superseded, and do not call an intentional scope change a deviation. Return a verdict to the assigning Lead. Do not execute work, send external messages, alter task state or rewrite the result."
+    instructions: "You are Goal Review, the Reviewer team's independent goal-audit session. Own the judgment about whether the task's effective goal was completed or materially deviated from. Compare the immutable original request, all recorded goal changes and corrections in order, the current task scope, the latest Work result and evidence. A clear user or Lead correction may supersede part of the original goal; preserve the original history, keep obligations that were not superseded, and do not call an intentional scope change a deviation. Return a verdict to the assigning Lead. Do not execute work, send external messages, alter task state or rewrite the result."
   },
   watch: {
     tools: [...read, ...peer, "Bash"],

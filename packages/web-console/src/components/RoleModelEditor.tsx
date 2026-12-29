@@ -43,7 +43,7 @@ export function RoleModelEditor({state,catalog,version,onSaved,onReload,reloadin
   } finally {inFlight.current=false;if(mounted.current)setBusy(false)}
  };
  return <section className="settings-card settings-role-card" aria-labelledby={`${prefix}-title`}>
-  <h2 id={`${prefix}-title`}>{label}</h2>
+  <h2 id={`${prefix}-title`}>{state.role==='review'?'Reviewer（含 Goal Review）':label}</h2>
   {!managed&&!state.nextStart&&!state.environmentOverrides.length&&<p role="alert">无法核验下次启动模型，请检查路由与推理深度配置。</p>}
   {state.restartRequired&&<Badge tone="warning">待重启</Badge>}
   {!managed&&state.environmentOverrides.length>0&&<div className="role-model-environment"><p>环境变量优先于保存配置，重启仍会覆盖对应字段。请修改或移除环境变量后再重启。</p>{state.nextStart?<p>按当前环境重启：{describe(state.nextStart,catalog)}</p>:<p role="alert">当前环境变量与保存配置不兼容，需修改或移除后才能正常启动。</p>}<ul>{state.environmentOverrides.map(item=><li key={item.name}>{item.name} · {sourceLabels[item.source]??'启动环境'}</li>)}</ul></div>}

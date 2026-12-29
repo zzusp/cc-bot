@@ -7,7 +7,7 @@ import { revisionOf, webError } from "./web.ts";
 import type { ChatGPTAuth } from "../models/chatgpt-auth.ts";
 export type ChatGPTSettings = { auth: ChatGPTAuth; baseURL: string; token: string };
 
-const roles = { router: "router", review: "review", goalReview: "goal-review", task: "work" } as const;
+const roles = { router: "router", review: "review", task: "work" } as const;
 type RoleName = keyof typeof roles;
 const supported = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = typeof supported[number];
@@ -15,8 +15,8 @@ type Selection = { provider: string; model: string; reasoningEffort?: Effort };
 type TeamModel = Selection & { id: string; description?: string };
 type Model = { id: string; name: string | null; input: ("text" | "image")[] | null; contextWindow?: number | null; efforts: false | Record<string,string | null> | null };
 type Provider = { id: string; api?: "openai-completions" | "openai-responses"; useDefaultApi?: boolean; endpoint: string; secret?: string | null; models: Model[] };
-// Keep any older Control selection on disk for rollback, but do not use it for routing or active references.
-type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName | "control", Selection>>; teamModels?: TeamModel[] };
+// Legacy Control and Goal Review selections are retained only for rollback; active routing and references use the three model families.
+type Config = { version: string; providers: Provider[]; roles: Partial<Record<RoleName | "control" | "goalReview", Selection>>; teamModels?: TeamModel[] };
 
 const invalid = () => webError(400, "SETTINGS_INPUT_INVALID");
 const effortSet = new Set<string>(supported);
@@ -81,7 +81,7 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
       let p = config.providers.find(p=>p.id===id);
       if (!p) { p={id,api:"openai-responses",endpoint:account.kind==="codex"?"https://chatgpt.com/backend-api":"https://api.openai.com/v1",models:[]};config.providers.push(p); }
       // Preserve operator model metadata while using the account-specific catalog.
-      const selectedIds = [...Object.values(config.roles),...(config.teamModels??[])].filter(s=>s?.provider===id).map(s=>s!.model);
+      const selectedIds = [...(Object.keys(roles) as RoleName[]).map(role=>config.roles[role]),...(config.teamModels??[])].filter(s=>s?.provider===id).map(s=>s!.model);
       const prior=p.models;
       p.models=account.models.map(m=>prior.find(x=>x.id===m.id)??{...entry(m.id),name:m.name,
         ...(m.contextWindow&&{contextWindow:m.contextWindow}),...(m.input&&{input:m.input}),...(m.efforts&&{efforts:m.efforts})});
@@ -295,5 +295,5 @@ export function openModelSettings(dataDir: string, env: NodeJS.ProcessEnv = proc
     return {ok:true,state:secretState(getProvider(saved,id)!)};
   }
   const knownSecrets = () => [...new Set([...([saved,running].flatMap(c=>c.providers.flatMap(p=>auth(p)?.value??[]))),...(chatgpt?.auth.knownSecrets()??[])])];
-  return { project,catalog,saveCatalog,saveProvider,saveRole,saveTeamModels,saveSecret,knownSecrets,chatgpt:chatgpt?.auth,forRole: (r: Role) => runtime(running,r==="work"?"task":r==="goal-review"?"goalReview":r==="control"||r==="watch"||r==="contact"?"router":r), forTeam:()=>teamRuntime(running) };
+  return { project,catalog,saveCatalog,saveProvider,saveRole,saveTeamModels,saveSecret,knownSecrets,chatgpt:chatgpt?.auth,forRole: (r: Role) => runtime(running,r==="work"?"task":r==="goal-review"?"review":r==="control"||r==="watch"||r==="contact"?"router":r), forTeam:()=>teamRuntime(running) };
 }
