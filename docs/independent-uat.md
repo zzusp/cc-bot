@@ -34,7 +34,7 @@ Use a separate, writable persistent home for the CC Bot process when provisionin
 
 ## Accept on the real route
 
-- Send one status request with a known result in the same test conversation and one new task that requires Work. Observe Router take the message, dispatch the work, review the outcome and send back to the intended conversation. Capture channel message IDs, SDK session ID, task events and confirmed delivery status without including credentials or private message bodies.
+- Send one status request with a known result in the same test conversation and one new task that requires Work. Observe Router take the message, dispatch the work, validate goal completion through Goal Review and send back to the intended conversation. Capture channel message IDs, SDK session ID, task events and confirmed delivery status without including credentials or private message bodies.
 - Send two related updates, restart while one is queued, and check that the queued record is processed once and already completed deliveries are not repeated. Check Work resumes using its original SDK session ID. If a send effect is still unknown, reconcile the existing effect before considering any replacement.
 - Record a native [`compact_boundary` event](https://code.claude.com/docs/en/agent-sdk/typescript#sdkcompactboundarymessage) when foreground compaction occurs. Check that Router continues the open task with its latest decision and next action, still knows when to use Control, Work and Review, and can read the current shared memory and one-line-per-contact index on demand. Restart and check the same SDK session continues. Do not infer provider trigger thresholds from a local estimate.
 - Before switching any real conversation, record the current deployed digest and its volume, then rehearse a rollback on the dedicated UAT instance: stop the candidate, restore the previous compatible image without starting both readers, and confirm no delivered reply is repeated. If no compatible previous release exists, stop the candidate and leave its volume intact without attaching it to the old system.
@@ -51,9 +51,9 @@ The isolated image checks use synthetic responses and local transports. A live U
 
 The SDK retains and resumes the compacted transcript; Host does not add a compaction scheduler or replay the original history. Its [idle compaction setting](https://code.claude.com/docs/en/env-vars) is off; native foreground compaction remains enabled. Stable role guidance and knowledge paths are supplied as SDK system instructions, not copied into each turn. The loopback regression drives actual SDK compaction with simulated provider usage and a scripted summary, so it verifies the boundary, context continuity, and native file reads, not a particular live provider's threshold or summary quality.
 
-### 回复审核验证
+### 普通回复与专项审核验证
 
-本次无需部署参数或数据迁移。独立环境按 README 运行真实模型回复回归，核实作者先输出内部草稿再写正文，已知负责人和汇报时间各归其位，简单回复没有空项占位。草稿误读事实和正文改错数量均须退稿、修订、复审，模拟渠道只收到通过的正文。旧会话可能沿用旧提示，含不同替换正文的裁决不能授权发送，需由原作者重新提交审核。
+使用实际 SDK 会话验证普通回复、普通求助直接由 Lead 交 Router，不启动内容审核。最终结果经 Goal Review 判断有效目标和证据后投递，授权与敏感操作依赖必要专项审核。验证收到原生交接与实际渠道回执相互独立，且无重复发送。
 
 ### 真实模型压缩验证
 
