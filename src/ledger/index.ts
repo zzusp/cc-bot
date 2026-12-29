@@ -3,7 +3,7 @@ import { parseSettlement } from "./settlement.ts";
 import type { LeadSettlement } from "./types.ts";
 import { Learning } from "../knowledge/learning.ts";
 import { operationCheckpoint } from "../operation-evidence.ts";
-import { deliveryFulfillsRequest } from "./types.ts";
+import { deliveryFulfillsRequest, goalReviewed } from "./types.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -155,12 +155,12 @@ export class TaskLedger {
         json_extract(r.body, '$.outcome')='unknown' OR (
           json_extract(r.body, '$.outcome')='sent'
           AND json_extract(t.body, '$.phase')='running'
-          AND (json_extract(t.body, '$.settlement') IS NULL OR json_extract(t.body, '$.settlement.decision.kind') IN ('complete','quiet_close'))
+          AND (json_extract(t.body, '$.settlement.decision.kind') IS NULL OR json_extract(t.body, '$.settlement.decision.kind') IN ('complete','quiet_close'))
           AND json_extract(t.body, '$.candidateEventId')=json_extract(r.body, '$.workEventId')
           AND json_extract(t.body, '$.work.eventId')=json_extract(r.body, '$.workEventId')
           AND (json_extract(t.body, '$.resultDelivery.kind') IS NULL OR
             (json_extract(t.body, '$.resultDelivery.kind')='artifact')=json_extract(r.body, '$.fileAttached'))
-          AND json_extract(t.body, '$.review.accepted')=1
+          AND (json_extract(t.body, '$.review.accepted')=1 OR json_extract(t.body, '$.settlement.decision.kind')='complete')
         )
       )
     `).all() as BodyRow[];
@@ -544,7 +544,7 @@ export class TaskLedger {
       }
       else if (task.followUp && task.followUp.eventId===s.waitEventId && !task.interruption ||
           s.decision?.kind==="quiet_close" && task.closure ||
-          s.decision?.kind==="complete" && task.delivery && task.review?.finalApproved &&
+          s.decision?.kind==="complete" && task.delivery && goalReviewed(task,roundId) &&
             this.receipt(task.delivery.receiptId)?.workEventId===roundId) value.state="passed";
       else if (action==="claim" && !isTerminal(task) && !task.followUp) {
         if (s.claimed) return s;
@@ -564,15 +564,17 @@ export class TaskLedger {
   finishGoalReviewedDelivery(taskId:string, roundId:string, receiptId:string) {
     return this.#transaction(()=>{
       const task=this.#requireTask(taskId), s=task.settlement, receipt=this.receipt(receiptId);
-      if (!s || s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId ||
-          !task.review?.accepted || !task.review.finalApproved || task.review.role!=="goal-review" ||
-          task.review.workEventId!==roundId || receipt?.outcome!=="sent" ||
+      if (s && (s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId ||
+          s.decision && s.decision.kind!=="complete") || task.followUp || !goalReviewed(task,roundId) ||
+          task.work?.eventId!==roundId || receipt?.outcome!=="sent" ||
           !receipt.final || receipt.workEventId!==roundId || !deliveryFulfillsRequest(task,receipt)) return;
-      if (task.phase==="running") this.#record(task,{kind:"delivered",receiptId});
-      if (task.phase!=="delivered") return;
-      const value={...s,state:"passed" as const};
-      delete value.claimed;
-      this.#record(task,{kind:"settlement",value});
+      if (task.phase==="running" && task.candidateEventId===roundId) this.#record(task,{kind:"delivered",receiptId});
+      if (task.phase!=="delivered" || task.delivery?.receiptId!==receiptId) return;
+      if (s) {
+        const value={...s,state:"passed" as const};
+        delete value.claimed;
+        this.#record(task,{kind:"settlement",value});
+      }
       return this.#requireTask(taskId);
     });
   }
@@ -1061,6 +1063,7 @@ export class TaskLedger {
         this.#sameSession(task, "work", event.sessionId);
         task.phase = "running";
         task.candidateEventId = event.id;
+        delete task.goalReview;
         task.reviewDisposition = undefined;
         const operation = operationCheckpoint(event.operation, event.toolReceipts ?? []);
         task.work = { eventId: event.id, sessionId: event.sessionId, result: event.result, instruction: event.instruction,
@@ -1109,6 +1112,12 @@ export class TaskLedger {
           throw new Error("Review has no matching work result");
         }
         this.#sameSession(task, event.role ?? "review", event.sessionId);
+        if (event.role === "goal-review" && event.completionOnly) {
+          task.goalReview = { eventId:event.id, workEventId:task.work.eventId, requirementEventId:task.requirementEventId,
+            requirements:event.requirements, sessionId:event.sessionId, accepted:event.accepted, reason:event.reason,
+            ...(event.accepted && event.finalApproved !== undefined && {finalApproved:event.finalApproved}), at };
+          return;
+        }
         task.reviewDisposition = undefined;
         if (task.operationGoal && !task.work.operation && event.accepted && event.finalApproved && event.verification?.stage === "verified")
           task.work.operation = operationCheckpoint(event.verification, task.work.toolReceipts ?? []);
@@ -1147,6 +1156,7 @@ export class TaskLedger {
         task.delivery = undefined;
         task.closure = undefined;
         task.review = undefined;
+        delete task.goalReview;
         task.reviewDisposition = undefined;
         return;
       case "delivered": {

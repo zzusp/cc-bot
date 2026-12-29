@@ -78,6 +78,8 @@ export interface Task {
   candidateEventId?: string;
   work?: { eventId: string; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; reviewOwner?: "lead"; memoryEvidence?: WorkMemoryEvidence; toolReceipts?: WorkToolReceipt[]; operation?: OperationCheckpoint; permissionDenials?: WorkPermissionDenial[]; progressRequest?: WorkProgressRequest; resultRequest?: WorkProgressRequest; responseRequest?: WorkProgressRequest; deliveryTarget?: DeliveryTarget; operationInputSequence?: number; verificationReceiptId?: string; replySelection?: string; transcriptEntryId?: string; at: string };
   review?: { eventId?: string; workEventId?: string; requirementEventId?: string; requirements?: string; sessionId: string; role?: "review" | "goal-review"; accepted: boolean; reason?: string; artifact?: WorkArtifact; finalApproved?: boolean; authorizationHandoffApproved?: boolean; requesterReply?: string; verifiedBy?: "lead"; at: string };
+  /** Completion-only Goal Review when a separate specialist result is already recorded. */
+  goalReview?: { eventId: string; workEventId: string; requirementEventId?: string; requirements?: string; sessionId: string; accepted: boolean; reason?: string; finalApproved?: boolean; at: string };
   reviewDisposition?: { workEventId: string; reviewId: string; requirements: string; decision: ReviewDecision; nativeReviewedText?: string };
   delivery?: { eventId: string; receiptId: string; at: string };
   closure?: { eventId: string; reason: string; cancelled: boolean; at: string; reportReceiptId?: string; waiting?: RecordedFollowUp };
@@ -108,7 +110,7 @@ export type TaskEvent = (
   | { kind: "commitments"; commitments: ReplyCommitments }
   | { kind: "restore-review-candidate"; workEventId:string; result:string; reviewEvidence?:string; receiptEntry?:string }
   | { kind: "work-complete"; sessionId: string; result: string; instruction?: string; artifact?: WorkArtifact; leadVerification?: string; reviewEvidence?: string; reviewOwner?: "lead"; memoryEvidence?: WorkMemoryEvidence; toolReceipts?: WorkToolReceipt[]; operation?: OperationCheckpoint; permissionDenials?: WorkPermissionDenial[]; progressRequest?: WorkProgressRequest; resultRequest?: WorkProgressRequest; responseRequest?: WorkProgressRequest; deliveryTarget?: DeliveryTarget; operationInputSequence?: number; verificationReceiptId?: string; replySelection?: string; transcriptEntryId?: string }
-  | { kind: "review"; sessionId: string; role?: "review" | "goal-review"; accepted: boolean; reason?: string; artifact?: WorkArtifact; workEventId?: string; requirements?: string; finalApproved?: boolean; authorizationHandoffApproved?: boolean; requesterReply?: string; verification?: OperationCheckpoint }
+  | { kind: "review"; sessionId: string; role?: "review" | "goal-review"; completionOnly?: true; accepted: boolean; reason?: string; artifact?: WorkArtifact; workEventId?: string; requirements?: string; finalApproved?: boolean; authorizationHandoffApproved?: boolean; requesterReply?: string; verification?: OperationCheckpoint }
   | { kind: "lead-verified"; sessionId: string; workEventId: string; requirements?: string }
   | ({ kind: "review-disposition" } & NonNullable<Task["reviewDisposition"]>)
   | { kind: "interrupted"; sessionId?: string; reason: InterruptionReason; detail?: string; unsentAssignment?: UnsentLeadAssignment }
@@ -158,6 +160,17 @@ export const deliveryFulfillsRequest = (task: Task, receipt: Receipt): boolean =
     task.work!.resultRequest!.source[key] === receipt.source[key])) &&
   (!task.review || task.review.requirementEventId === task.requirementEventId) &&
   (!task.resultDelivery || (task.resultDelivery.kind === "artifact") === receipt.fileAttached);
+
+/** The goal verdict belongs to an exact Work result and effective requirement. */
+export const goalReviewFor = (task: Task, workEventId = task.work?.eventId) => {
+  const review = task.review?.role === "goal-review" ? task.review : task.goalReview;
+  return workEventId !== undefined && review?.workEventId === workEventId &&
+    review.requirementEventId === task.requirementEventId ? review : undefined;
+};
+export const goalReviewed = (task: Task, workEventId = task.work?.eventId): boolean => {
+  const review = goalReviewFor(task, workEventId);
+  return review?.accepted === true && review.finalApproved === true;
+};
 
 export type RecordedReceipt = Omit<Receipt, "purpose" | "at">
   & { purpose: "reply" | "assistance"; at: string };

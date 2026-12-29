@@ -13,7 +13,7 @@ import { imageMediaType } from "./channels/material.ts";
 import { localReplyTo } from "./channels/values.ts";
 import { validTimedCondition, validFollowUp, roundAssistance, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
 import type { DueNotice, EstimateDue, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact, DeliveryTarget } from "./ledger/index.ts";
-import { deliveryFulfillsRequest, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments } from "./ledger/types.ts";
+import { deliveryFulfillsRequest, goalReviewed, goalReviewFor, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, finishRoleRun, openRoleRunner, runRole } from "./role-runner.ts";
 import { RouterShadowCoordinator } from "./router-shadow.ts";
 import { nativePeerBodies } from "./native-peer.ts";
@@ -675,8 +675,6 @@ export class CCApplication {
   readonly #liveExecution = new Map<string, LiveExecutionState>();
   readonly #workObservations = new Map<string, WorkObservation>();
   readonly #liveWork = new Map<string, { waiting?:boolean; advance:(inputId:string,waitId?:string)=>void; name: string; runner: ReturnType<typeof openRoleRunner>; onSupplement?: (entry: InboxEntry) => void }>();
-  // Avoid re-running Goal Review when the same candidate is retried for delivery.
-  readonly #goalReviewedCandidates = new Set<string>();
   #routerIntakes = new Map<string, RouterIntake>();
   #residentRelay?: ResidentRelay;
   #residentPublication?: RouterPublication;
@@ -1151,7 +1149,8 @@ export class CCApplication {
         const receipt = current.work && this.ledger.finalReceiptsForWork(current.work.eventId).find(item =>
           item.taskId === task.id && item.outcome === "sent" && item.messageId && deliveryFulfillsRequest(current, item));
         if (!receipt) return notExecuted("no-confirmed-final-channel-receipt");
-        const updated = this.ledger.record(task.id, { id: eventId, kind: "delivered", receiptId: receipt.id });
+        const updated = this.ledger.finishGoalReviewedDelivery(task.id, receipt.workEventId!, receipt.id);
+        if (!updated) return notExecuted("no-confirmed-goal-reviewed-final-delivery");
         return { outcome: "applied", task: readback(updated) };
       }
       if (!this.ledger.event(eventId)) {
@@ -1972,12 +1971,25 @@ export class CCApplication {
         await this.#settleConfirmedReply(receipt.taskId,receipt.id);
         continue;
       }
-      if (task?.phase === "running" && (!task.settlement || task.settlement.decision?.kind === "complete") && task.candidateEventId === receipt.workEventId && task.work?.eventId === receipt.workEventId && task.review?.accepted === true &&
-          task.review.finalApproved === true &&
-          deliveryFulfillsRequest(task, receipt)) {
-        this.ledger.record(receipt.taskId, { kind: "delivered", receiptId: receipt.id });
-      }
+      if (task) this.#finishStoredFinalDelivery(task, receipt);
     }
+  }
+
+  // The channel receipt is observed independently of the task's goal verdict.
+  // Resume the saved candidate, never its execution or its already sent packet.
+  #finishStoredFinalDelivery(task: Task, receipt: RecordedReceipt): boolean {
+    const workEventId = receipt.workEventId;
+    if (!workEventId || !receipt.final || this.ledger.receipt(receipt.id)?.outcome !== "sent" ||
+        task.phase !== "running" || task.candidateEventId !== workEventId || task.work?.eventId !== workEventId ||
+        task.followUp || task.settlement?.decision && task.settlement.decision.kind !== "complete" ||
+        !deliveryFulfillsRequest(task, receipt)) return false;
+    if (goalReviewed(task, workEventId)) {
+      this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
+      return true;
+    }
+    if (goalReviewFor(task, workEventId) || task.interruption || task.review?.accepted === false) return false;
+    if (!this.#inFlight.has(task.id)) this.#trackWork(task.id, () => this.#finishWork(task), true);
+    return true;
   }
 
   async reconcileCorrections() {
@@ -3185,7 +3197,7 @@ export class CCApplication {
     return [...people];
   }
 
-  async #goalReviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]): Promise<boolean> {
+  async #goalReviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]) {
     const result = await this.#role("goal-review", {
       task: task.id,
       objective: "Independently review whether the task ending matches the effective goal",
@@ -3206,23 +3218,31 @@ export class CCApplication {
       taskId: task.id, traceId, schema: goalReviewSchema,
       guidance: "Review goal integrity, not wording. Reconstruct the goal lineage from the original request and recorded updates in order. Treat an explicit user or Lead correction as a legitimate change to the effective goal, but preserve original obligations that were not superseded. Compare the effective goal at this ending point with the current scope, latest Work result and evidence. Reject silent goal shrinking, scope substitution, or a child-round result presented as parent completion. For a valid external wait, goalStatus may be waiting and finalApproved may be true without claiming completion. For an explicitly superseded portion, goalStatus may be superseded, but list any obligations that remain. Return accepted, goalStatus, finalApproved and a concrete reason."
     });
-    const verdict = result.output as {accepted?:boolean; finalApproved?:boolean; goalStatus?:string};
+    const verdict = result.output as {accepted?:boolean; finalApproved?:boolean; goalStatus?:string; reason?:string};
     const accepted = verdict.accepted===true && verdict.finalApproved===true &&
       verdict.goalStatus !== "deviated" && verdict.goalStatus !== "unclear";
     this.#event("goal-review.verdict", "Goal Review returned an independent verdict", "goal-review", task.id,
       Math.round(result.durationMs), { traceId, state: accepted ? "completed" : "failed" });
     const latest = this.ledger.task(task.id);
-    return accepted && latest?.phase === task.phase && latest.requirementEventId === task.requirementEventId && latest.candidateEventId === task.candidateEventId;
+    return { accepted, reason:verdict.reason, sessionId:result.sessionId,
+      current:latest?.phase === task.phase && latest.requirementEventId === task.requirementEventId && latest.candidateEventId === task.candidateEventId };
   }
 
-  async #goalReviewCompletion(task: Task, traceId?: string): Promise<boolean> {
+  async #goalReviewCompletion(task: Task, traceId?: string, requirements?: string, stillCurrent?: () => boolean): Promise<boolean> {
     const work = task.work;
     if (!work) return true;
-    const key = [task.id, work.eventId, task.requirementEventId ?? ""].join(":");
-    if (this.#goalReviewedCandidates.has(key) || task.review?.accepted && task.review.finalApproved &&
-        task.review.workEventId === work.eventId && task.review.role === "goal-review") return true;
-    const accepted = await this.#goalReviewEnding(task, "Proposed completed result", work.result ?? task.title, traceId);
-    if (!accepted) {
+    const recorded = goalReviewFor(task, work.eventId);
+    if (recorded && (!requirements || !recorded.requirements || recorded.requirements === requirements))
+      return recorded.accepted && recorded.finalApproved === true;
+    const verdict = await this.#goalReviewEnding(task, "Proposed completed result", work.result ?? task.title, traceId);
+    // An earlier result has not rejected the newer goal. Keep the verdict's
+    // meaning distinct from whether the candidate is still current.
+    if (!verdict.current || stillCurrent && !stillCurrent()) return false;
+    this.ledger.record(task.id,{kind:"link-session",role:"goal-review",sessionId:verdict.sessionId});
+    this.ledger.record(task.id, {kind:"review",role:"goal-review",completionOnly:true,
+      sessionId:verdict.sessionId,workEventId:work.eventId,requirements,accepted:verdict.accepted,
+      finalApproved:verdict.accepted,reason:verdict.reason});
+    if (!verdict.accepted) {
       this.ledger.record(task.id, {
         id: work.eventId + ":goal-review-rejected", kind: "interrupted",
         reason: "goal-review-rejected",
@@ -3230,13 +3250,13 @@ export class CCApplication {
       });
       return false;
     }
-    this.#goalReviewedCandidates.add(key);
     return true;
   }
 
   async #reviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]): Promise<boolean> {
-    if (!waiting && task.review?.accepted && task.review.finalApproved && task.review.workEventId === task.work?.eventId && task.review.sessionId === task.sessions["goal-review"]) return true;
-    return await this.#goalReviewEnding(task, reason, request, traceId, waiting);
+    if (!waiting && goalReviewed(task)) return true;
+    const verdict = await this.#goalReviewEnding(task, reason, request, traceId, waiting);
+    return verdict.accepted && verdict.current;
   }
 
   async #reportAssistanceBlocker(task: Task, body: ReplyBody, operation: string, traceId?: string, reason?: string, ownerRef?: SourceRef,
@@ -4081,6 +4101,8 @@ export class CCApplication {
       }
       if (!live) {
         if (this.#patrolTaskActive(task.id) || task.interruption) continue;
+        const existingFinal = this.ledger.finalReceiptsForWork(s.roundId).find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(task,receipt));
+        if (existingFinal && this.#finishStoredFinalDelivery(task, existingFinal)) continue;
         // A durable wait is owned by the due queue. #settleLead would return on
         // that wait, but its reservation would hide the task from this patrol.
         if (task.followUp) {
@@ -4152,7 +4174,11 @@ export class CCApplication {
       const assistance = this.ledger.receipt(workEventId + ":assistance");
       if (assistance) receipts.push(assistance);
       const attempted = receipts.some(receipt => receipt.outcome !== "unknown" || this.channels.store.receipt(receipt.id));
-      if (attempted) continue;
+      if (attempted) {
+        const existingFinal = receipts.find(receipt => receipt.final && receipt.outcome === "sent" && deliveryFulfillsRequest(task,receipt));
+        if (existingFinal) this.#finishStoredFinalDelivery(task,existingFinal);
+        continue;
+      }
       if (!this.#options.run && task.work.reviewOwner === "lead" && !missingDeliveryChannel) {
         if (!task.interruption) this.ledger.record(task.id,{
           id:workEventId + ":retained-round-recovery",kind:"interrupted",
@@ -4684,9 +4710,6 @@ export class CCApplication {
         const settled = dueReview ? this.ledger.recordDueReview(dueReview, reviewed) : this.ledger.record(task.id, reviewed);
         if (!settled) return;
         judged = settled;
-        if (reviewRole === "goal-review" && verdict.accepted && verdict.finalApproved) {
-          this.#goalReviewedCandidates.add([task.id, work.eventId, current.requirementEventId ?? ""].join(":"));
-        }
       } catch (error) {
         if (error instanceof RoleRunError && error.availability) {
           this.#deferredReviews.set(task.id, work.eventId);
@@ -4867,7 +4890,12 @@ export class CCApplication {
       return decision.action === "close";
     };
     // The Lead owns direct platform delivery, and chooses whether to close the task.
-    if (verdict.finalApproved && !await this.#goalReviewCompletion(judged, traceId)) return;
+    if (verdict.finalApproved && !await this.#goalReviewCompletion(judged, traceId, requirements, () => !!currentResult())) return;
+    if (verdict.finalApproved) {
+      const confirmed = finalReceipts.find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(judged,receipt));
+      if (confirmed && (this.ledger.finishGoalReviewedDelivery(task.id,work.eventId,confirmed.id) ||
+          this.ledger.task(task.id)?.delivery?.receiptId === confirmed.id)) return;
+    }
     if (verdict.finalApproved && nativeFinal) { await nativeFinal(); return; }
     if (source && this.channels.usesPlatformReplies(source.channel) && verdict.finalApproved) return;
     const approvedDelivery: Decision | undefined = verdict.finalApproved ? source
@@ -5017,10 +5045,7 @@ export class CCApplication {
           throw error;
         });
       if (!receipt) return;
-      const after = this.ledger.task(task.id), confirmed = this.ledger.receipt(receipt.id);
-      if (receipt.state === "sent" && after?.phase === "running" && after.candidateEventId === work.eventId &&
-          after.review?.accepted === true && after.review.finalApproved === true && confirmed && deliveryFulfillsRequest(after, confirmed))
-        this.ledger.record(task.id, { kind: "delivered", receiptId: receipt.id });
+      if (receipt.state === "sent") this.ledger.finishGoalReviewedDelivery(task.id, work.eventId, receipt.id);
     } else if (delivery.action === "work" && delivery.instruction) {
       this.#startWork(judged, delivery.instruction, undefined, undefined, traceId,
         undefined, undefined, [], undefined, work.progressRequest, [], {workEventId:work.eventId, requirementEventId: judged.review?.requirementEventId});
