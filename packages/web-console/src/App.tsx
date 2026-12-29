@@ -104,7 +104,7 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
   if (sessionIdentity.csrfToken !== session.csrfToken) {
     resetSessionIdentity({ csrfToken: session.csrfToken, epoch: sessionIdentity.epoch + 1 });
   }
-  const olderChats = useResource<Page<RecentConversation>>(historyOffset ? `/recent-conversations?offset=${historyOffset}&limit=20` : null,10000,{refreshOn:['channels'],quiet:true,paused:settingsOpen});
+  const olderChats = useResource<Page<RecentConversation>>(historyOffset ? `/recent-conversations?offset=${historyOffset}&limit=20` : null,0,{quiet:true,paused:settingsOpen});
   const drawer = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const routerPage = section === 'router' && !id;

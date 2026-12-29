@@ -12,6 +12,10 @@ Keep the shared left navigation and a single reading canvas. In light mode the r
 
 Use the existing neutral settings cards and blue chart. The selected Beijing date controls both the four token totals and the hourly (calendar day) or daily (seven days ending on that date) view. Keep cumulative recorded usage visible independently. Label the usage chart with five readable token values on a shared zero-based Y axis; align gridlines with bar heights and keep the axis fixed during narrow-screen horizontal scrolling. Use a compact date picker, previous/next controls, and Today; no additional refresh button. Date changes must not display another date's data, and unrecorded fields must not be represented as complete usage.
 
+## Console data refresh
+
+Read static configuration, history pages and usage statistics on entry or an explicit change of selection. Active task, channel and schedule lists refresh on their committed resource changes, not unconditionally. Keep the visible execution conversation up to date using one authenticated, scoped change notification stream and ordinary incremental reads; use the existing read fallback when disconnected, and pause covered or background pages. The sidebar needs only running task count and recent conversations, not full overview data. Preserve the user's draft and scroll state when Settings covers a page.
+
 ## Public website
 
 Use the original Night Bot website composition, home layout, orbital moon illustration and white/blue palette from the pinned reference. Adapt only branding, product examples and documentation links to CC Bot. Keep the Night Bot and BoardUI notices. The console is a separate product surface and unchanged.
