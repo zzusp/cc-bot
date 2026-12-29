@@ -458,9 +458,9 @@ function ChannelCardHealth({ item }: { item: Channel }) {
 type AssistanceFallbackSettings = { channelId: string | null; channels: string[]; destinationId?: string };
 const fallbackEndpoint = '/settings/channels/assistance-fallback';
 
-export default function ChannelsPage({ id, initialChannel, onConversationRenamed }: { id?: string; initialChannel?: string; onConversationRenamed: () => void }) {
-  const channels = useResource<{ items: Channel[] }>('/channels', 10000);
-  const conversations = useResource<{ items: Conversation[] }>('/conversations', 5000);
+export default function ChannelsPage({ id, selectedConversation, initialChannel, onConversationRenamed }: { id?: string; selectedConversation?:Conversation; initialChannel?: string; onConversationRenamed: () => void }) {
+  const channels = useResource<{ items: Channel[] }>(id ? null : '/channels', 10000,{refreshOn:['channels','connections'],quiet:true});
+  const conversations = useResource<{ items: Conversation[] }>(id ? null : '/conversations', 10000,{refreshOn:['channels','connections'],quiet:true});
   const currentWeb = useResource<CurrentWebConversation>(id ? null : '/chat-current');
   const fallback = useResource<AssistanceFallbackSettings>(id ? null : fallbackEndpoint);
   const [fallbackOverride,setFallbackOverride] = useState<AssistanceFallbackSettings>();
@@ -493,7 +493,7 @@ export default function ChannelsPage({ id, initialChannel, onConversationRenamed
   });
   const [ingressRequest, setIngressRequest] = useState<ChannelIngressRequest | null>(null);
   const [pendingIngress, setPendingIngress] = useState(() => new Set<string>());
-  const selected = conversations.data?.items.find(item => item.id === id);
+  const selected = selectedConversation;
   const query = useChannelMessages(id);
   const subscriptions = (conversations.data?.items ?? []).filter(item => item.channelId === 'dingtalk' && item.subscriptionState);
   const sharedDingTalk = subscriptions.length ? channels.data?.items.find(item => item.channelId === 'dingtalk' && item.type === 'dingtalk-dws' && !item.conversationType) : undefined;

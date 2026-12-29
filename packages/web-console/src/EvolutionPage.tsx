@@ -55,7 +55,7 @@ export default function EvolutionPage({ route }: { route: URL }) {
   const direction: EvolutionDirection = route.searchParams.get('direction') === 'asc' ? 'asc' : 'desc';
   const sortQuery = `&sort=${sort}&direction=${direction}`;
   const path = `/evolution?kind=${kind}&offset=${offset}&limit=10${sortQuery}`;
-  const query = useResource<Evolution>(path, 300000, {pauseWhenHidden: true, refreshPath: path + '&refresh=1', timeoutMs: EVOLUTION_SNAPSHOT_TIMEOUT_MS});
+  const query = useResource<Evolution>(path, 0, {pauseWhenHidden: true, refreshPath: path + '&refresh=1', timeoutMs: EVOLUTION_SNAPSHOT_TIMEOUT_MS});
   const forbidden = query.error instanceof ApiError && [401, 403].includes(query.error.status);
   const busy = query.error instanceof ApiError && query.error.code === 'EVOLUTION_BUSY';
   const [revoked, setRevoked] = useState(false);

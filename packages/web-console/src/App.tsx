@@ -1,8 +1,8 @@
 import {ReadErrorScope, ReadErrorOutlet} from './components/ReadErrors';
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { RiUser3Line, RiMoreLine, RiBugLine, RiArrowRightLine, RiChat3Line, RiCheckboxCircleLine, RiCloseLine, RiEyeLine, RiEyeOffLine, RiGlobalLine, RiLogoutBoxRLine, RiMenuLine, RiMoonLine, RiSeedlingLine, RiSettings3Line, RiShieldCheckLine, RiSunLine, RiCalendarScheduleLine, RiRouteLine } from '@remixicon/react';
-import { api, errorText, setSession, type ChatSummary, type RecentConversation, type Conversation, type Overview, type Page, type Session, type OperatorSettings } from './api';
-import { navigate, useResource, useRoute } from './hooks';
+import { api, errorText, setSession, type RecentConversation, type Conversation, type CurrentWebConversation, type Page, type Session } from './api';
+import { navigate, useResource, useRoute, ResourcePauseContext } from './hooks';
 import { Badge, Button, EmptyState, IconButton, Logo } from './components/BoardPrimitives';
 import { Loading, Notice } from './components/Shared';
 import ChatPage, { createDrafts, type Drafts } from './ChatPage';
@@ -91,17 +91,10 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
   const channelGroup = section === 'channels' && !id ? route.searchParams.get('channel') : null;
   const isTaskDetail = section === 'tasks' && !!id;
   const isConversation = section === 'chat' || (section === 'channels' && !!id);
-  const settings = useResource<OperatorSettings>('/settings',10000);
-  const inheritedBrand=useAssistantBrand();
-  const {name,icon} = settings.data?.appearance || inheritedBrand;
-  // Reconnecting re-reads settings as well as history. Equal appearance must
-  // not invalidate every transcript consumer through context.
-  const brand = useMemo(() => ({name,icon}), [name,icon]);
-  useEffect(()=>{const refresh=()=>settings.refresh();window.addEventListener('night-settings-updated',refresh);return()=>window.removeEventListener('night-settings-updated',refresh)},[settings.refresh]);
-  const overview = useResource<Overview>('/overview', 5000);
-  const chats = useResource<Page<ChatSummary>>('/chat?offset=0&limit=20', 5000);
-  const recent = useResource<Page<RecentConversation>>('/recent-conversations?offset=0&limit=20', 5000);
-  const conversations = useResource<{items: Conversation[]}>('/conversations', 5000);
+  const brand=useAssistantBrand();
+  const overview = useResource<{running:{total:number}|null}>('/overview?summary=1', 10000, {refreshOn:['tasks'],quiet:true,paused:settingsOpen});
+  const recent = useResource<Page<RecentConversation>>('/recent-conversations?offset=0&limit=20', 10000, {refreshOn:['channels'],quiet:true,paused:settingsOpen});
+  const conversation = useResource<Conversation>(section === 'channels' && id ? `/conversations/${encodeURIComponent(id)}` : null,10000,{refreshOn:['channels','connections'],quiet:true,paused:settingsOpen});
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'light');
   const [logoutError, setLogoutError] = useState<unknown>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
@@ -111,14 +104,16 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
   if (sessionIdentity.csrfToken !== session.csrfToken) {
     resetSessionIdentity({ csrfToken: session.csrfToken, epoch: sessionIdentity.epoch + 1 });
   }
-  const olderChats = useResource<Page<RecentConversation>>(historyOffset ? `/recent-conversations?offset=${historyOffset}&limit=20` : null);
+  const olderChats = useResource<Page<RecentConversation>>(historyOffset ? `/recent-conversations?offset=${historyOffset}&limit=20` : null,10000,{refreshOn:['channels'],quiet:true,paused:settingsOpen});
   const drawer = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const routerPage = section === 'router' && !id;
   const [executionHeaderTools, setExecutionHeaderTools] = useState<HTMLDivElement | null>(null);
   const [taskRailTarget, setTaskRailTarget] = useState<HTMLDivElement | null>(null);
   const currentChats = historyOffset ? olderChats : recent;
-  const title = section === 'tasks' ? id ? '任务详情' : '任务' : section === 'channels' ? id ? conversations.data?.items.find(item => item.id === id)?.name || '渠道会话' : '渠道' : section === 'router' && !id ? 'Router 会话' : section === 'schedules' && !id ? '定时任务' : section === 'feedback' && !id ? '报错反馈' : section === 'settings' && !id ? '设置' : section === 'evolution' && !id ? '自进化' : section === 'chat' ? chats.data?.items.find(item => item.id === id)?.title || '与 Bot 对话' : '页面不存在';
+  const recentTitle = [...recent.data?.items ?? [],...olderChats.data?.items ?? []].find(item=>item.id===id && item.kind===(section==='chat'?'web':'channel'))?.title;
+  const currentWeb = useResource<CurrentWebConversation>(section==='chat' && id && !recentTitle ? '/chat-current' : null,10000,{refreshOn:['channels'],quiet:true,paused:settingsOpen});
+  const title = section === 'tasks' ? id ? '任务详情' : '任务' : section === 'channels' ? id ? conversation.data?.name || recentTitle || '渠道会话' : '渠道' : section === 'router' && !id ? 'Router 会话' : section === 'schedules' && !id ? '定时任务' : section === 'feedback' && !id ? '报错反馈' : section === 'settings' && !id ? '设置' : section === 'evolution' && !id ? '自进化' : section === 'chat' ? recentTitle || (currentWeb.data?.conversationId===id?currentWeb.data?.customName:undefined) || '与 Bot 对话' : '页面不存在';
   useEffect(() => { document.title = `${title} — ${brand.name}`; }, [title,brand.name]);
   const previousPath = useRef(route.pathname);
   useEffect(() => {
@@ -138,7 +133,7 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
     catch (err) { setLogoutError(err); }
     finally { setLogoutBusy(false); }
   };
-  const refresh = () => { overview.refresh(); chats.refresh(); recent.refresh(); conversations.refresh(); olderChats.refresh(); };
+  const refresh = () => { overview.refresh(); recent.refresh(); conversation.refresh(); olderChats.refresh(); currentWeb.refresh(); };
   const navItems = [{ path: 'chat', label: '与 Bot 对话', icon: RiChat3Line }, { path:'router',label:'Router',icon:RiRouteLine }, { path: 'tasks', label: '任务', icon: RiCheckboxCircleLine }, { path: 'schedules', label: '定时任务', icon: RiCalendarScheduleLine }, { path: 'channels', label: '渠道', icon: RiGlobalLine }, { path: 'evolution', label: '自进化', icon: RiSeedlingLine }, {path:'feedback',label:'报错反馈',icon:RiBugLine}];
   const sidebar = (mobile = false) => <>
     <div className="sidebar-brand"><Logo />{mobile && <IconButton label="关闭导航" onClick={() => drawer.current?.close()}><RiCloseLine size={19} /></IconButton>}</div>
@@ -157,21 +152,21 @@ function Workspace({ session, onLogout, drafts }: { session: Session; onLogout: 
 
   return <AssistantBrandContext.Provider value={brand}><div className="app-shell workspace-shell"><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>跳转到主内容</a><aside className="sidebar desktop-sidebar" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{sidebar()}</aside>
     <dialog ref={drawer} className="nav-dialog" aria-label="导航" aria-hidden={settingsOpen||undefined}><div className="sidebar">{sidebar(true)}</div></dialog>
-    <div className="main-frame" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{workspaceHeader}
+    <ResourcePauseContext.Provider value={settingsOpen}><div className="main-frame" inert={settingsOpen} aria-hidden={settingsOpen||undefined}>{workspaceHeader}
       {!!logoutError && <Notice error={logoutError} />}
       <ReadErrorScope key={`${route.pathname}:${sessionIdentity.epoch}`}><div className={`workspace-body${isConversation ? ' conversation-workspace' : ''}`}>{currentChats.error && <Notice read error={currentChats.error} source="/recent-conversations" onRetry={currentChats.refresh}/>}<main id="main-content" tabIndex={-1} className={`main-panel ${isConversation ? 'chat-panel' : section === 'tasks' && id ? 'task-workspace-panel' : section === 'router' && !id ? 'router-workspace-panel' : ''}`}><ReadErrorOutlet/><div className={isConversation ? 'conversation-content' : 'page-content-slot'}><PageBoundary resetKey={route.pathname}>
-        {section === 'chat' ? <ChatPage id={id} drafts={drafts} onAccepted={refresh} /> : section === 'tasks' ? id ? <TaskDetail key={id} id={id} headerTools={executionHeaderTools} railTarget={taskRailTarget} /> : <TaskList route={route} /> : section === 'router' && !id ? <RouterPage key={sessionIdentity.epoch} headerTools={executionHeaderTools} /> : section === 'schedules' && !id ? <SchedulesPage key={sessionIdentity.epoch} route={route} /> : section === 'channels' ? <ChannelsPage key={`${sessionIdentity.epoch}:${channelGroup ?? ''}`} id={id} initialChannel={channelGroup ?? undefined} onConversationRenamed={refresh} /> : section === 'feedback' && !id ? <FeedbackPage key={sessionIdentity.epoch}/> : section === 'evolution' && !id ? <EvolutionPage key={sessionIdentity.epoch} route={route} /> : <EmptyState title="页面不存在" action={<a href="#/chat">返回对话</a>} />}
+        {section === 'chat' ? <ChatPage id={id} drafts={drafts} onAccepted={refresh} /> : section === 'tasks' ? id ? <TaskDetail key={id} id={id} headerTools={executionHeaderTools} railTarget={taskRailTarget} /> : <TaskList route={route} /> : section === 'router' && !id ? <RouterPage key={sessionIdentity.epoch} headerTools={executionHeaderTools} /> : section === 'schedules' && !id ? <SchedulesPage key={sessionIdentity.epoch} route={route} /> : section === 'channels' ? <ChannelsPage key={`${sessionIdentity.epoch}:${channelGroup ?? ''}`} id={id} selectedConversation={conversation.data ?? undefined} initialChannel={channelGroup ?? undefined} onConversationRenamed={refresh} /> : section === 'feedback' && !id ? <FeedbackPage key={sessionIdentity.epoch}/> : section === 'evolution' && !id ? <EvolutionPage key={sessionIdentity.epoch} route={route} /> : <EmptyState title="页面不存在" action={<a href="#/chat">返回对话</a>} />}
       </PageBoundary></div></main>
 
       </div></ReadErrorScope>
     </div>
     {isTaskDetail && <div className="task-rail-slot" ref={setTaskRailTarget} inert={settingsOpen} aria-hidden={settingsOpen || undefined}/>}
-    {settingsOpen&&<SettingsModal key={sessionIdentity.epoch} onClose={closeSettings}/>}
+    </ResourcePauseContext.Provider>{settingsOpen&&<SettingsModal key={sessionIdentity.epoch} onClose={closeSettings}/>}
   </div></AssistantBrandContext.Provider>;
 }
 
 export default function App() {
-  const branding = useResource<import('./components/AssistantBrand').AssistantBrand>('/appearance',10000);
+  const branding = useResource<import('./components/AssistantBrand').AssistantBrand>('/appearance');
   useEffect(()=>{const refresh=()=>branding.refresh();window.addEventListener('night-settings-updated',refresh);return()=>window.removeEventListener('night-settings-updated',refresh)},[branding.refresh]);
   const [session, updateSession] = useState<Session | null>(null);
   const [checking, setChecking] = useState(true);

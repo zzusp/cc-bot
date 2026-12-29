@@ -31,7 +31,7 @@ export function TaskList({ route }: { route: URL }) {
   const state = legacyFilter || taskListFilters.some(([value]) => value === filter) ? filter : '';
   const offset = Math.max(0, Number(route.searchParams.get('offset')) || 0);
   const [search, setSearch] = useState(route.searchParams.get('q') || '');
-  const query = useResource<Page<Task>>(`/tasks?offset=${offset}&limit=10${state ? `&state=${encodeURIComponent(state)}` : ''}`, 5000);
+  const query = useResource<Page<Task>>(`/tasks?offset=${offset}&limit=10${state ? `&state=${encodeURIComponent(state)}` : ''}`, 10000,{refreshOn:['tasks'],quiet:true});
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (query.error) return;

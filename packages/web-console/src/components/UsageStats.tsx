@@ -45,7 +45,7 @@ const moveDate=(date:string,days:number)=>new Date(Date.parse(date+'T00:00:00Z')
 
 export function UsageStats({active}:{active:boolean}) {
  const [selected,setSelected]=useState<string|null>(null),[mode,setMode]=useState<'hourly'|'daily'>('hourly');
- const query=useResource<UsageSummary>(active?(selected?'/usage?date='+encodeURIComponent(selected):'/usage'):null,30000,{pauseWhenHidden:true,quiet:true,timeoutMs:120000});
+ const query=useResource<UsageSummary>(active?(selected?'/usage?date='+encodeURIComponent(selected):'/usage'):null,0,{pauseWhenHidden:true,quiet:true,timeoutMs:120000});
  const data=query.data,today=beijingToday(),date=selected??data?.date??today,earliest=data?.firstDate;
  const choose=(value:string)=>{if(value&&value<=today)setSelected(value===today?null:value);};
  const shift=(direction:number)=>{const next=moveDate(date,direction*(mode==='daily'?7:1));choose(next>today?today:earliest&&next<earliest?earliest:next);};

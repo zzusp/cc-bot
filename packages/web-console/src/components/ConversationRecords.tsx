@@ -11,7 +11,7 @@ export type TaskHistory = Pick<Chat, 'taskIds' | 'taskHistoryStatus' | 'taskSumm
 function ChatExecutionGroup({ endpoint, taskId, metadata }: { endpoint: string; taskId?: string; metadata?: Pick<Task, 'taskId' | 'title' | 'state' | 'updatedAt'> }) {
   const [open, setOpen] = useState(false);
   const [recordsOpen, setRecordsOpen] = useState(false);
-  const summary = useResource<Task>(taskId && open ? `${endpoint}/tasks/${encodeURIComponent(taskId)}` : null, open ? 2500 : 0);
+  const summary = useResource<Task>(taskId && open ? `${endpoint}/tasks/${encodeURIComponent(taskId)}` : null, open ? 10000 : 0,{refreshOn:['tasks'],quiet:true});
   const revoked = summary.error instanceof ApiError && [401,403,404].includes(summary.error.status);
   const [denied, setDenied] = useState(false);
   useEffect(() => { if (revoked) setDenied(true); }, [revoked]);

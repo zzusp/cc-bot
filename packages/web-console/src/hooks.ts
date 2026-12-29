@@ -1,63 +1,100 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
+import { subscribeConsoleChanges } from './consoleChanges';
 
-/** 轮询只有一个在途请求；换路由取消旧读，连续失败三次后等待刷新或网络恢复。 */
-export function useResource<T>(path: string | null, interval = 0, { pauseWhenHidden = false, refreshPath, timeoutMs, quiet = false, refreshKey }: { pauseWhenHidden?: boolean; refreshPath?: string; timeoutMs?: number; quiet?: boolean; refreshKey?: string } = {}) {
+/** Settings overlays leave the underlying page mounted (including drafts) but suspend its reads. */
+export const ResourcePauseContext = createContext(false);
+export const useResourcePaused = () => useContext(ResourcePauseContext);
+
+export function useResource<T>(path: string | null, interval = 0, { pauseWhenHidden = true, refreshPath, timeoutMs, quiet = false, refreshKey, refreshOn, paused: pause = false }: { pauseWhenHidden?: boolean; refreshPath?: string; timeoutMs?: number; quiet?: boolean; refreshKey?: string; refreshOn?: readonly string[]; paused?:boolean } = {}) {
+  const contextPaused = useResourcePaused();
+  const paused = contextPaused || pause;
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [loading, setLoading] = useState(Boolean(path));
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [revision, setRevision] = useState(0);
   const activePath = useRef(path);
   const lastBody = useRef<string | undefined>(undefined);
-  const refreshRequested = useRef(false);
-  const reload = useCallback(() => setRevision(value => value + 1), []);
-  const refresh = useCallback(() => { refreshRequested.current = true; reload(); }, [reload]);
+  const lastReadKey = useRef<string | undefined>(undefined);
+  const request = useRef<(manual?:boolean)=>void>(()=>{});
+  const refresh = useCallback(() => request.current(true), []);
+  const scopeKey = refreshOn?.join(',') ?? '';
   useEffect(() => {
-    if (activePath.current !== path) { setData(null); setUpdatedAt(null); lastBody.current = undefined; activePath.current = path; setError(null); }
-    if (!quiet) setError(null);
-    let requestPath = refreshRequested.current && refreshPath ? refreshPath : path;
-    refreshRequested.current = false;
-    if (!path || pauseWhenHidden && document.visibilityState === 'hidden') { setLoading(false); return; }
+    const update = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+  useEffect(() => {
+    if (activePath.current !== path) { setData(null); setUpdatedAt(null); lastBody.current = undefined; lastReadKey.current = undefined; activePath.current = path; setError(null); }
+    if (!path || paused || pauseWhenHidden && !visible) { setLoading(false); return; }
+    const readKey = JSON.stringify([path,refreshKey]);
+    const scopes = scopeKey.split(',').filter(Boolean);
     let disposed = false, failures = 0, timer: ReturnType<typeof setTimeout> | undefined;
+    let initialReadStarted = false, inFlight = false, queued = false, manualQueued = false, connected = false, receivedReady = false, rejectedAccess = false;
     const controller = new AbortController();
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      if (!disposed) timer = setTimeout(() => {timer=undefined; void read();}, delay);
+    };
+    const trigger = (manual = false) => {
+      const alreadyQueued = queued;
+      queued = true;
+      manualQueued ||= manual;
+      if (!inFlight && (!alreadyQueued || manual)) schedule(manual ? 0 : 100);
+    };
     const read = async () => {
+      if (disposed || inFlight) return;
+      initialReadStarted = true; inFlight = true;
+      const target = manualQueued && refreshPath ? refreshPath : path;
+      queued = false; manualQueued = false;
       if (!quiet || lastBody.current === undefined) setLoading(true);
-      let rejectedAccess = false;
+      rejectedAccess = false;
       try {
-        const target = requestPath ?? path;
-        requestPath = path;
         const value = await api<T>(target, { signal: controller.signal, timeoutMs });
         if (disposed) return;
         const body = quiet ? JSON.stringify(value) : undefined;
         if (!quiet || lastBody.current !== body) {
           setData(value); setUpdatedAt(Date.now()); lastBody.current = body;
         }
+        lastReadKey.current = readKey;
         setError(null); failures = 0;
       } catch (err) {
         if (disposed) return;
-        // A new GET must re-authorize a revoked snapshot; retries cannot flash its old data.
         rejectedAccess = err instanceof ApiError && [401,403,404].includes(err.status);
-        if (rejectedAccess) { setData(null); lastBody.current = undefined; }
+        if (rejectedAccess) { setData(null); lastBody.current = undefined; lastReadKey.current = undefined; }
         setError(err instanceof Error ? err : new Error('REQUEST_FAILED')); failures += 1;
       } finally {
+        inFlight = false;
         if (!disposed) {
           setLoading(false);
-          if (interval && !rejectedAccess) timer = setTimeout(read, interval * 2 ** Math.min(failures, 3));
+          if (queued) schedule(100);
+          else if (interval && !connected && !rejectedAccess) schedule(interval * 2 ** Math.min(failures, 3));
         }
       }
     };
-    void read();
-    return () => { disposed = true; controller.abort(); clearTimeout(timer); };
-  }, [path, interval, revision, pauseWhenHidden, refreshPath, timeoutMs, quiet, refreshKey]);
-  useEffect(() => {
-    const visible = () => { if ((interval || quiet && path) && (document.visibilityState === 'visible' || pauseWhenHidden)) reload(); };
-    const online = () => { if (path) reload(); };
-    document.addEventListener('visibilitychange', visible);
-    window.addEventListener('online', online);
-    return () => { document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', online); };
-  }, [path, interval, reload, pauseWhenHidden, quiet]);
-  // 路由切换的清理间隙不展示上一资源的数据、错误或读取状态。
+    request.current = trigger;
+    const unsubscribe = scopes.length ? subscribeConsoleChanges(event => {
+      if (event.kind === 'ready') {
+        connected = true;
+        clearTimeout(timer);
+        if (receivedReady || initialReadStarted) trigger();
+        if (queued && !inFlight) schedule(100);
+        receivedReady = true;
+      } else if (event.kind === 'disconnected') {
+        receivedReady = true; connected = false;
+        if (!inFlight && !queued && interval && !rejectedAccess) schedule(interval);
+      } else if (event.scopes?.some(scope => scopes.includes(scope))) trigger();
+    }) : undefined;
+    // Static screens read once per path / explicit revision, not on tab focus.
+    if (lastReadKey.current !== readKey || interval || scopes.length) void read();
+    const online = () => { if (interval && !scopes.length) trigger(); };
+    window.addEventListener('online',online);
+    return () => {
+      disposed = true; controller.abort(); clearTimeout(timer);
+      unsubscribe?.(); window.removeEventListener('online',online); request.current = ()=>{};
+    };
+  }, [path, interval, paused, visible, pauseWhenHidden, refreshPath, timeoutMs, quiet, refreshKey, scopeKey]);
   const current = activePath.current === path;
   return { data: current ? data : null, error: current ? error : null, loading: !!path && (!current || loading), updatedAt: current ? updatedAt : null, refresh };
 }

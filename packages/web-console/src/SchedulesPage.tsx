@@ -18,7 +18,7 @@ export default function SchedulesPage({ route }: { route: URL }) {
   const requestedOffset = Number(route.searchParams.get('offset'));
   const offset = Number.isSafeInteger(requestedOffset) && requestedOffset > 0 ? Math.floor(requestedOffset / 20) * 20 : 0;
   const path = `/schedules?state=${selected.value}&offset=${offset}&limit=20`;
-  const query = useResource<Page<ScheduledTask> & { offset: number }>(path, 10000, { pauseWhenHidden: true });
+  const query = useResource<Page<ScheduledTask> & { offset: number }>(path, 10000, { refreshOn:['schedules'],quiet:true });
   const forbidden = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   const [denied, setDenied] = useState(false);
   useEffect(() => { if (forbidden) setDenied(true); }, [forbidden]);
