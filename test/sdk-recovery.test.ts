@@ -154,7 +154,7 @@ test("resident SDK Router distinguishes task closure from provider cancellation 
     await app.poll();
     assert.ok(queriedReceipt,"Router read the historical receipt via actual SQLite");
     assert.equal(ledger.task("fixture-booking")?.phase,"closed");
-    assert.ok(!f.requests.some(req=>JSON.stringify(req.system).includes("You are the independent outward reply reviewer")));
+    assert.ok(!f.requests.some(req=>JSON.stringify(req.system).includes("You are the independent authorization operation reviewer")));
     assert.deepEqual(sent,[{text:final,quote:"request"}]);
   } finally {await app.close();store.close();ledger.close();}
 });
