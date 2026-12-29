@@ -1,7 +1,7 @@
 import { workCompletion } from "../work-result.ts";
 import { nativePeerBodies } from "../native-peer.ts";
 import { createHash } from "node:crypto";
-import { open, readdir, lstat } from "node:fs/promises";
+import { open, readdir, lstat, readFile, watch } from "node:fs/promises";
 import { join } from "node:path";
 import { committedNativeUsage, latestCommittedInput } from "./native-usage.ts";
 import { routerPublicationPrefix } from "../turn.ts";
@@ -79,6 +79,35 @@ export async function nativeTranscriptPath(dataDir: string, sessionId: string) {
     });
     if (f?.isFile()) return path;
   }
+}
+
+// No-query SDK inputs are queued asynchronously and do not emit a replay receipt.
+// The committed native user row, not the host input write, is their receipt.
+export async function waitNativeTranscriptMessage(dataDir: string, sessionId: string, messageId: string, sessionDone: Promise<unknown>) {
+  const path = await nativeTranscriptPath(dataDir, sessionId);
+  if (!path) return false;
+  const controller = new AbortController();
+  void sessionDone.then(() => controller.abort(), () => controller.abort());
+  const recorded = async () => (await readFile(path, "utf8")).split("\n").slice(0, -1).some(line => {
+    if (!line.includes(messageId)) return false;
+    try {
+      const row = JSON.parse(line) as NativeRow;
+      return row.type === "user" && row.uuid === messageId && row.sessionId === sessionId;
+    } catch { return false; }
+  });
+  try {
+    const changes = watch(path, { signal: controller.signal, persistent: false });
+    // Subscribe before reading, so a write between subscription and the check is not lost.
+    const next = changes.next();
+    if (await recorded()) { controller.abort(); await next.catch(() => {}); return true; }
+    for (let change = await next; !change.done; change = await changes.next()) {
+      if (await recorded()) return true;
+    }
+    return false;
+  } catch (error) {
+    if (controller.signal.aborted) return false;
+    throw error;
+  } finally { controller.abort(); }
 }
 
 export async function nativeSessionLastInput(dataDir: string, sessionId: string) {

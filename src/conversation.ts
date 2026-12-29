@@ -4,11 +4,7 @@ import { startSession } from "./runtime.ts";
 import type { SessionOptions } from "./runtime.ts";
 
 async function* messages(readable: Readable): AsyncGenerator<SDKUserMessage> {
-  for await (const packet of readable) {
-    yield packet.message as SDKUserMessage;
-    // The SDK has consumed the input iterator value before requesting the next one.
-    packet.consumed?.();
-  }
+  for await (const message of readable) yield message as SDKUserMessage;
 }
 
 export function buildUserMessage(content: SDKUserMessage["message"]["content"], synthetic = false, uuid?: SDKUserMessage["uuid"], shouldQuery = true): SDKUserMessage {
@@ -26,8 +22,8 @@ export function openConversation(options: Omit<SessionOptions, "input">) {
   parent?.addEventListener("abort", abort, { once: true });
   return {
     session,
-    send(content: SDKUserMessage["message"]["content"], synthetic = false, uuid?: SDKUserMessage["uuid"], shouldQuery = true, consumed?: () => void) {
-      inputs.push({message:buildUserMessage(content, synthetic, uuid, shouldQuery),consumed});
+    send(content: SDKUserMessage["message"]["content"], synthetic = false, uuid?: SDKUserMessage["uuid"], shouldQuery = true) {
+      inputs.push(buildUserMessage(content, synthetic, uuid, shouldQuery));
     },
     finishInput() { inputs.push(null); },
     close() { parent?.removeEventListener("abort", abort); inputs.destroy(); session.close(); }

@@ -5,6 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { type SDKControlGetContextUsageResponse, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { openConversation } from "./conversation.ts";
 import { latestTranscriptEntry } from "./knowledge/history.ts";
+import { waitNativeTranscriptMessage } from "./console/web-sessions.ts";
 import type { SessionOptions } from "./runtime.ts";
 import type { InterruptionReason, WorkMemoryEvidence, WorkPermissionDenial, WorkToolReceipt } from "./ledger/types.ts";
 import { formatTurn, peerThinkingContext } from "./turn.ts";
@@ -728,11 +729,14 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       closeNow();
       await done;
     },
-    appendTranscript(content: string) {
-      if (closed) return Promise.resolve(false);
-      const consumed = Promise.withResolvers<boolean>();
-      handle.send(content, true, randomUUID(), false, () => consumed.resolve(true));
-      return Promise.race([consumed.promise, done.then(() => false, () => false)]);
+    appendTranscript(contents: readonly string[]) {
+      if (closed || !sessionId) return Promise.resolve(false);
+      let last: ReturnType<typeof randomUUID> | undefined;
+      for (const content of contents) {
+        last = randomUUID();
+        handle.send(content, true, last, false);
+      }
+      return last ? waitNativeTranscriptMessage(options.dataDir, sessionId, last, done) : Promise.resolve(true);
     },
     async shadowCompact(upToMessageId: string): Promise<RouterShadowSession> {
       if (options.role !== "router" || !sessionId || !upToMessageId) throw new RoleRunError("shadow-fork-unavailable", undefined, sessionId);

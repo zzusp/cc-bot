@@ -25,9 +25,9 @@ test("native Router reads its actual transcript chain from the dedicated SDK dir
     assert.ok(await successor.latestTranscriptEntry());
     const beforeReplay=await successor.contextUsage();
     const requestsBeforeReplay=f.requests.length;
-    assert.equal(await successor.appendTranscript("Replay delta. "+"long delta abcdefghi ".repeat(3000)),true);
+    assert.equal(await successor.appendTranscript(["Replay delta one. "+"long delta abcdefghi ".repeat(1500), "Replay delta two. "+"other delta abcdefghi ".repeat(1500)]),true);
     const afterReplay=await successor.contextUsage();
-    assert.ok(afterReplay.totalTokens > beforeReplay.totalTokens + 5000, JSON.stringify({before:beforeReplay.totalTokens,after:afterReplay.totalTokens}));
+    assert.ok(afterReplay.totalTokens > beforeReplay.totalTokens + 12000, JSON.stringify({before:beforeReplay.totalTokens,after:afterReplay.totalTokens}));
     assert.equal(f.requests.length,requestsBeforeReplay, "Reading the replayed SDK window is not a model turn");
     const final=await successor.run({objective:"Continue",message:"Next native turn"},()=>{});
     assert.equal(final.sessionId,compacted.sessionId);

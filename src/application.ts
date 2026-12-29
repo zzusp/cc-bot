@@ -3870,7 +3870,7 @@ export class CCApplication {
     const swap = shadow.coordinator.swap(this.#routerId ?? shadow.base, false);
     if (!swap) return;
     const successor = shadow.runner;
-    const replay = swap.deltas.map(delta => successor.appendTranscript(String(delta.payload)));
+    const replay = successor.appendTranscript(swap.deltas.map(delta => String(delta.payload)));
     this.#router = successor;
     this.#routerId = shadow.sessionId;
     writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
@@ -3878,8 +3878,8 @@ export class CCApplication {
     this.#event("router.shadow.swapped", `Router shadow activated: base=${shadow.base}, successor=${shadow.sessionId}, replayed=${swap.deltas.length}`, "router", undefined, Date.now()-shadow.started, { traceId:shadow.traceId, state:"completed" });
     // The successor is already active. Sample its SDK context after replay,
     // without issuing a model turn or delaying admission of foreground work.
-    void Promise.all(replay).then(async consumed => {
-      if (!consumed.every(Boolean) || this.#router !== successor) return;
+    void replay.then(async recorded => {
+      if (!recorded || this.#router !== successor) return;
       const usage = await successor.contextUsage();
       if (this.#router === successor) this.#recordRouterWindow(usage, shadow.traceId);
     }).catch(() => {});
