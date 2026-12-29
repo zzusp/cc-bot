@@ -234,6 +234,7 @@ export async function startConsole({
   return {
     url: "http://" + urlHost + ":" + address.port,
     close() {
+      browser?.close();
       return new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   };

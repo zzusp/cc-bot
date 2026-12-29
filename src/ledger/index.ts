@@ -132,6 +132,15 @@ export class TaskLedger {
       .map(row => bodyOf<Task>(row)!);
   }
 
+  executingTaskCount(isRecovering: (task: Task) => boolean): number {
+    const underway="json_extract(body,'$.phase') IN ('running','queued') AND json_extract(body,'$.followUp') IS NULL";
+    const {total}=this.#db.prepare("SELECT count(*) AS total FROM tasks WHERE "+underway+
+      " AND json_extract(body,'$.phase')='running' AND json_extract(body,'$.interruption') IS NULL").get() as {total:number};
+    const interrupted=this.#db.prepare("SELECT body FROM tasks WHERE "+underway+
+      " AND json_extract(body,'$.interruption') IS NOT NULL").all() as BodyRow[];
+    return total+interrupted.filter(row=>isRecovering(bodyOf<Task>(row)!)).length;
+  }
+
   openSettlements():Task[] {
     const rows=this.#db.prepare("SELECT body FROM tasks WHERE json_extract(body, '$.settlement.state')='open'").all() as BodyRow[];
     return rows.map(row=>bodyOf<Task>(row)!);

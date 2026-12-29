@@ -316,6 +316,12 @@ export class ChannelStore {
     return rows.map(row => ({ channel: row.channel, conversationId: row.conversation_id, updatedAt: row.updated_at }));
   }
 
+  conversationUpdatedAt(channel: string, conversationId?: string): number | undefined {
+    const {where,args} = conversationId === undefined ? {where:"channel = ?",args:[channel]} : this.#scope(channel,conversationId);
+    const row = this.#db.prepare("SELECT max(received_at) AS updated_at FROM channel_inbox WHERE "+where).get(...args) as {updated_at:number|null};
+    return row.updated_at ?? undefined;
+  }
+
   conversationAnchor(channel: string, conversationId: string): { messageId: string; sequence: number } | undefined {
     const scope = this.#scope(channel,conversationId);
     return this.#db.prepare(`SELECT sequence, message_id AS messageId FROM channel_inbox AS inbox

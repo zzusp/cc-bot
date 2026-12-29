@@ -13,6 +13,7 @@ import { reviewMemory } from "./knowledge/review.ts";
 import { SkillUsageStore } from "./knowledge/skill-usage.ts";
 import { MemoryUsageStore } from "./knowledge/memory-usage.ts";
 import { startConsole } from "./console/index.ts";
+import { openConsoleChanges } from "./console/changes.ts";
 import { consoleAssets } from "./console/web.ts";
 import { createWorkLog } from "./console/work-log.ts";
 import { createWebAPI, createWebChannel } from "./console/web-api.ts";
@@ -107,9 +108,13 @@ export async function startService(options: ServiceOptions) {
   });
   await app.startRouter().catch(() => {}); // Bring up the resident before channel polling; the service tick retries a disconnected session.
   const usageHistory = hasLegacyAssets ? new NativeUsageHistory(dataDir) : undefined;
+  const legacy = hasLegacyAssets && eventHistory ? createWebAPI({ app, channels, ledger, knowledge, history: eventHistory, options, adapters, dataDir, workspace, workLog, modelSettings, usageHistory }) : undefined;
+  let changes: ReturnType<typeof openConsoleChanges> | undefined;
+  if (legacy) try { changes=openConsoleChanges(dataDir,legacy.changeState); }
+  catch { console.error("Console change notifications unavailable; existing read API remains available"); }
   const web = options.console && eventHistory && await startConsole({
     ...options.console, snapshot: () => app.snapshot(),
-    legacy: hasLegacyAssets ? createWebAPI({ app, channels, ledger, knowledge, history: eventHistory, options, adapters, dataDir, workspace, workLog, modelSettings, usageHistory }) : undefined,
+    legacy: legacy ? {...legacy,changes} : undefined,
     history: (before, _, traceId) => eventHistory.page(before, traceId),
     reviews: (taskId, before, limit) => ledger.reviewHistory(taskId, before, limit)
   });
@@ -256,6 +261,7 @@ export async function startService(options: ServiceOptions) {
       await app.waitForWork();
       await app.close();
       await web?.close();
+      changes?.close();
       await usageHistory?.idle().catch(() => {});
       chatgptAuth.close();
       await chatgptBridge.close();

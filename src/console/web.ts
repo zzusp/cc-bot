@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { lstat, readdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ChangeListener } from "./changes.ts";
 
 export const consoleAssets = new URL("../../packages/web-console/dist/", import.meta.url);
 const cookie = "cc_console";
@@ -39,8 +40,10 @@ async function jsonBody(req: IncomingMessage) {
   return parsed as Record<string, unknown>;
 }
 
-export async function openLegacyConsole(directory: URL, { token, api, appearance, operatorName = "Operator" }: {
+export async function openLegacyConsole(directory: URL, { token, api, appearance, operatorName = "Operator", changes, sessionTtlSeconds = ttl }: {
   token?: string; api: WebAPI; appearance: () => Promise<unknown>; operatorName?: string;
+  changes?: {subscribe(listener: ChangeListener): () => void};
+  sessionTtlSeconds?: number;
 }) {
   const index = await readFile(new URL("index.html", directory), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
@@ -59,7 +62,12 @@ export async function openLegacyConsole(directory: URL, { token, api, appearance
   const cookieText = (secret: string, age: number, https: boolean) =>
     [cookie + "=" + secret, "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=" + age, ...(https ? ["Secure"] : [])].join("; ");
   const logins = new Map<string, number[]>();
-  return async (req: IncomingMessage, res: ServerResponse, url: URL, base: string): Promise<boolean> => {
+  const streams = new Map<string, Set<() => void>>();
+  function closeSession(id: string) {
+    sessions.delete(id);
+    for (const end of streams.get(id) ?? []) end();
+  }
+  const handler = async (req: IncomingMessage, res: ServerResponse, url: URL, base: string): Promise<boolean> => {
     const { pathname: path } = url, method = req.method ?? "GET";
     const read = method === "GET" || method === "HEAD";
     const deliver = (value: unknown, status = 200) => {
@@ -84,10 +92,10 @@ export async function openLegacyConsole(directory: URL, { token, api, appearance
     const authenticated = session && session.expiration > now ? session : undefined;
     function openSession() {
       const id = randomBytes(24).toString("base64url");
-      const current = { csrfToken: randomBytes(24).toString("base64url"), expiration: now + ttl * 1000 };
-      for (const [key, value] of sessions) if (value.expiration <= now) sessions.delete(key);
+      const current = { csrfToken: randomBytes(24).toString("base64url"), expiration: now + sessionTtlSeconds * 1000 };
+      for (const [key, value] of sessions) if (value.expiration <= now) closeSession(key);
       sessions.set(id, current);
-      res.setHeader("Set-Cookie", cookieText(id, ttl, secure));
+      res.setHeader("Set-Cookie", cookieText(id, sessionTtlSeconds, secure));
       return current;
     }
     const claims = (s: BrowserSession) => ({ authenticated: true, csrfToken: s.csrfToken, operator: { name: operatorName }, channelId: "web" });
@@ -104,16 +112,45 @@ export async function openLegacyConsole(directory: URL, { token, api, appearance
           logins.set(ip, [...prior, now]); return deliver({ error: "AUTH_REQUIRED" }, 401);
         }
         logins.delete(ip);
-        if (authId) sessions.delete(authId);
+        if (authId) closeSession(authId);
         return deliver(claims(openSession()));
       }
       if (read && path === "/api/session") return authenticated ? deliver(claims(authenticated))
         : deliver({ error: "AUTH_REQUIRED" }, 401);
       if (!authenticated) return deliver({ error: "AUTH_REQUIRED" }, 401);
+      if (path === "/api/changes" && method === "GET" && changes) {
+        const id = authId!;
+        const subscribers = streams.get(id) ?? new Set<() => void>();
+        streams.set(id, subscribers);
+        let ended = false, unsubscribe: (() => void) | undefined;
+        let heartbeat: ReturnType<typeof setInterval> | undefined, expiry: ReturnType<typeof setTimeout> | undefined;
+        const end = () => {
+          if (ended) return;
+          ended = true; clearInterval(heartbeat); clearTimeout(expiry); unsubscribe?.();
+          subscribers.delete(end); if (!subscribers.size) streams.delete(id);
+          if (!res.writableEnded) res.end();
+        };
+        const send = (event: string, data: unknown) => {
+          if (ended) return;
+          // A slow/disconnected client reconnects and rereads the current
+          // resource rather than buffering an unbounded notification queue.
+          if (!res.write("event: "+event+"\ndata: "+JSON.stringify(data)+"\n\n")) end();
+        };
+        unsubscribe = changes.subscribe(scopes => send("change", {scopes}));
+        subscribers.add(end);
+        res.once("close", end);
+        res.writeHead(200, {"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"private, no-cache, no-store","X-Accel-Buffering":"no","Connection":"keep-alive"});
+        send("ready", {});
+        if (!ended) {
+          heartbeat = setInterval(()=>send("heartbeat", {}),5000);
+          expiry = setTimeout(()=>closeSession(id),authenticated.expiration-now);
+        }
+        return true;
+      }
       if (!read && !credentialsEqual(req.headers["x-csrf-token"] as string ?? "", authenticated.csrfToken))
         return deliver({ error: "CSRF_INVALID" }, 403);
       if (path === "/api/logout" && method === "POST") {
-        sessions.delete(authId!);
+        closeSession(authId!);
         res.setHeader("Set-Cookie", cookieText("", 0, secure));
         return deliver({ ok: true });
       }
@@ -125,6 +162,7 @@ export async function openLegacyConsole(directory: URL, { token, api, appearance
       return deliver({ error: "CC_CONSOLE_READ_FAILED" }, 503);
     }
   };
+  return Object.assign(handler,{close(){ for (const id of [...streams.keys()]) closeSession(id); }});
 }
 
 

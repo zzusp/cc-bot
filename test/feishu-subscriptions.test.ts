@@ -345,6 +345,8 @@ test("Feishu direct search checks all pages and authorizes only the selected per
   assert.deepEqual(adapter.roomIds,["oc_real"]);
   const original=JSON.stringify(["feishu","ou_one"]);
   assert.equal((await card(request,"contact") as {destinationId?:string}).destinationId,original);
+  const initialRoom=(await request("GET","/conversations") as {items:unknown[]}).items[0];
+  assert.deepEqual(await request("GET","/conversations/"+encodeURIComponent(original)),initialRoom);
   await request("GET","/conversations/"+encodeURIComponent(original)+"/messages");
   const listed=await request("POST","/channels/feishu/deliveries/query",{conversationId:"ou_one"}) as {items:{id:string}[]};
   assert.equal(listed.items[0]?.id,"first");
@@ -354,7 +356,9 @@ test("Feishu direct search checks all pages and authorizes only the selected per
     message:{chat_type:"p2p",chat_id:"oc_real",message_id:"om_reply",parent_id:"om_first",content:'{"text":"在的"}'}
   },message=>{channels.receive(message);});
   assert.equal(channels.nextBatch(1)[0]?.message.conversationId,"oc_real");
-  assert.equal((await request("GET","/conversations") as {items:unknown[]}).items.length,1);
+  const updatedRooms=(await request("GET","/conversations") as {items:unknown[]}).items;
+  assert.equal(updatedRooms.length,1);
+  assert.deepEqual(await request("GET","/conversations/"+encodeURIComponent(original)),updatedRooms[0]);
   await open(request,false);
   assert.equal(await lookup(),undefined);
   assert.equal((await channels.send({...intent,id:"another"})).state,"failed");
