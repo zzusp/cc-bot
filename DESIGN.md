@@ -10,7 +10,7 @@ Keep the shared left navigation and a single reading canvas. In light mode the r
 
 ## Usage statistics
 
-Use the existing neutral settings cards and blue chart. The selected Beijing date controls both the four token totals and the hourly (calendar day) or daily (seven days ending on that date) view. Keep cumulative recorded usage visible independently. Use a compact date picker, previous/next controls, and Today; no additional refresh button. Date changes must not display another date's data, and unrecorded fields must not be represented as complete usage.
+Use the existing neutral settings cards and blue chart. The selected Beijing date controls both the four token totals and the hourly (calendar day) or daily (seven days ending on that date) view. Keep cumulative recorded usage visible independently. Label the usage chart with five readable token values on a shared zero-based Y axis; align gridlines with bar heights and keep the axis fixed during narrow-screen horizontal scrolling. Use a compact date picker, previous/next controls, and Today; no additional refresh button. Date changes must not display another date's data, and unrecorded fields must not be represented as complete usage.
 
 ## Public website
 

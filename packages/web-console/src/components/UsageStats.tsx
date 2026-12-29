@@ -1,4 +1,5 @@
-import {useState} from 'react';
+import {useRef,useState} from 'react';
+import {usageChartScale,usageTickLabel} from '../usage-chart-scale';
 import {RiArrowLeftSLine,RiArrowRightSLine} from '@remixicon/react';
 import {IconButton} from './BoardPrimitives';
 import {UsageDatePicker} from './UsageDatePicker';
@@ -18,15 +19,27 @@ const tooltipLabel=(at:string,mode:'hourly'|'daily')=>mode==='hourly'?`${at.slic
 const showAxisLabel=(index:number,mode:'hourly'|'daily')=>mode==='daily'||index%2===1;
 
 function UsageChart({data,mode}:{data:{at:string;tokens:number}[];mode:'hourly'|'daily'}){
- const max=Math.max(1,...data.map(item=>item.tokens));
- const [hoveredAt,setHoveredAt]=useState<string|null>(null);
- const hovered=data.find(item=>item.at===hoveredAt);
- const hoveredIndex=hovered?data.indexOf(hovered):-1;
- return <div className="usage-chart" aria-label={mode==='hourly'?'\u5c0f\u65f6\u7528\u91cf':'\u6bcf\u65e5\u7528\u91cf'}>
-  {data.length?<><div className="usage-chart-plot">{data.map(item=><div className="usage-chart-column" key={item.at} tabIndex={0} aria-label={`${tooltipLabel(item.at,mode)}，${formatFull(item.tokens)} tokens`} onMouseEnter={()=>setHoveredAt(item.at)} onMouseLeave={()=>setHoveredAt(null)} onFocus={()=>setHoveredAt(item.at)} onBlur={()=>setHoveredAt(null)}><div className="usage-chart-bar-wrap"><div className="usage-chart-bar" style={{height:`${item.tokens===0?0:Math.max(2,item.tokens/max*100)}%`}}/></div><span className={showAxisLabel(data.indexOf(item),mode)?undefined:'is-label-hidden'}>{label(item.at,mode)}</span></div>)}</div>{hovered&&<div className="usage-chart-tooltip" role="tooltip" style={{left:`clamp(84px,${(hoveredIndex+.5)/data.length*100}%,calc(100% - 84px))`}}><strong>{tooltipLabel(hovered.at,mode)}</strong><span><i/>Tokens <b>{formatFull(hovered.tokens)}</b></span></div>}</>:<span className="usage-chart-empty">\u6682\u65e0\u6570\u636e</span>}
+ const {max,ticks}=usageChartScale(data.map(item=>item.tokens));
+ const chart=useRef<HTMLDivElement>(null);
+ const [hover,setHover]=useState<{at:string;x:number}|null>(null);
+ const hovered=data.find(item=>item.at===hover?.at);
+ const showHover=(at:string,element:HTMLElement)=>{
+  const box=element.getBoundingClientRect(),frame=chart.current?.getBoundingClientRect();
+  if(frame)setHover({at,x:box.left+box.width/2-frame.left});
+ };
+ return <div className="usage-chart" ref={chart} aria-label={mode==='hourly'?'小时用量':'每日用量'}>
+  {data.length?<>
+   <div className="usage-chart-axis" aria-hidden="true">{ticks.map((tick,index)=><span key={tick} style={{top:`${index*25}%`}}>{usageTickLabel(tick)}</span>)}</div>
+   <div className="usage-chart-scroll" onScroll={()=>setHover(null)}>
+    <div className={`usage-chart-plot usage-chart-plot-${mode}`}>
+     <div className="usage-chart-gridlines" aria-hidden="true">{ticks.map(tick=><i key={tick}/>)}</div>
+     {data.map((item,index)=><div className="usage-chart-column" key={item.at} tabIndex={0} aria-label={`${tooltipLabel(item.at,mode)}：${formatFull(item.tokens)} tokens`} onMouseEnter={e=>showHover(item.at,e.currentTarget)} onMouseLeave={()=>setHover(null)} onFocus={e=>showHover(item.at,e.currentTarget)} onBlur={()=>setHover(null)}><div className="usage-chart-bar-wrap"><div className="usage-chart-bar" style={{height:`${item.tokens/max*100}%`}}/></div><span className={showAxisLabel(index,mode)?undefined:'is-label-hidden'}>{label(item.at,mode)}</span></div>)}
+    </div>
+   </div>
+   {hovered&&hover&&<div className="usage-chart-tooltip" role="tooltip" style={{left:`clamp(100px,${hover.x}px,calc(100% - 100px))`}}><strong>{tooltipLabel(hovered.at,mode)}</strong><span><i/>Tokens <b>{formatFull(hovered.tokens)}</b></span></div>}
+  </>:<span className="usage-chart-empty">暂无数据</span>}
  </div>;
 }
-
 const beijingToday=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10);
 const moveDate=(date:string,days:number)=>new Date(Date.parse(date+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
 
