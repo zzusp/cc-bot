@@ -583,7 +583,8 @@ function authorizationConfirmationText(challenge:AuthorizationHandoff) {
             ? "本次登录授权链接：" + challenge.verificationUrl + "。本次客户端给出的短码是 " + challenge.userCode + "。请先和发起登录的客户端核对同一个码；如果是在任务页发起的，核对该次工具的原始输出，不能只凭这条消息确认。确认完回这条消息，不用发回短码。"
             : "请打开 " + challenge.verificationUrl + "，用本人账号核对短码 " + challenge.userCode + " 并确认。确认后回这条消息告诉我一声，不用把短码发回来。";
 }
-type NativeAssistanceHandoff = { destinationRoute: string; disposition: Decision; text: string; candidate: string; evidence?: string; operation?: OperationCheckpoint; reviewSession?: string; reason?: string };
+type AssistanceTarget = Omit<AssistanceRecipient,"recipientId"> & {recipientId?:string};
+type NativeAssistanceHandoff = { resolvedRecipient?:AssistanceTarget; destinationRoute: string; disposition: Decision; text: string; candidate: string; evidence?: string; operation?: OperationCheckpoint; reviewSession?: string; reason?: string };
 type NativeDispatchOutcome = void | string;
 type NativeDispatch = {operation:string; channelDelivery:boolean; processed:Promise<NativeDispatchOutcome>; submitted:()=>void};
 type NativeReport = { route: string; text: string; replyTo?: string; mentions?: string[]; deliveryTarget?: DeliveryTarget; final?: true; artifact?: WorkArtifact; commitments?: ReplyCommitments };
@@ -2286,7 +2287,7 @@ export class CCApplication {
         try {
           const reply=await this.#reviewLeadProgressInTurn(task,entry,source,traceId,requestReference(entry),decision.action==="task_verify",incoming);
           if (!this.channels.store.currentControlSource(entry.sequence)) return;
-          await this.#reply(reply.destination,reply.text,operation+":reply",task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,reply.destination),task,false,undefined,reply.commitments);
+          await this.#reply(reply.destination,{text:reply.text,replyTo:reply.replyTo,mentions:reply.mentions},operation+":reply",task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,reply.destination),task,false,undefined,reply.commitments);
           this.channels.acknowledge([entry.sequence]);
         } catch(error) {if(this.#available() && signal.signal.reason!==unusedNativeInquiry)this.#recordSourceFailure([entry],error,"work");}
       },true);
@@ -3031,7 +3032,7 @@ export class CCApplication {
       if (!packet) {
         const extracted=config.extract(lead);
         if (!extracted) return {lead,approvedText:undefined,commitments:undefined};
-        return {lead,approvedText:extracted.text,destination:source,replyTo:extracted.replyTo,mentions:extracted.mentions,commitments:undefined};
+        throw new RoleRunError("native-lead-router-handoff-missing");
       }
       const {text,route,replyTo,mentions,deliveryTarget,commitments}=JSON.parse(packet.slice(dispatch.target.reference.length+1)) as {text:string;route:string;replyTo?:string;mentions?:string[];deliveryTarget?:DeliveryTarget;commitments?:ReplyCommitments};
       const targetRoute=deliveryTarget?.conversationId ?? route;
@@ -3521,7 +3522,7 @@ export class CCApplication {
             }});
           const disposition=checked.lead.output as LeadMessage|undefined;
           output=checked.approvedText!==undefined ? {...disposition,
-            kind:disposition?.kind ?? "status",action:"reply",text:checked.approvedText,replyRoute:checked.destination?.conversationId,replyTo:disposition?.replyTo,mentions:disposition?.mentions,commitments:checked.commitments} : disposition;
+            kind:disposition?.kind ?? "status",action:"reply",text:checked.approvedText,replyRoute:checked.destination?.conversationId,replyTo:checked.replyTo,mentions:checked.mentions,commitments:checked.commitments} : disposition;
           replyReviewed=checked.approvedText!==undefined;
         } else output=(await this.#role("work",turn,{taskId,traceId,resume:task.sessions.work,readOnlyProgress:true,readTaskEvidence:true,schema:leadMessageSchema,guidance})).output;
         if (!output || typeof output !== "object") throw new Error("The Lead did not classify the message.");
@@ -3609,13 +3610,13 @@ export class CCApplication {
   }
 
   async #assist(task: Task, source: SourceRef, request: Assistance, operation: string, traceId?: string, renewedFrom?: SourceRef, handoff?: AuthorizationHandoff, fromLead = false,
-    replacing?: Extract<DueNotice,{kind:"follow-up"}>, approvedAsk?: string, destinationRoute?: string, authorizationSource?:WorkProgressRequest) {
+    replacing?: Extract<DueNotice,{kind:"follow-up"}>, approvedAsk?: string, destinationRoute?: string, authorizationSource?:WorkProgressRequest, resolvedRecipient?:AssistanceTarget) {
     void authorizationSource;
     const { ownerRef, text, replyTo, nextStep, checkAt } = request;
     // Provider challenges are Bot operations. Recipient selection must come
     // from the current Router/Lead decision or the configured fallback, never
     // from the operation initiator or a legacy authorization marker.
-    const target = await this.#resolveAssistanceRecipient(task, source, request, destinationRoute);
+    const target = resolvedRecipient ?? await this.#resolveAssistanceRecipient(task, source, request, destinationRoute);
     if (!target) return "route-unavailable" as const;
     const existing = this.ledger.receipt(operation);
     const { channel, conversationId, recipientId } = target;
@@ -4319,7 +4320,7 @@ export class CCApplication {
             const result=await this.#assist(latest, latest.source, request, operation, traceId,
               undefined, challenge, true, undefined, challenge
                 ? approval.text + "\n\n" + authorizationConfirmationText(challenge)
-                : approval.text, approval.destinationRoute, challenge ? responseRequest : undefined);
+                : approval.text, approval.destinationRoute, challenge ? responseRequest : undefined, approval.resolvedRecipient);
             if(result==="route-unavailable") unavailableAssistance.add(operation);
             return result;
           });
@@ -4735,6 +4736,13 @@ export class CCApplication {
     const reviewId = verdict.eventId ?? work.eventId + ":legacy-review:" + verdict.at;
     const handoff: PeerHandoff = { taskId: task.id, sessionId: verdict.sessionId, from: verdict.role ?? "review" };
     if (!verdict.accepted) {
+      if (verdict.role === "goal-review" && !this.#options.run) {
+        // The existing ledger recovery wakes the original Lead with this real verdict.
+        // A rejected goal is not a failed native assignment or an unknown operation effect.
+        if (currentResult(true)) this.ledger.record(task.id,{kind:"interrupted",reason:"goal-review-rejected",
+          detail:verdict.reason ?? "Goal Review rejected the proposed task result."});
+        return;
+      }
       if (judged.operationGoal && work.operation?.stage === "not-started") {
         const events = this.ledger.events(task.id);
         const stalledRuns = new Set(events.flatMap(e => e.kind === "work-complete" && e.operation?.stage === "not-started" &&
@@ -5619,14 +5627,18 @@ export class CCApplication {
               const operation=operationCheckpoint(reply.operation,receipts);
               if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && !operation?.authorization)
                 return {decision:"block",reason:"The authorization checkpoint does not match observed provider output."};
-              let reviewSession:string|undefined;
+              let reviewSession:string|undefined, resolvedRecipient:AssistanceTarget|undefined;
               if (operation?.authorization) {
                 const task=this.ledger.task(nativeIntent.taskId);
-                if (!task) return {decision:"block",reason:"Task is unavailable."};
+                if (!task?.source) return {decision:"block",reason:"Task source is unavailable."};
+                const request={...disposition.assistance,privateOnly:true};
+                resolvedRecipient=await this.#resolveAssistanceRecipient(task,task.source,request,route);
+                if (!resolvedRecipient) return {decision:"block",reason:"The official confirmation recipient could not be resolved to a private channel."};
+                disposition.assistance=request;
                 const verdict=await this.#role("review",{
                   task:task.id,objective:"Review the official account confirmation action and its observed provider evidence, not message wording.",
                   message:"Confirm that the selected recipient and official operation are appropriate for this request.",
-                  currentFacts:[task.title, ...this.#linkedTaskHistory(task), JSON.stringify({recipient:disposition.assistance.recipientName ?? disposition.assistance.recipientRef ?? "configured fallback",route,checkpoint:operationSummary(operation),evidence:receipts.find(r=>r.id===operation.receiptId)?.deviceChallenge})]
+                  currentFacts:[task.title, ...this.#linkedTaskHistory(task), JSON.stringify({recipient:disposition.assistance.recipientName ?? disposition.assistance.recipientRef ?? "configured fallback",resolvedRecipient,route,checkpoint:operationSummary(operation),evidence:receipts.find(r=>r.id===operation.receiptId)?.deviceChallenge})]
                 },{taskId:task.id,traceId:input.traceId,reviewScope:"outward",schema:outboundCheckpointSchema,
                   guidance:"Judge the actual authorization handoff and recipient. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is pending."});
                 const decision=verdict.output as {accepted?:boolean;authorizationHandoffApproved?:boolean;reason?:string};
@@ -5635,7 +5647,7 @@ export class CCApplication {
                 reviewSession=verdict.sessionId;
                 nativeIntent.operationReceipts=mergeOperationReceipts(nativeIntent.operationReceipts,receipts);
               }
-              approval={destinationRoute:route,disposition,text,candidate:text,operation,reviewSession};
+              approval={destinationRoute:route,disposition,text,candidate:text,operation,reviewSession,resolvedRecipient};
               // Never forward the private challenge to Router's transcript.
               if (reply.operation) {
                 const {operation:_private,...outward}=reply;
