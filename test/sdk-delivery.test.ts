@@ -404,6 +404,7 @@ test("Router continues an open task through native foreground compaction and ser
     assert.equal(service.ledger.task(task)?.followUp?.plan.nextStep, next);
     assert.deepEqual(delivered, ["Old work acknowledged.", "Handoff noted.", next + ".", next + " using fixture-new-contact."]);
 
+    assert.ok(!service.app.snapshot().events.some(event => event.kind.startsWith("router.shadow.")), "disabled background compaction must leave foreground SDK compaction in control");
     const summarizing = f.requests.filter(isSummary);
     assert.equal(summarizing.length, 1);
     const after = f.requests.slice(f.requests.indexOf(summarizing[0]) + 1)

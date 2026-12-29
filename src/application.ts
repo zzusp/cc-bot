@@ -3774,7 +3774,7 @@ export class CCApplication {
   }
 
   async #startRouterShadow(sessionId: string, runner: ReturnType<typeof openRoleRunner>, resultUsage?: RoleResult["contextUsage"]) {
-    if (this.#routerShadow || this.#router !== runner) return;
+    if (!this.#options.shadowRouterCompaction || this.#routerShadow || this.#router !== runner) return;
     // Read the post-turn SDK usage rather than the provider-native auto-compact waterline.
     const usage = await runner.contextUsage().catch(() => resultUsage);
     if (this.#routerShadow || this.#router !== runner) return;
