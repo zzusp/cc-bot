@@ -156,8 +156,6 @@ export interface ChannelAdapter {
   status?(receipt: DeliveryReceipt, signal?: AbortSignal): Promise<DeliveryReceipt>;
   recall?(receipt: DeliveryReceipt): Promise<DeliveryReceipt>;
   readMessage?(source: Omit<ReceiveResource, "attachment">): Promise<InboundMessage | undefined>;
-  /** Optional description of an existing read-only channel lookup available to Contact. */
-  contactLookupGuidance?: string;
   resolveDirectAssistanceRecipient?(name: string, signal?: AbortSignal, observedPeerId?: string): Promise<AssistanceRecipient | undefined>;
   privateRecipient?(recipientId: string, preferredConversationId: string): AssistanceRecipient | undefined;
   history?(conversationId: string, from: number, to: number, signal?: AbortSignal): Promise<InboundMessage[]>;

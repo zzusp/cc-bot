@@ -281,7 +281,6 @@ function projectScopedFallback(envelope: Record<string, unknown>, subscription: 
 
 export class DingTalkChannel implements ChannelAdapter {
   readonly id: string;
-  readonly contactLookupGuidance = "Read-only person and private conversation lookup through the configured official DWS client. Use CC_DINGTALK_BINARY as its executable (it may be outside PATH; default dws), and CC_DINGTALK_PROFILE with --profile when set. Run contact +search-user --query <name> followed by chat +conversation-info --open-dingtalk-id <returned openDingTalkId> -f json. Use the actual singleChat and openConversationId fields from the conversation result and the matching provider recipient ID.";
   readonly #transport: DingTalkTransport;
   readonly #self: string;
   readonly #groups: Set<string>;

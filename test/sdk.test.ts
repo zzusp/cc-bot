@@ -28,40 +28,6 @@ test("temporary Contact role is read-only and returns a route without peer tools
   assert.ok(!options.allowedTools?.includes("SendMessage"));
   assert.ok(!options.allowedTools?.includes("Agent"));
   assert.match(JSON.stringify(options.systemPrompt), /temporary Contact session/);
-  const prompt=JSON.stringify(options.systemPrompt);
-  assert.match(prompt,/actual lookup capability of a currently configured channel/);
-  assert.match(prompt,/contact profiles, memory and history only help identify the person/i);
-  assert.match(prompt,/prefer tools already known to work in the current environment/);
-  assert.match(prompt,/Node.js is available for JSON processing if needed/);
-  assert.doesNotMatch(prompt,/CC_DINGTALK_BINARY|conversation-info --open-dingtalk-id|official DWS client/);
-
-});
-
-test("native Contact only gets provider-specific lookup instructions for configured channels", {timeout:30000},async t=>{
-  const {ChannelGateway,ChannelStore,DingTalkChannel}=await import("../src/channels/index.ts");
-  let configured=false;
-  const f=await fixture(t,body=>{
-    const system=JSON.stringify(body.system);
-    assert.match(system,/Use fixture channel directory read command/);
-    if(configured){
-      assert.match(system,/Channel current-provider: Read-only person and private conversation lookup/);
-      assert.match(system,/CC_DINGTALK_BINARY/);
-      assert.match(system,/chat \+conversation-info --open-dingtalk-id/);
-    }else assert.doesNotMatch(system,/CC_DINGTALK_BINARY|conversation-info --open-dingtalk-id|official DWS client/);
-    return {type:"text",text:"Lookup capability read."};
-  });
-  const store=new ChannelStore(":memory:");
-  try{
-    for(configured of [false,true]){
-      const gateway=new ChannelGateway({store,adapters:[
-        {id:"fixture-directory",contactLookupGuidance:"Use fixture channel directory read command."},
-        ...(configured?[new DingTalkChannel({id:"current-provider",selfSenderId:"fixture"})]:[])
-      ]});
-      for await(const e of startSession({...f,role:"contact",input:"Inspect the configured lookup capabilities.",guidance:gateway.contactLookupGuidance().join("\n")}))
-        if(e.type==="result") assert.equal(e.subtype,"success");
-    }
-    assert.equal(f.requests.length,2);
-  }finally{store.close();}
 });
 
 test("native peer receipt timeout starts after SendMessage submission", { timeout: 10000 }, async t => {

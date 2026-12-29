@@ -31,8 +31,6 @@ CC Bot 把“渠道”和“会话”分开理解：
 
 渠道适配器实现 src/channels/types.ts 中的 ChannelAdapter 接口。
 
-若渠道已有能在 Contact 会话内调用的只读人员/会话检索能力，可用可选的 `contactLookupGuidance` 文本说明当前配置的使用方式与返回地址字段；也可由现有渠道 Skill 提供。只有已配置适配器的说明交给 Contact，不在通用角色提示中绑定具体渠道或另建查询工具。
-
 ### 3.1 会话地址
 
     type Destination = {
