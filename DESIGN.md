@@ -18,4 +18,4 @@ Read static configuration, history pages and usage statistics on entry or an exp
 
 ## Public website
 
-Use the original Night Bot website composition, home layout, orbital moon illustration and white/blue palette from the pinned reference. Adapt only branding, product examples and documentation links to CC Bot. Keep the Night Bot and BoardUI notices. The console is a separate product surface and unchanged.
+Keep the established website composition, home layout and white/blue palette. Use the CC Bot neural-connection mark in the navigation, home illustration, favicon and documentation. The canonical artwork is the supplied original SVG, with black, white or cobalt-blue presentation chosen for the background; do not redraw or stretch the mark. Keep the Night Bot and BoardUI notices. On the console use the same project identity without overriding explicitly configured assistant names or icons. See [brand assets](docs/brand.md).

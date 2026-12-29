@@ -20,7 +20,8 @@
 body { font-size: 16px; }
 html { scrollbar-gutter: stable; }
 .VPNavBarTitle .title { font-family: var(--nb-display-font); letter-spacing: -.025em; font-size: 20px; }
-.VPNavBarTitle .logo { width: 30px; height: 30px; }
+.VPNavBarTitle .logo { width: 136px; height: auto; margin-right: 0; }
+.dark .nb-theme-mark { filter: brightness(0) invert(1); }
 .VPHome { margin-bottom: 64px !important; }
 .vp-doc { line-height: 1.85; }
 .vp-doc h1 { line-height: 1.45; }
@@ -90,7 +91,8 @@ html { scrollbar-gutter: stable; }
 .VPDoc .nb-prompt-examples { padding: 18px; margin: 20px 0 24px; background: var(--board-panel); border: 1px solid var(--board-border); border-radius: 16px; }
 .nb-example-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; font-size: 12px; font-weight: 600; }
 .nb-example-heading span:last-child { color: var(--board-muted); font-size: 11px; font-weight: 400; }
-.nb-doc-emblem { position: absolute; right: 0; top: 0; width: 78px; height: 78px; }
+.nb-doc-emblem { position: absolute; right: 0; top: 0; width: 78px; height: 78px; display: grid; place-items: center; border-radius: 28%; background: var(--board-primary-soft); }
+.nb-doc-emblem img { width: 70%; height: auto; }
 .VPDoc .vp-doc { font-size: 15px; line-height: 1.85; }
 .VPDoc .nb-prompt-examples ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
 .VPDoc .nb-prompt-examples li { width: fit-content; max-width: 94%; margin: 0 0 0 auto; padding: 12px 18px; border-radius: 14px; color: var(--board-text); background: var(--board-message-user-bg); font-size: 14px; line-height: 1.8; }

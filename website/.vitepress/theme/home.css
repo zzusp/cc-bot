@@ -29,7 +29,7 @@
 .nb-orbit-paths { position: absolute; inset: 0; width: 100%; height: 100%; }
 .nb-orbit-paths ellipse { stroke: var(--nb-orbit-line); stroke-dasharray: 2 6; stroke-width: 1.2px; }
 .nb-orbit-spark { fill: var(--board-info); opacity: .5; }
-.nb-moon {
+.nb-brand-mark {
   position: absolute;
   display: grid;
   place-items: center;
@@ -38,13 +38,13 @@
   width: 23%;
   aspect-ratio: 1;
   border-radius: 31%;
-  transform: translate(-50%, -50%) rotate(-10deg);
+  transform: translate(-50%, -50%);
   background: linear-gradient(156deg, var(--board-primary-top), var(--board-primary));
   color: var(--board-on-primary);
   border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
   box-shadow: inset 0 1px 4px color-mix(in srgb, currentColor 35%, transparent), 0 22px 48px color-mix(in srgb, var(--board-primary) 31%, transparent);
 }
-.nb-moon svg { width: 70%; }
+.nb-brand-mark img { width: 76%; height: auto; }
 .nb-orbit-node {
   position: absolute;
   display: flex;
@@ -179,6 +179,6 @@
   .nb-demo-top { gap: 7px; padding-inline: 11px; }
 }
 @media (forced-colors: active) {
-  .nb-moon, .nb-button { border: 1px solid ButtonText; }
+  .nb-brand-mark, .nb-button { border: 1px solid ButtonText; }
   .nb-orbit-paths ellipse { stroke: CanvasText; }
 }

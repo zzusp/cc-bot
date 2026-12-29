@@ -52,7 +52,7 @@ export async function openLegacyConsole(directory: URL, { token, api, appearance
   if (!index) return undefined;
   const assets = new Map<string, { url: URL; mime: string }>();
   const codes: Record<string, string> = { js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8",
-    svg: "image/svg+xml", woff2: "font/woff2", png: "image/png" };
+    svg: "image/svg+xml", ico: "image/x-icon", woff2: "font/woff2", png: "image/png" };
   for (const resource of await readdir(new URL("assets/", directory), { withFileTypes: true })) {
     if (!resource.isFile()) continue;
     const mime = codes[resource.name.split(".").at(-1) ?? ""];
@@ -265,7 +265,7 @@ export async function inventory(memoryIndex: string, skillsDir: string, contacts
 
 
 export function createAppearance(path: string) {
-  const defaultAppearance = { name: "CC Bot", icon: "moon" };
+  const defaultAppearance = { name: "CC Bot", icon: "cc-bot" };
   let pending: Promise<unknown> = Promise.resolve();
   const get = async () => {
     const state = await readFile(path, "utf8").then(body => JSON.parse(body) as typeof defaultAppearance)
@@ -282,7 +282,7 @@ export function createAppearance(path: string) {
         const prior = await get();
         if (prior.version !== input.expectedVersion) return webError(409, "SETTINGS_VERSION_CONFLICT");
         if (typeof input.name !== "string" || !input.name.trim() || input.name.length > 80 || typeof input.icon !== "string" ||
-          !["moon", "star", "robot", "leaf"].includes(input.icon)) return webError(400, "SETTINGS_INPUT_INVALID");
+          !["cc-bot", "moon", "star", "robot", "leaf"].includes(input.icon)) return webError(400, "SETTINGS_INPUT_INVALID");
         const temp = path + "." + randomUUID() + ".tmp";
         try {
           await writeFile(temp, JSON.stringify({ name: input.name.trim(), icon: input.icon }), { mode: 0o600, flag: "wx" });

@@ -1,10 +1,9 @@
-<p align="center">
-  <img src="website/public/cc-bot.svg" alt="CC Bot" width="88" />
-</p>
-
-<h1 align="center">CC Bot</h1>
-
-<p align="center"><strong>照常办公，多一位数字同事。</strong></p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/02-campaign/readme-dark.svg" />
+    <img src="assets/brand/02-campaign/readme-light.svg" alt="CC Bot · 照常办公，多一位数字同事。" width="960" />
+  </picture>
+</h1>
 
 <p align="center">基于 Claude Agent SDK · 开源 · 本地或云端自托管</p>
 
@@ -120,6 +119,7 @@ npm test
 - [账本、任务恢复与定时任务](docs/ledger.md) · [定时任务 CLI](docs/schedule-operator.md)
 - [渠道适配及回执](docs/channels.md) · [Web 控制台](docs/console.md)
 - [知识与复盘](docs/knowledge.md) · [存储布局](docs/storage-layout.md)
+- [品牌资源与使用说明](docs/brand.md)
 
 任务、文件与配置由自己的实例管理；在线模型请求会发往配置的模型服务。工作目录不等于安全沙箱，运行环境和授权范围由部署者管理。详见[数据和权限](https://zzusp.github.io/cc-bot/guide/security.html)。
 

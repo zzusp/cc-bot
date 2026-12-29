@@ -1,8 +1,8 @@
-import {useAssistantBrand, brandGlyph} from './AssistantBrand'
+import {useAssistantBrand, BrandSymbol} from './AssistantBrand'
 import { MAX_COMPOSER_FILES, MAX_COMPOSER_FILE_BYTES, attachmentLimitText } from '../compose-attachments'
 // Visual geometry adapted from BoardUI (MIT), revision ec5c5eb.
 // See ../styles/boardui.css and ../../licenses/boardui-MIT.txt.
-import { RiArrowUpLine, RiAttachment2, RiChatAiLine, RiCloseLine, RiMoonClearFill } from '@remixicon/react'
+import { RiArrowUpLine, RiAttachment2, RiChatAiLine, RiCloseLine } from '@remixicon/react'
 import {
   useId,
   useLayoutEffect,
@@ -68,7 +68,7 @@ export function Logo({ compact = false, className }: { compact?: boolean; classN
   const brand=useAssistantBrand();
   return (
     <span className={classes('board-logo', className)} role={compact ? 'img' : undefined} aria-label={compact ? brand.name : undefined}>
-      <span className="board-logo-mark" aria-hidden="true">{brand.icon === 'moon' ? <RiMoonClearFill /> : brandGlyph(brand.icon)}</span>
+      <span className="board-logo-mark" aria-hidden="true"><BrandSymbol icon={brand.icon} /></span>
       {!compact && <span>{brand.name}</span>}
     </span>
   )

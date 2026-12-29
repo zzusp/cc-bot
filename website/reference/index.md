@@ -20,4 +20,4 @@
 
 ## 维护者入口
 
-[项目源码](https://github.com/zzusp/cc-bot) · [运行看板](https://github.com/zzusp/cc-bot/blob/main/docs/console.md) · [独立验证](https://github.com/zzusp/cc-bot/blob/main/docs/independent-uat.md) · [模型请求约定](https://github.com/zzusp/cc-bot/blob/main/docs/MODEL-REQUEST-BODY.md)。
+[项目源码](https://github.com/zzusp/cc-bot) · [运行看板](https://github.com/zzusp/cc-bot/blob/main/docs/console.md) · [独立验证](https://github.com/zzusp/cc-bot/blob/main/docs/independent-uat.md) · [模型请求约定](https://github.com/zzusp/cc-bot/blob/main/docs/MODEL-REQUEST-BODY.md) · [品牌资源](https://github.com/zzusp/cc-bot/blob/main/docs/brand.md)。

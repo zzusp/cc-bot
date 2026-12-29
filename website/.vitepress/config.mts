@@ -21,10 +21,20 @@ export default defineConfig({
   title: 'CC Bot',
   description: '基于 Claude Agent SDK 的开源数字同事。自主思考、团队协作、主动推进，支持本地和云端部署。',
   base: '/cc-bot/',
-  head: [['link', {rel: 'icon', href: '/cc-bot/cc-bot.svg', type: 'image/svg+xml'}]],
+  head: [
+    ['link', {rel: 'icon', href: '/cc-bot/favicon.ico', sizes: '16x16 20x20 24x24 32x32 48x48 64x64'}],
+    ['link', {rel: 'icon', href: '/cc-bot/favicon.svg', type: 'image/svg+xml', sizes: 'any'}],
+    ['link', {rel: 'apple-touch-icon', href: '/cc-bot/apple-touch-icon.png', sizes: '180x180'}],
+    ['meta', {property: 'og:image', content: 'https://zzusp.github.io/cc-bot/cc-bot-social.jpg'}],
+    ['meta', {property: 'og:image:width', content: '1200'}],
+    ['meta', {property: 'og:image:height', content: '630'}],
+    ['meta', {property: 'og:image:alt', content: 'CC Bot 品牌宣传图'}],
+    ['meta', {name: 'twitter:card', content: 'summary_large_image'}],
+  ],
   lastUpdated: true,
   themeConfig: {
-    logo: '/cc-bot.svg',
+    logo: {light: '/cc-bot-horizontal-color.svg', dark: '/cc-bot-horizontal-white.svg', alt: 'CC Bot'},
+    siteTitle: false,
     nav: [{text: '快速开始', link: '/guide/getting-started'}, {text: '使用文档', link: '/guide/usage'}, {text: '参考资料', link: '/reference/'}],
     sidebar: [
       {text: '开始使用', items: [{text: '快速开始', link: '/guide/getting-started'}, {text: '安装与部署', link: '/guide/deployment'}, {text: '模型与配置', link: '/guide/models'}]},

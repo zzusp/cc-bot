@@ -38,11 +38,8 @@ const faq = [
           <circle class="nb-orbit-spark" cx="127" cy="153" r="3" />
           <circle class="nb-orbit-spark" cx="347" cy="193" r="3" />
         </svg>
-        <div class="nb-moon">
-          <svg viewBox="0 0 48 48" fill="currentColor" focusable="false">
-            <path d="M34 29A15 15 0 0 1 19 10a15 15 0 1 0 15 19Z" />
-            <path d="m33 10 1.3 3.7L38 15l-3.7 1.3L33 20l-1.3-3.7L28 15l3.7-1.3Z" />
-          </svg>
+        <div class="nb-brand-mark">
+          <img :src="withBase('/cc-bot-white.svg')" alt="" width="90" height="90">
         </div>
         <span v-for="item in capabilities" :key="item.icon" :class="['nb-orbit-node', `nb-orbit-${item.icon}`]">
           <HomeIcon :name="item.icon" />
@@ -67,7 +64,7 @@ const faq = [
       </div>
       <figure class="nb-demo">
         <div class="nb-demo-top">
-          <img :src="withBase('/cc-bot.svg')" alt="" width="26" height="26">
+          <img class="nb-theme-mark" :src="withBase('/cc-bot.svg')" alt="" width="26" height="26">
           <strong>核对新版验收条件</strong>
           <span>示例</span>
         </div>
