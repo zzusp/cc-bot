@@ -1,3 +1,4 @@
+import type { Decision } from "../application.ts";
 import type { FeishuChannel } from "./feishu.ts";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
@@ -160,6 +161,8 @@ export class ChannelStore {
     `);
     if (!(this.#db.prepare("PRAGMA table_info(channel_inbox)").all() as {name:string}[]).some(column => column.name === "reply_recovery"))
       this.#db.exec("ALTER TABLE channel_inbox ADD COLUMN reply_recovery TEXT");
+    if (!(this.#db.prepare("PRAGMA table_info(channel_inbox)").all() as {name:string}[]).some(column => column.name === "router_decision"))
+      this.#db.exec("ALTER TABLE channel_inbox ADD COLUMN router_decision TEXT");
     // Older versions only retired queued copies when a late receipt arrived.
     this.#db.exec(`UPDATE channel_inbox AS i SET acknowledged=1, body=json_set(body,'$.own',json('true'))
       WHERE i.kind IN ('message','recall') AND (i.acknowledged<>1 OR json_extract(i.body,'$.own') IS NULL)
@@ -532,7 +535,7 @@ export class ChannelStore {
 
   acknowledge(sequences: readonly number[], keepCorrection = false): void {
     this.#transaction(() => {
-      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1, reply_recovery = NULL WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0`);
+      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1, reply_recovery = NULL, router_decision = NULL WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0`);
       const remove = this.#db.prepare("DELETE FROM channel_control_lookup WHERE sequence = ?");
       const removeCorrection = this.#db.prepare("DELETE FROM channel_correction WHERE sequence = ?");
       const removeTaskFailure = this.#db.prepare("DELETE FROM channel_task_failure WHERE sequence = ?");
@@ -604,6 +607,19 @@ export class ChannelStore {
   rejectedRouterReply(sequence: number): RouterReplyRecovery | undefined {
     const row = this.#db.prepare("SELECT reply_recovery FROM channel_inbox WHERE sequence = ?").get(sequence) as {reply_recovery:string|null} | undefined;
     return row?.reply_recovery ? JSON.parse(row.reply_recovery) as RouterReplyRecovery : undefined;
+  }
+
+  // Routing is a completed model decision even while the original Lead is still
+  // receiving its preceding assignment. Retain it on the existing inbox entry.
+  saveRouterDecision(sequence: number, decision: Decision): void {
+    this.#db.prepare("UPDATE channel_inbox SET router_decision = ? WHERE sequence = ? AND acknowledged = 0 AND router_decision IS NULL")
+      .run(JSON.stringify(decision), sequence);
+  }
+
+  pendingRouterDecisions(): Map<number, Decision> {
+    const rows = this.#db.prepare("SELECT sequence, router_decision FROM channel_inbox WHERE acknowledged = 0 AND router_decision IS NOT NULL")
+      .all() as {sequence:number;router_decision:string}[];
+    return new Map(rows.map(row => [row.sequence, JSON.parse(row.router_decision) as Decision]));
   }
 
   deferControl(sequence: number, intent: ControlLookup): void {

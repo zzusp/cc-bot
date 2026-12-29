@@ -625,7 +625,7 @@ type RouterIntake = {reference:string; packet:object; context?:Turn; relatedHist
 type ReadyLeadPublisher = (recipient:string, reference:string)=>Promise<void>;
 const unusedNativeInquiry=Symbol("unused-prepared-native-inquiry");
 type InlineInquiry = {
-  address:string; reference:string; taskId:string; end:()=>Promise<void>; sent?:Promise<boolean>;
+  address:string; reference:string; taskId:string; end:()=>Promise<void>; sent?:Promise<boolean>; deferred?:boolean;
   prepare:(body:string)=>Promise<{recipient:string; reference:string}|undefined>;
 };
 
@@ -752,7 +752,14 @@ export class CCApplication {
       if (!this.#workResultsRecovered) this.#recoverSettlements();
       this.#recoverWorkResults();
       this.#wakeControl();
-      const admitted = this.channels.nextBatch(Math.min(limit, intakeWindow), [...this.#nativeInquiries]).filter(entry=>{
+      const decided = this.channels.store.pendingRouterDecisions();
+      // Do not readmit a decided source while its original Lead is waiting for
+      // native input. Other inbox entries remain available to Router.
+      const awaitingLead = [...decided].filter(([,decision])=>{
+        const live=decision.taskId && this.#liveWork.get(decision.taskId);
+        return live && !live.runner.canReserveSupplement();
+      }).map(([sequence])=>sequence);
+      const admitted = this.channels.nextBatch(Math.min(limit, intakeWindow), [...this.#nativeInquiries,...awaitingLead]).filter(entry=>{
         // 引用的求助可能已到达收件人，但渠道回执还未入账。保留原入站，等原投递可核对。
         const quote=quoteOf(entry);
         if (!quote || entry.message.own || this.ledger.tasksForMessage(quote).length) return true;
@@ -776,6 +783,15 @@ export class CCApplication {
         const recovery = this.channels.store.rejectedRouterReply(entry.sequence);
         if (priorAssistance || reply) this.channels.acknowledge([entry.sequence]);
         else if (recovery) await this.#continueRejectedRouterReply(entry, recovery);
+        else if (decided.has(entry.sequence)) {
+          try {
+            if(await this.#routeEntry(entry,decided.get(entry.sequence))) this.channels.acknowledge([entry.sequence]);
+          } catch(error) {
+            if (compactionFailed(error)) continue;
+            if (!requestStopped(error) && !replyReviewRejected(error)) throw error;
+            this.#recordSourceFailure([entry],error,"router",decided.get(entry.sequence)?.taskId);
+          }
+        }
         else batch.push(entry);
       }
       for (const entry of batch) {
@@ -2184,7 +2200,7 @@ export class CCApplication {
     return planned;
   }
 
-  async #dispatchLead(entry:InboxEntry, candidates:readonly Task[], decision:Decision, traceId:string, publishInTurn?:ReadyLeadPublisher) {
+  async #dispatchLead(entry:InboxEntry, candidates:readonly Task[], decision:Decision, traceId:string, publishInTurn?:ReadyLeadPublisher, onDeferred?:()=>void) {
     const source = sourceOf(entry), operation = operationOf(entry);
     const task = decision.taskId ? this.ledger.task(decision.taskId) : this.ledger.task(operation);
     const inConversationScope=task?.sources.some(ref=>inConversation(ref,source));
@@ -2228,7 +2244,7 @@ export class CCApplication {
             ...(decision.action==="work"&&{requirement:true as const,updatedTitle:concreteTaskTitle(decision.updatedTitle)})});
           live.onSupplement?.(entry);markReceived();this.channels.acknowledge([entry.sequence]);
         });
-        if (!reservation) return false;
+        if (!reservation) { onDeferred?.(); return false; }
         ready.resolve(true);
         this.#routerIntakes.set(key,{reference,packet,context,accepting:async ()=>{
           if (submitted || received || this.#liveWork.get(task.id)!==live || !reservation.beginSend()) return false;
@@ -2318,6 +2334,7 @@ export class CCApplication {
         if(!isRouterDecision(value) || (value.action!=="task_progress" && value.action!=="task_verify") || value.taskId!==candidate.id)return;
         const intake=this.#routerIntakes.get(bound.recipient+"\u0000"+bound.reference);
         if(!intake)return;
+        this.channels.store.saveRouterDecision(entry.sequence,value);
         Object.assign(intake.packet,{action:value.action});
         inline.sent=settled;
         return bound;
@@ -2328,21 +2345,27 @@ export class CCApplication {
 
   #inlineLiveInquiry(entry:InboxEntry,candidate:Task,traceId:string):InlineInquiry|undefined {
     const live=this.#liveWork.get(candidate.id);
-    if(!live) return;
+    if(!live || !live.runner.canReserveSupplement()) return;
     const ended=Promise.withResolvers<void>();
     const inline:InlineInquiry={address:live.name,reference:"router-decision:"+randomUUID(),taskId:candidate.id,
       end:async()=>{ended.resolve();await inline.sent?.catch(()=>false);},
       prepare:async body=>{
-        if(inline.sent)return;
+        if(inline.sent || inline.deferred)return;
         let value:unknown;
         try{value=JSON.parse(body);}catch{return;}
         if(!isRouterDecision(value)||!nativeLeadActions.some(action=>action===value.action)||value.taskId!==candidate.id)return;
         const ready=Promise.withResolvers<{recipient:string;reference:string}>();
         const settled=this.#dispatchLead(entry,[candidate],value,traceId,async(recipient,reference)=>{
           ready.resolve({recipient,reference});await ended.promise;
+        },()=>{
+          this.channels.store.saveRouterDecision(entry.sequence,value);
+          inline.deferred=true;
         });
         const bound=await Promise.race([ready.promise,settled.then(()=>undefined,()=>undefined)]);
-        if(bound)inline.sent=settled;
+        if(bound){
+          this.channels.store.saveRouterDecision(entry.sequence,value);
+          inline.sent=settled;
+        }
         return bound;
       }};
     return inline;
@@ -2459,13 +2482,14 @@ export class CCApplication {
     let routed: Decision|undefined = planned;
     if (!routed) {
       try {routed=await this.#askRouter<Decision>(routingTurn,undefined,{traceId,inline,liveInquiries},entry.admittedAt);}
-      catch(error) {if (!inline?.sent&&!liveInquiries.some(x=>x.sent)) throw error;}
+      catch(error) {if (!inline?.sent&&!liveInquiries.some(x=>x.sent||x.deferred)) throw error;}
       finally {await Promise.all([inline?.end(),...liveInquiries.map(x=>x.end())]);}
     }
-    const sentInline=inline?.sent??liveInquiries.find(x=>x.sent)?.sent;
-    if (sentInline) {
-      if (!await sentInline && this.channels.store.currentControlSource(entry.sequence) && this.#available())
-        this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"router");
+    if(liveInquiries.some(x=>x.deferred)) return false;
+    const sentInline=inline?.sent?inline:liveInquiries.find(x=>x.sent);
+    if (sentInline?.sent) {
+      if (!await sentInline.sent && this.channels.store.currentControlSource(entry.sequence) && this.#available())
+        this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"router",sentInline.taskId);
       return false;
     }
     if (!routed || (routed.action === "reply" && !routed.text?.trim())) {
@@ -2498,7 +2522,14 @@ export class CCApplication {
     if (target && !candidates.some(task => task.id === target.id)) candidates.unshift(target);
     if (associated && associated.closure?.waiting && !candidates.some(task=>task.id===associated.id)) candidates.unshift(associated);
     if (!this.#options.run && nativeLeadActions.some(action=>action===decision.action)) {
-      if (!await this.#dispatchLead(entry,candidates,decision,traceId) && this.channels.store.currentControlSource(entry.sequence) && this.#available())
+      this.channels.store.saveRouterDecision(entry.sequence,decision);
+      // A live Lead may have started before its initial native packet was read.
+      // It cannot accept a supplement yet, but the routing decision is complete.
+      const live=decision.taskId && this.#liveWork.get(decision.taskId);
+      if(live && !live.runner.canReserveSupplement()) return false;
+      let deferred=false;
+      if (!await this.#dispatchLead(entry,candidates,decision,traceId,undefined,()=>{deferred=true;}) &&
+          !deferred && this.channels.store.currentControlSource(entry.sequence) && this.#available())
         this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"router",decision.taskId);
       return false;
     }

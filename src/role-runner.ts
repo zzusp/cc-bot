@@ -635,6 +635,9 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         ] : text, false, sentId);
       });
     },
+    canReserveSupplement() {
+      return !!pending && (!pending.peer || pending.peer.received);
+    },
     reserveSupplement(reference: string, onReceived?: () => void) {
       const turn = pending;
       if (!turn || (turn.peer && !turn.peer.received)) return undefined;

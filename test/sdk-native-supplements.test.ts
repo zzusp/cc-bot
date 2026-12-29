@@ -93,3 +93,89 @@ test("running Lead receives consecutive native supplements without waiting for t
   assert.ok(f.requests.some(r=>JSON.stringify(r.messages).includes(first)&&JSON.stringify(r.messages).includes(second)&&JSON.stringify(r.system).includes("You are Work")));
  }finally{release.resolve();await app.close();ro.close();edb.close();eventHistory.close();store.close();ledger.close();}
 });
+test("a routed supplement waits for the Lead's initial native assignment without routing the source again", {timeout:45000}, async t=>{
+ const taskId="native-initial-handoff";
+ const first="Initial clarification that starts the existing task";
+ const second="Second factual update while initial assignment is pending";
+ const classify=Promise.withResolvers<void>(), firstInquiryStarted=Promise.withResolvers<void>(),
+   publicationStarted=Promise.withResolvers<void>(), releasePublication=Promise.withResolvers<void>(),
+   workStarted=Promise.withResolvers<void>(), releaseWork=Promise.withResolvers<void>();
+ let app!:CCApplication;
+ let secondRouted=0, secondPublished=0;
+ const routedDecision={action:"task_message",taskId,instruction:"Attach the original fact to the existing task."};
+ const f=await fixture(t,(req,i)=>{
+  const sys=JSON.stringify(req.system),last=JSON.stringify(req.messages.at(-1)),all=JSON.stringify(req.messages);
+  const pub=preparedRouterSend(req,"toolu_initial_publish_"+i);
+  if(pub){
+    const packet=JSON.parse(pub.input.message.split("\n").slice(1).join("\n"));
+    if(packet.action==="work" && packet.question===first) {
+      publicationStarted.resolve();
+      return {...pub,wait:releasePublication.promise};
+    }
+    if(packet.question===second)secondPublished++;
+    return pub;
+  }
+  if(sys.includes("You are Router")&&last.includes(second)&&last.includes("<turn>")){
+      secondRouted++;
+      // Complete the previous Lead inquiry while this routing turn is still
+      // active. Its next Work receiver is now live but the previous Router
+      // publication cannot run until this turn returns.
+      classify.resolve();
+      const ready=(async()=>{
+        for(let j=0;j<1000&&!app.snapshot().events.some(e=>e.kind==="lead.ready"&&e.taskId===taskId&&Date.parse(e.at)>=startSecond);j++)
+          await new Promise(r=>setTimeout(r,5));
+        assert.ok(app.snapshot().events.some(e=>e.kind==="lead.ready"&&e.taskId===taskId&&Date.parse(e.at)>=startSecond),"previous receiver starts before second routing finishes");
+      })();
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_pending_route_"+i,input:routedDecision,wait:ready};
+    }
+  if(last.includes("toolu_initial_publish_")||last.includes("toolu_pending_inline_"))
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_initial_sent_"+i,input:{action:"ignore"}};
+  if(last.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
+  if(sys.includes("You are the task Lead handling a task message")) {
+    if(last.includes(first) && !all.includes(second)){
+      firstInquiryStarted.resolve();
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_initial_classify",input:{kind:"request",action:"work",instruction:"Continue the original fixture task."},wait:classify.promise};
+    }
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_pending_observe_"+i,input:{kind:"supplement",action:"observe"}};
+  }
+  if(sys.includes("You are Work")){
+    if(all.includes(second))return {type:"text",text:"Received both original facts."};
+    workStarted.resolve();
+    return {type:"text",text:"Initial fixture work.",wait:releaseWork.promise};
+  }
+  if(sys.includes("You are Goal Review"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_goal_"+i,input:{goalStatus:"partial",accepted:true,finalApproved:false,reason:"Fixture facts retained"}};
+  if(sys.includes("You are Router")){
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_initial_route_"+i,input:routedDecision};
+  }
+  return {type:"text",text:"Fixture completed."};
+ });
+ const cfile=join(f.dataDir,"channels.sqlite"), store=new ChannelStore(cfile), ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+ const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"local-"+i.id}}}]});
+ const eventHistory=new ConsoleHistory(join(f.dataDir,"console.sqlite"));
+ app=new CCApplication({...f,ledger,channels,eventHistory});
+ const source={channel:"fixture",conversationId:"room",messageId:"original"};
+ ledger.createTask({id:taskId,title:"Existing native fixture task",source});
+ const receive=(id:string,text:string)=>channels.receive({...source,messageId:id,kind:"message",revision:"1",senderId:"owner",occurredAt:Date.now(),text});
+ let startSecond=0;
+ const ro=new DatabaseSync(cfile,{readOnly:true});
+ const ack=()=>ro.prepare("select acknowledged from channel_inbox where message_id='second'").get()?.acknowledged;
+ try{
+   receive("first",first);await app.poll();await firstInquiryStarted.promise;
+   startSecond=Date.now();receive("second",second);await app.poll();await publicationStarted.promise;
+   assert.equal(secondRouted,1);
+   assert.equal(ack(),0,"deferred native handoff is still a pending inbox entry, not failed");
+   assert.equal(store.pendingRouterDecisions().size,1,"the original routing decision is saved");
+   assert.ok(!app.snapshot().events.some(e=>e.kind==="inbox.failed"));
+   assert.equal(await app.poll(),0,"waiting for the previous native receipt does not dequeue the source");
+   releasePublication.resolve();await workStarted.promise;
+   await app.poll();
+   releaseWork.resolve();
+   for(let i=0;i<100&&ack()!==1;i++){await app.poll();await new Promise(r=>setTimeout(r,20));}
+   assert.equal(ack(),1,"native receipt retires the original message");
+   assert.equal(secondRouted,1,"the Router must not read the original input again");
+   assert.equal(secondPublished,1,"the stored decision is sent once");
+   assert.equal(ledger.task(taskId)?.sources.filter(s=>s.messageId==="second").length,1);
+   assert.equal(store.pendingRouterDecisions().size,0);
+   assert.ok(!app.snapshot().events.some(e=>e.kind==="inbox.failed"));
+ }finally{classify.resolve();releasePublication.resolve();releaseWork.resolve();await app.close();await app.waitForWork();ro.close();eventHistory.close();store.close();ledger.close();}
+});
