@@ -20,6 +20,7 @@
 | tasks.sqlite／due_suspensions | 暂缓处理的到期提醒。 | id：到期事件标识；reason：暂缓原因；at：记录时间。 |
 | tasks.sqlite／model_availability | 当前模型可用状态。 | singleton：固定为 1；status：可用性状态；at：状态更新时间。 |
 | tasks.sqlite／learning | 后台记忆学习队列及处理结果。 | id：队列标识；task：任务或每日复盘等来源键；seq：任务事件顺序边界；source：触发类型；session：关联会话；marker：幂等键；state：处理状态；attempt：尝试次数；due：可重试时间；result：输入或结果 JSON；error：失败分类。 |
+| tasks.sqlite / channels.sqlite / console.sqlite：console_change_revision | Web Console 真实已提交资源变化的通知版本；不复制业务记录，不参与任务决策。 | scope：资源类别；revision：仅相关记录真实插入、更新或删除时递增。读取者用版本变化发送 SSE 通知，不推送业务正文。 |
 | console.sqlite／console_events | 控制台与运行链路事件。 | seq：写入顺序号；id：事件标识；event：含角色、任务或 trace 等信息的事件 JSON。 |
 | console.sqlite／lead_execution_turns | 每次 Lead 真实执行耗时；与滚动事件记录分开保存。 | id：执行轮次对应事件标识；task_id：所属任务；milliseconds：实测执行毫秒数。 |
 | token-usage.sqlite：native_usage_requests | SDK 已持久化的模型请求用量，独立于控制台事件保留范围。 | id：模型响应 ID（全局去重）；at：最早记录时间；input、output、cache_read、cache_write：真实累计字段，未知为空。 |
