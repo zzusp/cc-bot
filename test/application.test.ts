@@ -2017,6 +2017,8 @@ test("Lead selects verification scope and keeps its direct check out of the outw
     assert.match(options.guidance ?? "",/configured tools and skills, task history, authorized evidence, and teammates/);
     assert.match(options.guidance ?? "",/choose another permitted route or advance independent work\. Reuse what is already verified/);
     assert.match(options.guidance ?? "",/Verify the result yourself first/);
+    assert.match(options.guidance ?? "",/When further progress is blocked and the current stage has reached a material conclusion, proactively notify the task responsible person/);
+    assert.match(options.guidance ?? "",/A request to the person who can resolve the blocker is separate from this update. Asking for help while the investigation is still in progress is not itself a stage conclusion. Do not repeat an unchanged update/);
     return result("lead",final + "\n<lead-verified>Fixture value was saved and returned on readback.</lead-verified>");
   });
   f.channels.receive(message("request","更新测试条目"));
