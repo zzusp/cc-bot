@@ -34,7 +34,7 @@ test("actual SDK Thread Think contributes to Lead reasoning and existing reviewe
       return {type:"tool_use",id:"toolu_think_finding",name:"SendMessage",wait:independent,input:{to,message:finding,summary:"Share independent reasoning"}};
     }
     if(system.includes("You are Work")){
-      for(const phrase of ["Consult Think early via native SendMessage","real intent is uncertain","consequential decision","alternatives or impact","repeated blockers","continue independent work","not an approval or mandatory step"])
+      for(const phrase of ["Throughout understanding the goal, shaping a solution, executing or adjusting it and judging the result","proactively consult Think early via native SendMessage","whenever independent reasoning could clarify the real intent, improve a decision or advance the work","continue independent work","not an approval or mandatory step"])
         assert.ok(system.includes(phrase),phrase);
       if(all.includes("toolu_think_delivery"))return {type:"tool_use",id:"toolu_think_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:"The integrated result has been delivered."}}};
       if(!all.includes("toolu_ask_think")){
