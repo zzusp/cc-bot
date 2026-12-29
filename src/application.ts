@@ -655,6 +655,8 @@ type ResidentRelay = { payload: PeerRelay; beginSend: () => boolean; toolUseId?:
 type LiveExecutionPhase = "waiting" | "processing" | "thinking" | "text" | "tool" | "compaction";
 type LiveExecutionState = { phase: LiveExecutionPhase; phaseStartedAt: string };
 
+type RouterShadowState = { base: string; old: ReturnType<typeof openRoleRunner>; coordinator: RouterShadowCoordinator; traceId: string; started: number; runner?: ReturnType<typeof openRoleRunner>; sessionId?: string };
+
 export class CCApplication {
   readonly #options: ApplicationOptions;
   readonly #inFlight = new Map<string, Promise<void>>();
@@ -680,7 +682,7 @@ export class CCApplication {
   readonly #routerPeers = new Map<string, () => void>();
   #routerSequence = 0;
   #routerQueued = 0;
-  #routerShadow?: { base: string; baseSequence: number; old: ReturnType<typeof openRoleRunner>; coordinator: RouterShadowCoordinator; runner?: ReturnType<typeof openRoleRunner>; sessionId?: string; compacting?: Promise<void> };
+  #routerShadow?: RouterShadowState;
   // The resident Router already has prior turns in its SDK transcript. Keep a
   // small projection of the stable context we have injected so each new turn
   // carries only new history/evidence and a changed memory index. The original
@@ -706,23 +708,7 @@ export class CCApplication {
   async #maybeStartRouterShadow() {
     const runner = this.#router;
     if (!runner || runner.isClosed() || this.#routerShadow || !this.#routerId) return;
-    const usage = await runner.contextUsage().catch(() => undefined);
-    // Shadow compaction uses the configured 80% Router waterline. The SDK's
-    // autoCompactThreshold may reflect its provider-specific native setting
-    // (for example ~92%), which must not delay the background shadow fork.
-    const threshold = usage?.maxTokens ? Math.floor(usage.maxTokens * 0.8) : undefined;
-    if (!usage || threshold === undefined || usage.totalTokens < threshold) return;
-    const transcriptEntryId = await runner.latestTranscriptEntry().catch(() => undefined);
-    if (!transcriptEntryId) return;
-    this.#startRouterShadow({
-      sessionId: this.#routerId,
-      output: undefined,
-      text: "",
-      durationMs: 0,
-      usage: { inputTokens: 0, outputTokens: 0 },
-      contextUsage: usage,
-      transcriptEntryId
-    }, runner);
+    await this.#startRouterShadow(this.#routerId, runner);
   }
   #busy = false;
   #replyCursor = "";
@@ -2029,7 +2015,7 @@ export class CCApplication {
   async close() {
     this.#closed = true;
     await this.waitForControl();
-    await this.#router?.close();
+    await this.#closeRouter(false);
   }
 
   async reconcileAssistance(onFollowUp?: () => void) {
@@ -3787,37 +3773,44 @@ export class CCApplication {
       "\n\nDecision and result:\n" + JSON.stringify(result.output ?? result.text ?? "");
   }
 
-  async #startRouterShadow(result: RoleResult, runner: ReturnType<typeof openRoleRunner>) {
-    // The RoleResult usage is captured while the SDK result is being emitted and
-    // can lag the runner's post-turn transcript. Read the resident runner again
-    // so a turn that crosses the threshold actually starts its shadow fork.
-    const usage = await runner.contextUsage().catch(() => result.contextUsage);
+  async #startRouterShadow(sessionId: string, runner: ReturnType<typeof openRoleRunner>, resultUsage?: RoleResult["contextUsage"]) {
+    if (this.#routerShadow || this.#router !== runner) return;
+    // Read the post-turn SDK usage rather than the provider-native auto-compact waterline.
+    const usage = await runner.contextUsage().catch(() => resultUsage);
+    if (this.#routerShadow || this.#router !== runner) return;
     const threshold = usage?.maxTokens ? Math.floor(usage.maxTokens * 0.8) : undefined;
-    if (!usage || threshold === undefined || usage.totalTokens < threshold || this.#routerShadow) return;
+    if (!usage || threshold === undefined || usage.totalTokens < threshold) return;
     const coordinator = new RouterShadowCoordinator();
     const baseSequence = this.#routerSequence;
-    coordinator.begin(result.sessionId, baseSequence);
-    const state = this.#routerShadow = { base: result.sessionId, baseSequence, old: runner, coordinator } as {
-      base: string; baseSequence: number; old: ReturnType<typeof openRoleRunner>; coordinator: RouterShadowCoordinator;
-      runner?: ReturnType<typeof openRoleRunner>; sessionId?: string; compacting?: Promise<void>;
-    };
-    // The result event UUID is not necessarily the last chain entry. Forking at
-    // it can be rejected by the SDK (or copy the pre-result transcript), which
-    // leaves the foreground session running without a shadow successor. Reserve
-    // the slot before the async lookup so adjacent turns cannot fork twice.
-    const transcriptEntry = runner.latestTranscriptEntry().catch(() => result.transcriptEntryId);
-    state.compacting = transcriptEntry.then(transcriptEntryId => {
-      if (!transcriptEntryId) throw new RoleRunError("shadow-fork-unavailable", undefined, result.sessionId);
-      return runner.shadowCompact(transcriptEntryId);
-    }).then(shadow => {
-      if (this.#routerShadow !== state) { void shadow.runner.close(); return; }
-      state.runner = shadow.runner;
-      state.sessionId = shadow.sessionId;
-      state.coordinator.ready(shadow.sessionId, shadow.summary);
-      return this.#trySwapRouterShadow();
-    }).catch(() => {
-      if (this.#routerShadow === state) this.#routerShadow = undefined;
-    });
+    coordinator.begin(sessionId, baseSequence);
+    const traceId = randomUUID();
+    const started = Date.now();
+    const state: RouterShadowState = this.#routerShadow = { base: sessionId, old: runner, coordinator, traceId, started };
+    this.#event("router.shadow.start", `Router shadow compaction started: SDK total=${usage.totalTokens}, max=${usage.maxTokens}, threshold=${threshold}, base=${sessionId}`, "router", undefined, undefined, { traceId });
+    try {
+      // Capture the actual persisted chain tail before admitting the next turn;
+      // result UUID is not a transcript entry. Compaction itself runs asynchronously.
+      const transcriptEntryId = await runner.latestTranscriptEntry();
+      if (this.#routerShadow !== state) return;
+      if (!transcriptEntryId) throw new RoleRunError("shadow-fork-unavailable", undefined, sessionId);
+      void runner.shadowCompact(transcriptEntryId).then(async shadow => {
+        if (this.#routerShadow !== state) { await shadow.runner.close(); return; }
+        state.runner = shadow.runner;
+        state.sessionId = shadow.sessionId;
+        state.coordinator.ready(shadow.sessionId, shadow.summary);
+        this.#event("router.shadow.ready", `Router shadow compacted: base=${sessionId}, successor=${shadow.sessionId}, fork=${transcriptEntryId}`, "router", undefined, Date.now()-started, { traceId, state:"completed" });
+        await this.#trySwapRouterShadow();
+      }).catch(error => this.#failedRouterShadow(state, error));
+    } catch (error) {
+      await this.#failedRouterShadow(state, error);
+    }
+  }
+
+  async #failedRouterShadow(state: RouterShadowState, error: unknown) {
+    if (this.#routerShadow === state) this.#routerShadow = undefined;
+    const reason = error instanceof RoleRunError ? error.code : error instanceof Error ? error.message : String(error);
+    this.#event("router.shadow.failed", `Router shadow compaction failed: base=${state.base}, reason=${reason}`, "router", undefined, Date.now()-state.started, { traceId:state.traceId, state:"failed" });
+    if (state.runner && this.#router !== state.runner) await state.runner.close();
   }
 
   #appendRouterShadowDelta(payload: string) {
@@ -3837,6 +3830,7 @@ export class CCApplication {
     this.#routerId = shadow.sessionId;
     writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
     this.#routerShadow = undefined;
+    this.#event("router.shadow.swapped", `Router shadow activated: base=${shadow.base}, successor=${shadow.sessionId}, replayed=${swap.deltas.length}`, "router", undefined, Date.now()-shadow.started, { traceId:shadow.traceId, state:"completed" });
     await shadow.old.close();
   }
 
@@ -3873,7 +3867,7 @@ export class CCApplication {
         const activeRunner = this.#router;
         this.#routerSequence++;
         this.#appendRouterShadowDelta(this.#routerDelta(turn, result));
-        if (activeRunner) this.#startRouterShadow(result, activeRunner);
+        if (activeRunner) await this.#startRouterShadow(result.sessionId, activeRunner, result.contextUsage);
         return (scope?.batchDecision ? result.output : singleRouterDecision(result.output)) as T;
       } finally {
         this.#residentRelay = undefined; this.#residentPublication = undefined; this.#residentInquiry = undefined; this.#residentLiveInquiries=[];
@@ -5871,7 +5865,7 @@ export class CCApplication {
         }
       };
       if (role==="router" && !input.relay && !this.#options.run && this.#routerBotSetting !== resources?.botProfile) {
-        await this.#router?.close();
+        await this.#closeRouter(false);
         this.#routerBotSetting = resources?.botProfile;
       }
       const resident = role === "router" && !input.relay && !this.#options.run
@@ -5969,8 +5963,12 @@ export class CCApplication {
   }
 
   async #closeRouter(forgetSession: boolean) {
-    await this.#router?.close();
+    const runner = this.#router;
+    const shadow = this.#routerShadow;
     this.#router = undefined;
+    this.#routerShadow = undefined;
+    if (shadow) this.#event("router.shadow.discarded", `Router foreground closed: base=${shadow.base}`, "router", undefined, Date.now()-shadow.started, { traceId:shadow.traceId });
+    await Promise.all([runner?.close(), shadow?.runner?.close()]);
     if (forgetSession) {
       this.#routerId = undefined;
       this.#routerContextState = { history: new Set(), evidence: new Set(), memoryHints: new Set(), eventIndex: undefined };

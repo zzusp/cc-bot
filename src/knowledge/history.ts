@@ -9,10 +9,10 @@ type Range = { session: string; after?: string; until?: string };
 export type History = { observations: Observation[]; last?: string; agents: number };
 
 // SDK 历史接口依赖进程级配置目录。仅在独立读取线程中设置，避免并行实例读到对方的会话。
-export function history(dataDir: string, range: Range) {
-  return new Promise<History>((resolve, reject) => {
+function readSdkHistory<T>(dataDir: string, request: Range & { latestEntry?: true }) {
+  return new Promise<T>((resolve, reject) => {
     const reader = new Worker(new URL(import.meta.url), {
-      workerData: range,
+      workerData: request,
       env: { ...process.env, CLAUDE_CONFIG_DIR: join(dataDir, "claude") },
       execArgv: process.execArgv.filter((arg) => arg.startsWith("--disable-warning")),
     });
@@ -20,6 +20,14 @@ export function history(dataDir: string, range: Range) {
     reader.once("error", reject);
     reader.once("exit", () => reject(Error("history unavailable")));
   });
+}
+
+export function history(dataDir: string, range: Range) {
+  return readSdkHistory<History>(dataDir, range);
+}
+
+export function latestTranscriptEntry(dataDir: string, session: string) {
+  return readSdkHistory<string | undefined>(dataDir, { session, latestEntry: true });
 }
 
 async function load({ session, after, until }: Range): Promise<History> {
@@ -95,4 +103,8 @@ async function load({ session, after, until }: Range): Promise<History> {
     agents: children.length,
   };
 }
-if (!isMainThread && workerData?.session) parentPort!.postMessage(await load(workerData));
+if (!isMainThread && workerData?.session) {
+  parentPort!.postMessage(workerData.latestEntry
+    ? (await getSessionMessages(workerData.session, { includeSystemMessages: true })).at(-1)?.uuid
+    : await load(workerData));
+}

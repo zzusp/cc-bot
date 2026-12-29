@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { getSessionMessages, type SDKControlGetContextUsageResponse, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { type SDKControlGetContextUsageResponse, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { openConversation } from "./conversation.ts";
+import { latestTranscriptEntry } from "./knowledge/history.ts";
 import type { SessionOptions } from "./runtime.ts";
 import type { InterruptionReason, WorkMemoryEvidence, WorkPermissionDenial, WorkToolReceipt } from "./ledger/types.ts";
 import { formatTurn, peerThinkingContext } from "./turn.ts";
@@ -751,8 +752,13 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         if (!summary.value.trim() || !shadowSessionId) throw new RoleRunError("shadow-compaction-failed", undefined, sessionId);
         shadow.close();
         const runner = openRoleRunner({ ...options, resume: shadowSessionId, forkSession: false, resumeSessionAt: undefined }, observePeer);
-        await runner.initialization();
-        return { sessionId: shadowSessionId, summary: summary.value, runner };
+        try {
+          await runner.initialization();
+          return { sessionId: shadowSessionId, summary: summary.value, runner };
+        } catch (error) {
+          await runner.close();
+          throw error;
+        }
       } catch (error) {
         shadow.close();
         throw error;
@@ -761,8 +767,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
     contextUsage: () => readContext(),
     async latestTranscriptEntry(): Promise<string | undefined> {
       if (!sessionId) return;
-      const messages = await getSessionMessages(sessionId, { includeSystemMessages: true });
-      return messages.at(-1)?.uuid;
+      return latestTranscriptEntry(options.dataDir, sessionId);
     },
     finishStandaloneBy(deadline?: string) {
       if (!standaloneDrain) return;
