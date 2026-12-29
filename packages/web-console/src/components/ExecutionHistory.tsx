@@ -19,9 +19,9 @@ const emptyWithConclusion = <></>;
 const HistoryMessageList = memo(MessageList);
 
 // 聊天与任务共用连续执行流、提交等待和版本冲突处理。
-export function ExecutionHistory({ endpoint, router = false, sessionKind, commitStatusTarget, status, taskTitle, taskState, controlsTarget, conclusion, conclusionEntryId, conclusionDuration, tokenTarget, taskError, taskRetry }: { tokenTarget?: HTMLElement | null; taskError?: Error | null; taskRetry?: () => void; conclusionDuration?: string | null; conclusionEntryId?: string; conclusion?: string | null; taskTitle?: string; taskState?: string; endpoint: string; router?: boolean; sessionKind?: 'router'; commitStatusTarget?: HTMLElement | null; status?: string; controlsTarget?: HTMLElement | null }) {
+export function ExecutionHistory({ endpoint, router = false, sessionKind, commitStatusTarget, status, taskTitle, taskState, controlsTarget, conclusion, conclusionEntryId, conclusionDuration, tokenTarget, taskError, taskRetry, visible = true }: { tokenTarget?: HTMLElement | null; taskError?: Error | null; taskRetry?: () => void; conclusionDuration?: string | null; conclusionEntryId?: string; conclusion?: string | null; taskTitle?: string; taskState?: string; endpoint: string; router?: boolean; sessionKind?: 'router'; commitStatusTarget?: HTMLElement | null; status?: string; controlsTarget?: HTMLElement | null; visible?: boolean }) {
   const routerPage = sessionKind === 'router';
-  const query = useExecutionStream(endpoint, routerPage ? 30 : undefined);
+  const query = useExecutionStream(endpoint, routerPage ? 30 : undefined, {enabled:visible,fallback:!['closed','delivered','cancelled','canceled','finished'].includes(taskState ?? '')});
   const [focusRecord, setFocusRecord] = useState<{id: string; version: number; scope: string}>();
   const forbidden = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   const [denied, setDenied] = useState(false);

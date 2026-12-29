@@ -10,7 +10,7 @@ import './styles/router-conversation.css';
 export default function RouterPage({headerTools}: {headerTools: HTMLElement | null}) {
   const [search,setSearch]=useState<HTMLDivElement|null>(null);
   const [sync,setSync]=useState<HTMLDivElement|null>(null);
-  const context=useResource<ContextWindowSnapshot>('/router/context-window',15000,{pauseWhenHidden:true});
+  const context=useResource<ContextWindowSnapshot>('/router/context-window',15000,{pauseWhenHidden:true,quiet:true,refreshOn:['execution']});
   return <section className="router-workspace" aria-label="Router 会话">
     <ExecutionHeaderTools target={headerTools} search={setSearch} sync={setSync}/>
     <aside className="router-context-float">

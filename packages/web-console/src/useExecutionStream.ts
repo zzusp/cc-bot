@@ -1,5 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, ApiError, type ExecutionPage, type Message} from './api';
+import {subscribeConsoleChanges} from './consoleChanges';
+import {useResourcePaused} from './hooks';
 
 const defaultBatchSize = 200;
 type Read = 'newer' | 'older' | 'reset' | 'live';
@@ -27,9 +29,14 @@ const revoked = (error: unknown) => error instanceof ApiError && [401, 403, 404]
 
 /** One stream and one in-flight read. Older windows never replace the tail.
  * The server verifies the complete authorized prefix before accepting a cursor. */
-export function useExecutionStream(endpoint: string, batchSize = defaultBatchSize) {
+export function useExecutionStream(endpoint: string, batchSize = defaultBatchSize, {enabled = true, fallback = true}: {enabled?: boolean; fallback?: boolean} = {}) {
   const [state, setState] = useState<State>(initial);
   const active = useRef(endpoint);
+  const resourcesPaused = useResourcePaused();
+  const paused = resourcesPaused || !enabled;
+  const pausedRef = useRef(paused); pausedRef.current = paused;
+  const fallbackRef = useRef(fallback); fallbackRef.current = fallback;
+  const visibility = useRef<() => void>(() => {});
   const dispatch = useRef<(kind: Read) => void>(() => {});
   const refresh = useCallback(() => dispatch.current('reset'), []);
   const loadOlder = useCallback(() => dispatch.current('older'), []);
@@ -38,22 +45,22 @@ export function useExecutionStream(endpoint: string, batchSize = defaultBatchSiz
     let current = initial(), disposed = false, busy = false, failures = 0, historyDue = 0;
     let queued: Read | null = null, inFlight: Read | null = null, timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | null = null;
-    let source: EventSource | undefined, connected = false, reconnect = false, historyPending = false, liveVersion = 0;
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let connected = false, historyPending = false;
+    const visible = () => !pausedRef.current && document.visibilityState !== 'hidden';
+    let wasVisible = visible();
     const publish = (patch: Partial<State>) => { current = {...current, ...patch}; if (!disposed) setState(current); };
     publish({});
     const planRead = () => {
       clearTimeout(timer);
-      if (disposed || busy || document.visibilityState === 'hidden' || revoked(current.error)) return;
-      // Independent resource changes and incomplete commits can occur without a
-      // Pi event. Only those pages keep their regular authorized check.
-      if (connected && !current.data?.resourceProof && !current.committing && !current.error &&
-        (current.data?.status === 'ready' || current.data?.reason === 'SESSION_NOT_STARTED')) return;
+      if (disposed || busy || !visible() || revoked(current.error)) return;
+      const stable = !current.committing && !current.error &&
+        (current.data?.status === 'ready' || current.data?.reason === 'SESSION_NOT_STARTED');
+      if (stable && (connected || !fallbackRef.current)) return;
       const light = !connected && !!current.data?.liveProof && !current.data.resourceProof && current.data.live?.active === true;
       timer = setTimeout(() => void read(light ? 'live' : 'newer'), (light ? 1000 : 2500) * 2 ** Math.min(failures, 3));
     };
     const read = async (requested: Read) => {
-      if (disposed || document.visibilityState === 'hidden') return;
+      if (disposed || !visible()) return;
       if (busy) {
         if (requested === 'newer') { historyPending = true; return; }
         // Scroll events can arrive before React paints the busy state. Coalesce
@@ -74,7 +81,6 @@ export function useExecutionStream(endpoint: string, batchSize = defaultBatchSiz
       if (kind === 'older' && previous?.before) params.set('before', previous.before);
       if (kind === 'live') {params.delete('stream'); params.delete('limit'); params.delete('checkpoint'); params.set('live', previous!.liveProof!);}
       let catchUp = false;
-      const startedLiveVersion = liveVersion;
       try {
         const page = await api<ExecutionPage>(`${endpoint}?${params}`, {signal: controller.signal});
         if (disposed || controller.signal.aborted) return;
@@ -99,9 +105,7 @@ export function useExecutionStream(endpoint: string, batchSize = defaultBatchSiz
         // A missing field in an incremental response is not evidence that
         // earlier protected rows have been discarded. Only reset or an explicit
         // replacement may change the guard for the bodies still in memory.
-        const sameSnapshot = current.data?.sessionId === page.sessionId && current.data?.activeGeneration === page.activeGeneration && current.data?.revision === page.revision;
-        const nextLive = startedLiveVersion !== liveVersion && sameSnapshot ? current.data?.live : page.live;
-        const data = {...page, items:applyObservations(items,page), before, live:retainLive(previous?.live,nextLive),
+        const data = {...page, items:applyObservations(items,page), before, live:retainLive(previous?.live,page.live),
           resourceProof:page.resourceProof ?? previous?.resourceProof};
         // A commit barrier keeps the last authorized snapshot, not a read error.
         // Drop provisional output/proof; only a fresh history read can restore it.
@@ -110,7 +114,6 @@ export function useExecutionStream(endpoint: string, batchSize = defaultBatchSiz
           publish({data: retained ? {...retained, liveProof:undefined, live:{active:false,items:[]}} : page, committing:!!retained && !current.error});
         } else {
           publish({data, error: null, olderError: null, committing:false, updatedAt: Date.now(), epoch: current.epoch + (kind === 'reset' ? 1 : 0)});
-          if (reconnect) {reconnect = false;openEvents();}
         }
         failures = 0; catchUp = page.status === 'ready' && page.hasNewer === true;
       } catch (error) {
@@ -139,65 +142,34 @@ export function useExecutionStream(endpoint: string, batchSize = defaultBatchSiz
         }
       }
     };
-    const closeEvents = () => { clearTimeout(watchdog); source?.close(); source = undefined; connected = false; };
-    const openEvents = () => {
-      if (source || typeof EventSource === 'undefined' || document.visibilityState === 'hidden') return;
-      const events = new EventSource(`/api${endpoint}?events=1`);
-      source = events;
-      const currentSource = () => !disposed && source === events;
-      const tick = () => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => {
-          if (!currentSource()) return;
-          const stalled = events.readyState === EventSource.OPEN;
-          closeEvents();
-          if (stalled) openEvents();
-          planRead();
-        }, 10_000);
-      };
-      events.addEventListener('ready', () => {
-        if (!currentSource()) return;
-        connected = true; tick();
-        if (!revoked(current.error)) {failures = 0;void read('newer');}
-      });
-      events.addEventListener('heartbeat', () => { if (currentSource()) tick(); });
-      events.addEventListener('history', () => { if (currentSource() && connected && !revoked(current.error)) {tick(); void read('newer');} });
-      events.addEventListener('live', event => {
-        if (!currentSource() || !connected) return;
-        tick();
-        const data = current.data;
-        const frame = JSON.parse(event.data) as Pick<ExecutionPage, 'sessionId' | 'activeGeneration' | 'live'>;
-        if (!data || current.error || current.committing || data.status !== 'ready' || frame.sessionId !== data.sessionId || frame.activeGeneration !== data.activeGeneration) return;
-        liveVersion++;
-        publish({data:{...data, live:retainLive(data.live,frame.live)}});
-      });
-      events.addEventListener('invalidate', event => {
-        if (!currentSource()) return;
-        closeEvents(); controller?.abort();
-        const {status,code} = JSON.parse(event.data) as {status:number;code:string};
-        reconnect = status === 409;
-        publish({data:null, error:new ApiError(status,code), olderError:null, committing:false, epoch:current.epoch+1});
-        failures = 0; void read('reset');
-      });
-      events.onerror = () => {
-        if (!currentSource()) return;
-        connected = false; tick(); planRead();
-      };
-      tick();
-    };
-    dispatch.current = kind => { if (kind === 'reset') {failures = 0;openEvents();} void read(kind); };
+    const unsubscribe = subscribeConsoleChanges(event => {
+      if (event.kind === 'ready') connected = true;
+      else if (event.kind === 'disconnected') connected = false;
+      if (!visible() || revoked(current.error)) return;
+      const affected = event.kind !== 'change' || event.scopes?.some(scope => scope === 'execution' ||
+        scope === 'channels' && !!current.data?.resourceProof || scope === 'tasks' && endpoint.startsWith('/tasks/'));
+      if (!affected) return;
+      if (event.kind === 'ready') failures = 0;
+      void read('newer');
+    });
+    dispatch.current = kind => { if (kind === 'reset') failures = 0; void read(kind); };
     const resume = () => {
-      if (document.visibilityState === 'hidden') { clearTimeout(timer); controller?.abort(); closeEvents(); }
-      else { openEvents(); failures = 0; void read('newer'); }
+      const next = visible();
+      if (!next) { clearTimeout(timer); controller?.abort(); }
+      else if (!wasVisible) { failures = 0; void read('newer'); }
+      wasVisible = next;
     };
+    visibility.current = resume;
+    const online = () => { if (visible()) { failures = 0; void read('newer'); } };
     document.addEventListener('visibilitychange', resume);
-    window.addEventListener('online', resume);
-    openEvents(); void read('newer');
+    window.addEventListener('online', online);
+    if (!busy) void read('newer');
     return () => {
-      disposed = true; controller?.abort(); clearTimeout(timer); closeEvents();
+      disposed = true; controller?.abort(); clearTimeout(timer); unsubscribe();
       document.removeEventListener('visibilitychange', resume);
-      window.removeEventListener('online', resume);
+      window.removeEventListener('online', online);
     };
   }, [endpoint, batchSize]);
+  useEffect(() => { visibility.current(); }, [paused]);
   return {...(active.current === endpoint ? state : initial()), refresh, loadOlder};
 }

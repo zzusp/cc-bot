@@ -13,7 +13,7 @@ export {createDrafts, type Attempt, type Drafts} from './chat-drafts';
 interface Receipt { conversationId: string; status: string; accepted?: boolean }
 
 export default function ChatPage(props: { id?: string; drafts: Drafts; onAccepted: () => void }) {
-  const current = useResource<{conversationId: string}>('/chat-current');
+  const current = useResource<{conversationId: string}>(props.id ? null : '/chat-current', 0, {pauseWhenHidden:true,refreshOn:['channels']});
   const resolvedId = props.id || current.data?.conversationId;
   if (!props.id && !current.data) return current.error ? <Notice error={current.error} onRetry={current.refresh} /> : <Loading>正在读取 Web 对话…</Loading>;
   return <ChatContent {...props} id={resolvedId} />;
@@ -27,7 +27,7 @@ function ChatContent({ id, drafts, onAccepted }: { id?: string; drafts: Drafts; 
   const mounted = useRef(false);
   const liveKey = useRef(key);
   liveKey.current = key;
-  const query = useResource<Chat>(id ? `/chat/${encodeURIComponent(id)}` : null, 2500);
+  const query = useResource<Chat>(id ? `/chat/${encodeURIComponent(id)}` : null, 2500, {pauseWhenHidden:true,refreshOn:['channels','tasks']});
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const edit = (value: string) => drafts.update(key, previous => previous.attempt ? previous : { ...previous, text: value, error: undefined });
   const editFiles = (next: File[]) => drafts.update(key, previous => previous.attempt ? previous : { ...previous, files: next, error: undefined });

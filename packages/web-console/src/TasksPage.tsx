@@ -70,7 +70,8 @@ export function TaskDetail({ id, headerTools, railTarget }: { id: string; header
   const [showTaskRecord, setShowTaskRecord] = useState(false);
   const [railOpen, setRailOpen] = useState(() => window.matchMedia('(min-width: 900px)').matches);
   const railLabel = railOpen ? '收起右侧卡片' : '展开右侧卡片';
-  const query = useResource<Task>(`/tasks/${encodeURIComponent(id)}`, TASK_SIDEBAR_REFRESH_MS, {pauseWhenHidden:true,quiet:true});
+  const [finishedId, setFinishedId] = useState<string | null>(null);
+  const query = useResource<Task>(`/tasks/${encodeURIComponent(id)}`, finishedId === id ? 0 : TASK_SIDEBAR_REFRESH_MS, {pauseWhenHidden:true,quiet:true,refreshOn:['tasks']});
   const forbidden = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   const [denied, setDenied] = useState(false);
   const [tokenTarget, setTokenTarget] = useState<HTMLDivElement | null>(null);
@@ -79,11 +80,12 @@ export function TaskDetail({ id, headerTools, railTarget }: { id: string; header
   useEffect(() => { if (forbidden) setDenied(true); }, [forbidden]);
   useEffect(() => { if (!query.error) setDenied(false); }, [query.updatedAt]);
   const task = forbidden || denied ? undefined : query.data;
-  const context = useResource<ContextWindowSnapshot>(task && !query.error
-    ? `/tasks/${encodeURIComponent(id)}/context-window` : null, task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden:true,quiet:true,refreshKey:task?.session?.sessionId});
+  useEffect(() => { if (task?.taskId === id) setFinishedId(taskPresentation(task).state === 'finished' ? id : null); }, [task, id]);
+  const context = useResource<ContextWindowSnapshot>(railOpen && railTarget && task && !query.error
+    ? `/tasks/${encodeURIComponent(id)}/context-window` : null, task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden:true,quiet:true,refreshKey:task?.session?.sessionId,refreshOn:['execution','tasks']});
   const record = useResource<{status: 'ready'; text: string} | {status: 'missing' | 'unavailable' | 'too-large'}>(
     showTaskRecord && task && !query.error ? "/tasks/" + encodeURIComponent(id) + "/record" : null,
-    task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden: true, quiet: true});
+    task?.state === 'running' ? TASK_SIDEBAR_REFRESH_MS : 0, {pauseWhenHidden: true, quiet: true,refreshOn:['execution','tasks']});
   return <div className="task-workspace">
     <ExecutionHeaderTools target={headerTools} search={setSearchToolbar} sync={setCommitStatus} task actions={<>
       <IconButton className="task-record-toggle" label={showTaskRecord ? '返回会话' : '查看 TASK.md'} aria-pressed={showTaskRecord} aria-controls={showTaskRecord ? recordId : undefined}
@@ -112,7 +114,7 @@ export function TaskDetail({ id, headerTools, railTarget }: { id: string; header
     <ConversationFrame label={showTaskRecord ? "任务记录" : "任务执行记录"}>
       {query.error && <Notice error={query.error} onRetry={query.refresh} stale={!!task} />}
       {!task ? query.loading ? <Loading>正在读取任务…</Loading> : query.error ? null : <EmptyState title="无法读取任务" /> :
-        <><div className="task-dialogue" hidden={showTaskRecord}><ExecutionSearchToolbar.Provider value={showTaskRecord ? null : searchToolbar}><ExecutionHistory key={id} endpoint={`/tasks/${encodeURIComponent(id)}/session`} status={task.session?.status} taskTitle={task.title} taskState={task.state} controlsTarget={null} commitStatusTarget={commitStatus} tokenTarget={tokenTarget} taskError={query.error} taskRetry={query.refresh} conclusion={!query.error ? taskConclusion(task) : null} conclusionEntryId={taskConclusionEntryId(task)} conclusionDuration={taskConclusionDuration(task)} /></ExecutionSearchToolbar.Provider>
+        <><div className="task-dialogue" hidden={showTaskRecord}><ExecutionSearchToolbar.Provider value={showTaskRecord ? null : searchToolbar}><ExecutionHistory key={id} visible={!showTaskRecord} endpoint={`/tasks/${encodeURIComponent(id)}/session`} status={task.session?.status} taskTitle={task.title} taskState={task.state} controlsTarget={null} commitStatusTarget={commitStatus} tokenTarget={tokenTarget} taskError={query.error} taskRetry={query.refresh} conclusion={!query.error ? taskConclusion(task) : null} conclusionEntryId={taskConclusionEntryId(task)} conclusionDuration={taskConclusionDuration(task)} /></ExecutionSearchToolbar.Provider>
         </div>
         {showTaskRecord && <section id={recordId} className="task-record-view" aria-label="TASK.md" tabIndex={0}>
           <div className="task-record-content">
