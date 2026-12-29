@@ -4,6 +4,11 @@ import { fileURLToPath } from "node:url";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { Query, SDKUserMessage, Options } from "@anthropic-ai/claude-agent-sdk";
 
+// The SDK reads a diagnostic report to choose its Linux libc binary on each
+// session startup. Reverse DNS of live sockets is synchronous and can stall
+// the shared Bot event loop. The libc header is unaffected by this Node option.
+if (process.platform === "linux") (process.report as typeof process.report & { excludeNetwork: boolean }).excludeNetwork = true;
+
 const read = ["Read", "Glob", "Grep", "Skill"] as const;
 const peer = ["ListAgents", "SendMessage"] as const;
 const parallel = ["Agent", "Workflow"] as const;
