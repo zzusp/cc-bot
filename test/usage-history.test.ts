@@ -62,7 +62,7 @@ test("global usage indexes original SDK responses across roles, forks and subage
   await indexNativeUsage(dataDir);
   assert.deepEqual(readNativeUsage(dataDir,day2),after);
   const db=new DatabaseSync(join(dataDir,"token-usage.sqlite"),{readOnly:true});
-  try {assert.equal(db.prepare("select count(*) n from native_usage_requests").get()?.n,5);assert.equal(db.prepare("select count(*) n from native_usage_files").get()?.n,3);}
+  try {assert.equal(db.prepare("select count(*) n from native_usage_requests").get()?.n,5);assert.equal(db.prepare("select count(*) n from native_usage_files").get()?.n,3);assert.equal(db.prepare("select count(*) n from native_usage_files where typeof(device)=\u0027text\u0027 and typeof(inode)=\u0027text\u0027 and typeof(modified)=\u0027text\u0027").get()?.n,3);}
   finally {db.close();}
   // Removing an archived transcript must not decrease historical consumption.
   await rm(fork); await indexNativeUsage(dataDir); assert.deepEqual(readNativeUsage(dataDir,day2),after);

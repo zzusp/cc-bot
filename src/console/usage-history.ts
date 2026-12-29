@@ -24,8 +24,8 @@ function openIndex(dataDir: string) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS native_usage_at ON native_usage_requests(at);
     CREATE TABLE IF NOT EXISTS native_usage_files (
-      path TEXT PRIMARY KEY, device INTEGER NOT NULL, inode INTEGER NOT NULL,
-      size INTEGER NOT NULL, modified REAL NOT NULL, committed INTEGER NOT NULL
+      path TEXT PRIMARY KEY, device TEXT NOT NULL, inode TEXT NOT NULL,
+      size INTEGER NOT NULL, modified TEXT NOT NULL, committed INTEGER NOT NULL
     ) STRICT;`);
   return db;
 }
@@ -54,16 +54,18 @@ export async function indexNativeUsage(dataDir: string) {
     for (const entry of files) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
       const path = join(entry.parentPath, entry.name), key = relative(root, path);
-      const fileStat = await stat(path).catch(error => { if (error.code === "ENOENT") return; throw error; });
+      const fileStat = await stat(path, { bigint: true }).catch(error => { if (error.code === "ENOENT") return; throw error; });
       if (!fileStat) continue;
+      // Windows file IDs can exceed Number.MAX_SAFE_INTEGER; retain exact identity.
+      const device = String(fileStat.dev), inode = String(fileStat.ino), modified = String(fileStat.mtimeNs), size = Number(fileStat.size);
       const previous = cursor.get(key);
-      const sameFile = previous?.device === fileStat.dev && previous.inode === fileStat.ino;
-      if (sameFile && previous.size === fileStat.size && previous.modified === fileStat.mtimeMs) continue;
+      const sameFile = previous?.device === device && previous.inode === inode;
+      if (sameFile && previous.size === size && previous.modified === modified) continue;
       const file = await open(path, "r").catch(error => { if (error.code === "ENOENT") return; throw error; });
       if (!file) continue;
       try {
-        const start = sameFile && Number(previous.size) < fileStat.size ? Number(previous.committed) : 0;
-        const end = await committedEnd(file, start, fileStat.size);
+        const start = sameFile && Number(previous.size) < size ? Number(previous.committed) : 0;
+        const end = await committedEnd(file, start, size);
         if (end > start) {
           const input = file.createReadStream({ start, end: end - 1, autoClose: false, encoding: "utf8" });
           const lines = createInterface({ input, crlfDelay: Infinity });
@@ -83,7 +85,7 @@ export async function indexNativeUsage(dataDir: string) {
             }
           } finally { lines.close(); }
         }
-        saveFile.run(key, fileStat.dev, fileStat.ino, fileStat.size, fileStat.mtimeMs, end);
+        saveFile.run(key, device, inode, size, modified, end);
       } finally { await file.close(); }
     }
     db.exec("COMMIT");
