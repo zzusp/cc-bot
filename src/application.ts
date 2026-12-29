@@ -329,13 +329,13 @@ const watchSchema = {
 };
 const watchGuide = [
   "You are Watch, the internal runtime inspection and recovery session.",
-  "Inspect Bot runtime and collaboration evidence, repair only reversible failures with an existing recovery path, and report findings to Router.",
+  "Inspect Bot runtime and collaboration evidence and repair only reversible failures with an existing recovery path.",
   "Check channels and delivery receipts, ledger/task states, Router/Lead/Review/Team reachability, cross-session delivery and result return, stale recovering, expired checkAt, running+open settlement dead states, duplicate processing, self-wait loops, and every task closed or delivered in the last four hours. For recent terminal tasks, compare the original parent objective and acceptance criteria with the recorded close scope, Review verdict, work result, and final delivery receipt; report a possible child-round closure as a finding instead of silently accepting it.",
   "When a channel intake is paused without an active planned maintenance owner, treat it as a reversible runtime failure: use the existing channel operator `node src/operators/channels.ts resume <channel-id>` with the instance data directory, then query the same operator to verify it is unpaused. Preserve inbox rows and cursors; do not delete messages or blindly replay history.",
   "Bot mechanism failures (channels, sessions, tools, communication or runtime) must be reported to Router for the configured fallback channel, never to a normal business group. Business task or owner issues go to Router so it can reach the original Lead.",
   "Do not make business decisions, close or complete tasks, reassign owners, create business tasks, delete failure history, or blindly resend external messages. Use the original taskId, Lead and existing recovery flow.",
-  "After every repair, verify the resulting state. Return the structured checkId, scope, conclusion, evidence, actions, verification, remaining owner and next check time. If evidence is insufficient, state the gap instead of guessing.",
-  "Use native SendMessage only for one consolidated internal finding to Router at the supplied address; do not send external channel messages."
+  "After every repair, verify the resulting state. Return one structured report with status, conclusion, findings, actions and verification. Use healthy or repaired when no issue remains for another role; use needs_router or needs_lead for the remaining owner. If evidence is insufficient, state the gap instead of guessing.",
+  "The application hands the completed report to Router when a decision is needed. Do not send another copy of the report or external channel messages."
 ].join(" ");
 
 const leadAssistanceSchema = {
@@ -1364,16 +1364,16 @@ export class CCApplication {
     const startedAt = new Date().toISOString();
     this.#watchRun = (async () => {
       let sessionId = this.#watchSessionId;
+      let report: Parameters<TaskLedger["recordWatchRun"]>[0];
       try {
         const turn: Turn = {
           event: "watch-check",
           objective: "Run one complete internal Watch self-check now. Do not create a business task.",
-          message: JSON.stringify({ checkId, scheduledAt: notice.dueAt, routerAddress: this.#routerName() }),
+          message: JSON.stringify({ checkId, scheduledAt: notice.dueAt }),
           currentFacts: [
             "Watch checkId: " + checkId,
             "Scheduled at: " + notice.dueAt,
             "Current time: " + new Date().toISOString(),
-            "Router native address: " + this.#routerName(),
             "Inspect both active tasks and tasks whose phase changed to closed or delivered within the last four hours. For every recent terminal task, compare the parent task's original objective with the closure scope, Review verdict, work result, and final delivery receipt; a child-round/personal-confirmation ending must not be treated as parent completion.",
             "Use the runtime data index and authorized local evidence; do not infer health from a single successful tool call."
           ]
@@ -1385,8 +1385,7 @@ export class CCApplication {
             guidance: watchGuide
           });
         } catch (error) {
-          // A stale SDK session must not prevent later checks. Retry once with a
-          // fresh Watch session, while retaining the failed attempt in the run log.
+          // A stale SDK session must not prevent later checks.
           if (!sessionId) throw error;
           this.#event("watch.session.replaced", "Watch session could not be resumed; opened a replacement", "watch", undefined, undefined, {traceId: checkId});
           sessionId = undefined;
@@ -1396,28 +1395,68 @@ export class CCApplication {
           });
         }
         this.#watchSessionId = result.sessionId;
-        this.ledger.recordWatchRun({ id: checkId, startedAt, finishedAt: new Date().toISOString(), sessionId: result.sessionId,
-          status: typeof result.output === "object" && result.output && "status" in result.output ? String((result.output as {status?:unknown}).status) : "completed",
-          findings: typeof result.output === "object" && result.output && "findings" in result.output ? (result.output as {findings?:unknown[]}).findings : [result.text],
-          actions: typeof result.output === "object" && result.output && "actions" in result.output ? (result.output as {actions?:unknown[]}).actions : [],
-          verification: typeof result.output === "object" && result.output && "verification" in result.output ? (result.output as {verification?:unknown[]}).verification : [] });
-        this.ledger.acknowledgeDue(notice);
+        const output = result.output as {status?:string; conclusion?:string; findings?:unknown[]; actions?:unknown[]; verification?:unknown[]} | undefined;
+        report = {id:checkId, startedAt, finishedAt:new Date().toISOString(), sessionId:result.sessionId,
+          status:output?.status ?? "failed", conclusion:output?.conclusion,
+          findings:output?.findings ?? [result.text], actions:output?.actions ?? [], verification:output?.verification ?? []};
         this.#event("watch.completed", "Watch completed an internal self-check", "watch", undefined, result.durationMs, {traceId: checkId, state:"completed"});
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        this.ledger.recordWatchRun({ id: checkId, startedAt, finishedAt: new Date().toISOString(), sessionId, status:"failed", error:detail });
+        report = {id:checkId, startedAt, finishedAt:new Date().toISOString(), sessionId, status:"failed", error:detail};
         this.#event("watch.failed", "Watch self-check failed", "watch", undefined, undefined, {traceId: checkId, state:"failed"});
-        // Advance the recurring schedule even when Watch itself fails; otherwise
-        // one broken check would block every later check. Router receives the
-        // operational failure and can route it through the configured fallback.
-        this.ledger.suspendDue(notice, "no-progress");
-        try {
-          await this.#askRouter<Decision>({
-            event: "watch-failure", objective: "Route this internal Watch failure to the configured fallback channel. Do not create a business task or send it to a normal business group.",
-            message: JSON.stringify({checkId, error:detail}),
-            currentFacts: ["Watch failed before completing its self-check.", "Failure: " + detail, "Use the configured fallback channel for Bot mechanism incidents."]
-          }, undefined, {traceId:checkId});
-        } catch { /* Router failure is already recorded; the next Watch cycle must still be schedulable. */ }
+      }
+      this.ledger.recordWatchRun(report);
+      try {
+        if (!this.#available() || report.status === "healthy" || report.status === "repaired") return;
+        // Unlike an unsolicited native peer turn, this ordinary Router turn has
+        // a caller that executes the returned decision and records the outcome.
+        const fallback = this.#assistanceFallback();
+        const decision = await this.#askRouter<Decision>({
+          event: "watch-check",
+          objective: "Act on this internal Watch report. If the issue requires the original task Lead to continue, choose work with its exact existing taskId and the new evidence/instruction. Do not create a task. For a Bot mechanism incident that needs external help, choose assist with the message for the configured fallback conversation, without a named recipient. If no action is needed, choose ignore. Evaluate the current ledger before reopening an ended task; do not reopen intentionally withdrawn work.",
+          message: JSON.stringify(report),
+          currentFacts: [...(fallback ? ["Configured assistance fallback: " + JSON.stringify(fallback)] : ["No assistance fallback configured."]),
+            ...this.ledger.tasks().filter(task => task.phase !== "closed" && task.phase !== "delivered").map(task => describe(task))]
+        }, undefined, {traceId:checkId});
+        if (!this.#available()) return;
+        let verification: string;
+        if (decision?.action === "work") {
+          const task = decision.taskId && this.ledger.task(decision.taskId);
+          if (!task) verification = "No existing task was selected; no assignment was sent.";
+          else if (this.#patrolTaskActive(task.id)) verification = "Original task already has active execution: " + task.id;
+          else {
+            const instruction = decision.instruction ?? task.title;
+            if (this.#options.run) {
+              const previous = this.ledger.events(task.id).findLast(event => event.kind === "start")?.id;
+              await this.#startWork(task,instruction,undefined,undefined,checkId,undefined,undefined,[],notice,
+                undefined,[JSON.stringify(report)]);
+              const started = this.ledger.events(task.id).findLast(event => event.kind === "start");
+              verification = started && started.id !== previous
+                ? "Original task execution started: " + task.id + "; event " + started.id
+                : "No new execution event for original task: " + task.id;
+            } else {
+              const submitted = await this.#dispatchDueLead(notice,task,decision,JSON.stringify(report));
+              verification = "Original task assignment " + (submitted ? "submitted" : "not confirmed") + ": " + task.id;
+            }
+          }
+        } else if (decision?.action === "assist" && decision.assistance?.text.trim()) {
+          const receipt = await this.#sendFallbackNotice(decision.assistance.text,checkId + ":fallback",checkId);
+          verification = receipt
+            ? "Fallback receipt: " + JSON.stringify({id:receipt.id,state:receipt.state,messageId:receipt.messageId})
+            : "Fallback route unavailable; no channel send was attempted.";
+        } else {
+          verification = decision?.action === "ignore" ? "Router decided no further action was needed." : "Router returned no executable Watch decision.";
+        }
+        report.actions = [...report.actions ?? [], "Router decision: " + (decision?.action ?? "none")];
+        report.verification = [...report.verification ?? [], verification];
+      } catch (error) {
+        report.verification = [...report.verification ?? [], "Watch decision execution failed: " + (error instanceof Error ? error.message : String(error))];
+      } finally {
+        this.ledger.recordWatchRun(report);
+        // A failed check must not prevent future recurring checks. A work
+        // decision may already have consumed this occurrence via startScheduledWork.
+        if (report.status === "failed") this.ledger.suspendDue(notice, "no-progress");
+        else this.ledger.acknowledgeDue(notice);
       }
     })().finally(() => { this.#watchRun = undefined; });
     return this.#watchRun;
@@ -5131,12 +5170,19 @@ export class CCApplication {
     this.#event("channel.assistance",detail,"router",taskId,undefined,{traceId,state:"failed"});
   }
 
-  async #reportTaskBlockage(task: Task, traceId?: string, fault?:string) {
-    if (!this.#available() || !fault && (!task.interruption || task.followUp)) return;
+  async #sendFallbackNotice(text:string, operation:string, traceId?:string, taskId?:string): Promise<DeliveryReceipt | undefined> {
     const route = this.#assistanceFallback();
     if (!route) return;
     const conversationId = route.conversationId ?? (route.channelId === "web" ? "primary" : undefined);
     if (!conversationId) return;
+    const receipt = await this.channels.send({id:operation,channel:route.channelId,conversationId,text});
+    this.#event("channel.blockage-report","Internal blockage notice","router",taskId,undefined,
+      {traceId,id:operation,state:receipt.state==="sent" && receipt.messageId ? "completed" : receipt.state==="failed" ? "failed" : "running"});
+    return receipt;
+  }
+
+  async #reportTaskBlockage(task: Task, traceId?: string, fault?:string) {
+    if (!this.#available() || !fault && (!task.interruption || task.followUp)) return;
     const reason = task.interruption?.reason;
     // One factual alert per task/revision/blockage. This is not the task reply,
     // a business assistance message, or a reason to put the Lead into waiting.
@@ -5147,10 +5193,7 @@ export class CCApplication {
       : reason === "handoff-not-sent" ? "交办未能送达"
       : "任务中断，查账后仍未恢复");
     try {
-      const receipt = await this.channels.send({id:operation,channel:route.channelId,conversationId,
-        text:"任务报障：" + task.id.slice(0,12) + "，" + reasonText + "。原任务未完成。"});
-      this.#event("channel.blockage-report","Task blockage notice", "router",task.id,undefined,
-        {traceId,id:operation,state:receipt.state==="sent" && receipt.messageId ? "completed" : receipt.state==="failed" ? "failed" : "running"});
+      await this.#sendFallbackNotice("任务报障：" + task.id.slice(0,12) + "，" + reasonText + "。原任务未完成。",operation,traceId,task.id);
     } catch {
       this.#event("channel.blockage-report","Task blockage notice could not be submitted","router",task.id,undefined,
         {traceId,id:operation,state:"failed"});

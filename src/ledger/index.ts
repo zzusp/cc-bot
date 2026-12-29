@@ -823,7 +823,7 @@ export class TaskLedger {
     return row?.sessionId;
   }
 
-  recordWatchRun(run: { id: string; startedAt: string; sessionId?: string; finishedAt?: string; status: string; scope?: readonly string[]; findings?: readonly unknown[]; actions?: readonly unknown[]; verification?: readonly unknown[]; error?: string }): void {
+  recordWatchRun(run: { id: string; startedAt: string; sessionId?: string; finishedAt?: string; status: string; conclusion?: string; scope?: readonly string[]; findings?: readonly unknown[]; actions?: readonly unknown[]; verification?: readonly unknown[]; error?: string }): void {
     this.#db.prepare("INSERT INTO watch_runs (id, started_at, body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
       .run(run.id, timestamp(run.startedAt), JSON.stringify(run));
   }
