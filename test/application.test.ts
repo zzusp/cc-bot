@@ -2005,7 +2005,9 @@ test("Lead selects verification scope and keeps its direct check out of the outw
     assert.match(options.guidance ?? "", /names, background and full task descriptions only when they help the recipient understand or act/);
     if (options.role === "router") return result("router","",{action:"work",title:"更新测试条目",instruction:"Update the requested item."});
     assert.equal(options.role,"work");
-    assert.match(options.guidance ?? "",/own the task.*verified outcome.*subagents.*independent Claude sessions as team members.*form or adjust a team/);
+    assert.match(options.guidance ?? "",/own the task.*verified outcome/);
+    assert.equal(options.teamLead,true);
+    assert.ok(options.thinkMember,"the Lead may consult its optional Think member");
     assert.match(options.guidance ?? "",/configured tools and skills, task history, authorized evidence, and teammates/);
     assert.match(options.guidance ?? "",/choose another permitted route or advance independent work\. Reuse what is already verified/);
     assert.match(options.guidance ?? "",/Verify the result yourself first/);

@@ -739,7 +739,8 @@ for (const [accepted,empty] of [[true,false],[false,false],[true,true]]) test("l
     if(last.includes("Seed an existing SDK Lead."))return {type:"text",text:candidate};
     if(sys.includes("You are the independent Thread reviewer"))throw Error("Do not restart legacy content Review");
     if(sys.includes("You are the task Lead handling a task message or ledger reminder")){
-      assert.ok(!request.tools?.some(tool=>tool.name==="Bash"),"recovery cannot replay the original execution");
+      assert.ok(request.tools?.some(tool=>tool.name==="Bash"),"the original Lead retains its full configured tools");
+      assert.match(sys,/Do not execute business actions/,"a recovery disposition is not another execution");
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_saved_stop",input:{action:"close",instruction:verdictReason}};
     }
     return {type:"tool_use",name:"StructuredOutput",id:"toolu_saved_router",input:{action:"ignore"}};

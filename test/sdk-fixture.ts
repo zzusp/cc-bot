@@ -114,7 +114,7 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
 
 function fixtureReplyReview(body: any): Record<string, any> {
   const names = (body.tools ?? []).map((tool: {name:string}) => tool.name);
-  assert.ok(!names.some((name: string) => ["Bash","Write","Edit"].includes(name)), "Unexpected reply-review tools: " + names.join(", "));
+  for(const name of ["Read","Bash","Write","Edit"]) assert.ok(names.includes(name),"Missing configured Thread tool: " + name);
   const current = JSON.stringify(body.messages.at(-1));
   if (current.includes("Structured output provided successfully")) return { type:"text", text:"Reply checked." };
   const contents = body.messages.at(-1)?.content;
