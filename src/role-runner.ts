@@ -214,7 +214,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       leadPeerAddress ??= await namedPeerReady(handle.session, options, lead);
     };
     options = { ...options, guidance: [options.guidance,
-      ...(options.thinkingPeer ? [] : ["简单或能直接查证的事项自己处理。需要协作时，围绕整体目标和实际依赖，确定跨成员共用的设计决策、接口约定和共同验收事实，沿能力边界分派可独立交付和验收的 Goal。给成员目标、必要背景和验收标准，由成员自主实现、自验并返回证据；可独立推进的并行，有实际依赖时直接协作。不要按开发、测试、文档等阶段或操作步骤机械拆分，高度耦合时保留为一个 Goal。根据成果和依赖动态调整分工，Lead 协调跨边界决策与共享变更，整合验证整体结果。"]),
+      ...(options.thinkingPeer ? [] : ["简单或能直接查证的事项自己处理。需要协作时，围绕整体目标和实际依赖，确定跨成员共用的设计决策、接口约定及共同验收事实，沿能力边界分派可独立交付和验收的 Goal。给成员目标、必要背景和验收标准，由成员自主实现、自验并返回证据；可独立推进的并行，有实际依赖时直接协作。不要按开发、测试、文档等阶段或操作步骤机械拆分，高度耦合时保留为一个 Goal。根据成果和依赖动态调整分工，Lead 协调跨边界决策与共享变更，整合验证整体结果。"]),
       "Your own address is " + lead + ". Choose how many independent members you need, including none. " +
       "To enlist one, use SendMessage with a new name starting with " + prefix +
       " followed by a short role label (1-32 lowercase letters, digits or hyphens). The first assignment starts that session. " +
