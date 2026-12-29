@@ -17,6 +17,7 @@ import { consoleAssets } from "./console/web.ts";
 import { createWorkLog } from "./console/work-log.ts";
 import { createWebAPI, createWebChannel } from "./console/web-api.ts";
 import { ConsoleHistory } from "./console/history.ts";
+import { NativeUsageHistory } from "./console/usage-history.ts";
 import { openRoleRunner, RoleRunError } from "./role-runner.ts";
 import type { ApplicationOptions } from "./application.ts";
 
@@ -105,9 +106,10 @@ export async function startService(options: ServiceOptions) {
     }
   });
   await app.startRouter().catch(() => {}); // Bring up the resident before channel polling; the service tick retries a disconnected session.
+  const usageHistory = hasLegacyAssets ? new NativeUsageHistory(dataDir) : undefined;
   const web = options.console && eventHistory && await startConsole({
     ...options.console, snapshot: () => app.snapshot(),
-    legacy: hasLegacyAssets ? createWebAPI({ app, channels, ledger, knowledge, history: eventHistory, options, adapters, dataDir, workspace, workLog, modelSettings }) : undefined,
+    legacy: hasLegacyAssets ? createWebAPI({ app, channels, ledger, knowledge, history: eventHistory, options, adapters, dataDir, workspace, workLog, modelSettings, usageHistory }) : undefined,
     history: (before, _, traceId) => eventHistory.page(before, traceId),
     reviews: (taskId, before, limit) => ledger.reviewHistory(taskId, before, limit)
   });
@@ -119,6 +121,7 @@ export async function startService(options: ServiceOptions) {
   let routerWake: NodeJS.Immediate | undefined;
   let patrolWake: NodeJS.Immediate | undefined;
   let nextIndexRefresh = 0;
+  let nextUsageRefresh = 0;
   let contactSequence = 0;
   let nextContactScan = 0;
   let contactScan: Promise<void> | undefined;
@@ -144,6 +147,10 @@ export async function startService(options: ServiceOptions) {
     if (!inboxOnly) void app.startRouter().catch(() => {});
     if (!inboxOnly) {
       const now = Date.now();
+      if (usageHistory && now >= nextUsageRefresh) {
+        nextUsageRefresh = now + 5 * 60_000;
+        void usageHistory.refresh().catch(() => console.error("Native usage indexing failed"));
+      }
       if (!contactScan && now >= nextContactScan) {
         contactScan = (async () => {
           const senders = inbox.observedContactSenders(contactSequence);
@@ -249,6 +256,7 @@ export async function startService(options: ServiceOptions) {
       await app.waitForWork();
       await app.close();
       await web?.close();
+      await usageHistory?.idle().catch(() => {});
       chatgptAuth.close();
       await chatgptBridge.close();
       eventHistory?.close();

@@ -22,6 +22,8 @@
 | tasks.sqlite／learning | 后台记忆学习队列及处理结果。 | id：队列标识；task：任务或每日复盘等来源键；seq：任务事件顺序边界；source：触发类型；session：关联会话；marker：幂等键；state：处理状态；attempt：尝试次数；due：可重试时间；result：输入或结果 JSON；error：失败分类。 |
 | console.sqlite／console_events | 控制台与运行链路事件。 | seq：写入顺序号；id：事件标识；event：含角色、任务或 trace 等信息的事件 JSON。 |
 | console.sqlite／lead_execution_turns | 每次 Lead 真实执行耗时；与滚动事件记录分开保存。 | id：执行轮次对应事件标识；task_id：所属任务；milliseconds：实测执行毫秒数。 |
+| token-usage.sqlite：native_usage_requests | SDK 已持久化的模型请求用量，独立于控制台事件保留范围。 | id：模型响应 ID（全局去重）；at：最早记录时间；input、output、cache_read、cache_write：真实累计字段，未知为空。 |
+| token-usage.sqlite：native_usage_files | SDK 历史增量读取位置。 | path：相对记录路径；device、inode、size、modified：文件身份与版本；committed：已处理的完整行字节位置。 |
 | memory-usage.sqlite／usage_totals | 实例记忆读取和搜索统计。 | singleton：固定为 1；since：开始统计时间；reads：读取次数；searches：搜索次数；last_used：最近一次记录时间，不代表记忆已被应用。 |
 | memory-usage.sqlite／usage_markers | 实例级使用事件去重。 | id：事件幂等标识；kind：读取或搜索；at：事件时间。 |
 | memory-usage.sqlite／usage_entry_markers | 条目级使用事件去重。 | id：事件幂等标识；entry_key：条目索引键；kind：读取或搜索；at：事件时间。 |

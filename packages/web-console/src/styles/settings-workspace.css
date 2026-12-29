@@ -250,7 +250,7 @@
 }
 
 .usage-stats-card { max-width:760px; overflow:hidden; }
-.usage-stats-card .settings-card-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
+.usage-stats-card .settings-card-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:18px; }
 .usage-stats-card .settings-card-heading h2 { margin:0; }
 .usage-heading { display:flex; align-items:baseline; gap:10px; }
 .usage-eyebrow { color:var(--board-primary); font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
@@ -276,7 +276,7 @@
 .usage-chart-column { display:flex; flex:1 0 20px; min-width:20px; height:100%; flex-direction:column; align-items:center; justify-content:end; gap:7px; border-radius:6px; outline:0; }
 .usage-chart-column:focus-visible { box-shadow:0 0 0 2px color-mix(in srgb,var(--board-focus) 45%,transparent); }
 .usage-chart-bar-wrap { display:flex; align-items:end; justify-content:center; width:100%; height:calc(100% - 18px); }
-.usage-chart-bar { width:min(20px,100%); min-height:4px; border-radius:6px 6px 2px 2px; background:var(--board-primary); box-shadow:0 3px 10px color-mix(in srgb,var(--board-primary) 18%,transparent); transition:height .2s ease; }
+.usage-chart-bar { width:min(20px,100%); min-height:0; border-radius:6px 6px 2px 2px; background:var(--board-primary); box-shadow:0 3px 10px color-mix(in srgb,var(--board-primary) 18%,transparent); transition:height .2s ease; }
 .usage-chart-column span { color:var(--board-muted); font-size:10px; white-space:nowrap; transform:translateY(1px); }
 .usage-chart-column .is-label-hidden { visibility:hidden; }
 .usage-chart-tooltip { position:absolute; top:8px; z-index:2; display:grid; gap:7px; min-width:168px; padding:10px 12px; border:1px solid var(--board-border); border-radius:9px; background:var(--board-surface); box-shadow:0 8px 24px rgb(20 28 44 / 14%); pointer-events:none; transform:translateX(-50%); }
@@ -286,3 +286,30 @@
 .usage-chart-tooltip b { margin-left:auto; color:var(--board-text); font-weight:650; font-variant-numeric:tabular-nums; }
 .usage-chart-empty { margin:auto; color:var(--board-muted); font-size:12px; }
 @media(max-width:600px) { .usage-stats-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .usage-total { padding:18px; } .usage-total strong { font-size:34px; } .usage-chart-heading > div:first-child { gap:6px; } }
+
+.usage-date-controls { display:flex; gap:4px; align-items:center; }
+.usage-date-controls .board-icon-button { flex:none; width:29px; height:30px; }
+.usage-date-picker { position:relative; flex:none; }
+.usage-date-trigger { display:flex; align-items:center; gap:9px; height:30px; border:1px solid var(--board-border); border-radius:7px; padding:0 9px; color:var(--board-text); background:var(--board-surface); font:inherit; font-size:12px; font-variant-numeric:tabular-nums; cursor:pointer; white-space:nowrap; }
+.usage-date-trigger:hover,.usage-date-trigger[aria-expanded=true] { border-color:var(--board-focus); }
+.usage-date-trigger svg { color:var(--board-muted); }
+.usage-date-popover { position:absolute; top:calc(100% + 8px); right:0; z-index:20; width:272px; padding:11px; border:1px solid var(--board-border); border-radius:12px; color:var(--board-text); background:var(--board-surface); box-shadow:0 12px 36px rgb(20 28 44 / 16%); }
+.usage-calendar-heading { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px; }
+.usage-calendar-heading strong { font-size:13px; font-weight:650; white-space:nowrap; }
+.usage-calendar-grid { display:grid; gap:3px; }
+.usage-calendar-row { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; text-align:center; }
+.usage-calendar-row > span { display:grid; place-items:center; height:26px; font-size:11px; color:var(--board-muted); }
+.usage-calendar-day { width:100%; height:32px; border:0; border-radius:7px; background:transparent; color:var(--board-text); font:inherit; font-size:12px; font-variant-numeric:tabular-nums; cursor:pointer; }
+.usage-calendar-day[data-outside=true] { color:var(--board-muted); }
+.usage-calendar-day:not(:disabled):hover { background:var(--board-panel); color:var(--board-text); }
+.usage-calendar-day[aria-current=date]:not([data-selected=true]) { box-shadow:inset 0 0 0 1px var(--board-primary); color:var(--board-primary); }
+.usage-calendar-day[data-selected=true],.usage-calendar-day[data-selected=true]:hover { background:var(--board-primary); color:white; font-weight:650; }
+.usage-calendar-day:disabled { color:var(--board-muted); opacity:.4; cursor:default; }
+.usage-calendar-day:focus-visible { outline:2px solid var(--board-focus); outline-offset:1px; }
+.usage-date-trigger:focus-visible,.usage-today:focus-visible { outline:2px solid var(--board-focus); outline-offset:2px; }
+.usage-today { flex:none; min-width:42px; white-space:nowrap; height:30px; padding:0 8px; border:0; background:none; color:var(--board-primary); border-radius:6px; cursor:pointer; font:inherit; font-size:12px; }
+.usage-today:disabled { color:var(--board-muted); cursor:default; }
+.usage-total .usage-total-aside { display:flex; flex-direction:column; align-items:flex-end; gap:5px; font-variant-numeric:tabular-nums; }
+.usage-coverage { margin-top:10px; font-size:12px; color:var(--board-muted); }
+.usage-loading { min-height:400px; display:grid; place-items:center; }
+@media(max-width:600px) { .usage-date-popover { right:auto; left:-33px; width:min(272px,calc(100vw - 62px)); } .usage-date-controls { width:100%; } .usage-chart-heading > div:first-child { flex-wrap:wrap; } .usage-total { flex-wrap:wrap; } .usage-total .usage-total-aside { align-items:flex-start; } }

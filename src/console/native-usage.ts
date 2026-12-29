@@ -2,12 +2,13 @@ import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { createInterface } from "node:readline";
 
-const fields = {
+export const nativeUsageFields = {
   input: "input_tokens",
   output: "output_tokens",
   cacheWrite: "cache_creation_input_tokens",
   cacheRead: "cache_read_input_tokens"
 } as const;
+const fields = nativeUsageFields;
 type Field = keyof typeof fields;
 const keys = Object.keys(fields) as Field[];
 type Counts<T> = Record<Field, T>;
@@ -66,7 +67,7 @@ function readback(state: State): NativeTokenUsage {
   return { ...counts, total: Number.isSafeInteger(total) ? total : null, basis: "committed-native-entries" };
 }
 
-async function committedEnd(file: FileHandle, start: number, end: number) {
+export async function committedEnd(file: FileHandle, start: number, end: number) {
   // Don't include a tail record that the SDK is still appending.
   while (end > start) {
     const begin = Math.max(start, end - 64 * 1024);

@@ -6,8 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { ConsoleHistory, consoleHistoryLimit } from "../src/console/history.ts";
-import { eventPageSize, type ConsoleEvent, type ConsoleHistoryPage, type ConsoleSnapshot } from "../src/console/index.ts";
+import { consoleHistoryLimit } from "../src/console/history.ts";
+import { eventPageSize, type ConsoleHistoryPage, type ConsoleSnapshot } from "../src/console/index.ts";
 import { startService, type ServiceOptions } from "../src/service.ts";
 
 test("service restart keeps bounded console event history and a stable indexed cursor", async t => {
@@ -95,32 +95,4 @@ test("service restart keeps bounded console event history and a stable indexed c
   const nextPage = await (await fetch(service.consoleUrl + "/api/events?before=" + encodeURIComponent(firstPage.nextCursor!))).json() as ConsoleHistoryPage;
   assert.equal(nextPage.events.length, eventPageSize);
   assert.equal(nextPage.events.some(event => firstPage.events.some(item => item.id === event.id)), false);
-});
-
-
-test("token usage aggregates the selected source once per model request", () => {
-  const history = new ConsoleHistory(":memory:");
-  // Keep the fixture inside the rolling 24-hour/7-day windows regardless of when CI runs.
-  const anchor = Math.floor(Date.now() / (60 * 60 * 1000)) * (60 * 60 * 1000);
-  const eventAt = new Date(anchor).toISOString();
-  const beijingBucket = new Date(anchor + 8 * 60 * 60 * 1000).toISOString();
-  const expectedHour = beijingBucket.slice(0, 13) + ":00:00+08:00";
-  const expectedDay = beijingBucket.slice(0, 10);
-  const event = (id: string, source: "provider" | "sdk", usage: ConsoleEvent["usage"]): ConsoleEvent => ({
-    id, kind: "model.output", label: id, at: eventAt, requestId: "request-1", usage
-  });
-  history.append([
-    event("response", "provider", {source: "provider", inputTokens: 10, cacheReadTokens: 4, cacheWriteTokens: 2}),
-    event("output", "provider", {source: "provider", inputTokens: 10, outputTokens: 7, cacheReadTokens: 4, cacheWriteTokens: 2}),
-    event("sdk", "sdk", {source: "sdk", inputTokens: 100, outputTokens: 100})
-  ]);
-  const usage = history.tokenUsage();
-  assert.deepEqual({...usage, hourly: undefined, daily: undefined}, {status: "ready", basis: "retained-console-history", source: "provider",
-    inputTokens: 10, outputTokens: 7, cacheReadTokens: 4, cacheWriteTokens: 2, totalTokens: 23, requests: 1, recordedEvents: 3,
-    hourly: undefined, daily: undefined});
-  assert.deepEqual(usage.hourly.find(item => item.at === expectedHour), {at: expectedHour, tokens: 23});
-  assert.deepEqual(usage.daily.find(item => item.at === expectedDay), {at: expectedDay, tokens: 23});
-  assert.equal(usage.hourly.length, 24);
-  assert.equal(usage.daily.length, 7);
-  history.close();
 });

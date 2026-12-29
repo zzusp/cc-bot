@@ -8,6 +8,10 @@ Authenticated pages use one quiet light shell: pale gray navigation, neutral rou
 
 Keep the shared left navigation and a single reading canvas. In light mode the record surface is pure white with rounded framing and neutral-gray incoming messages; honor the existing app theme in dark mode. Use the shared header and search controller, with search in the header and workspace actions still reachable in navigation. Open directly on recorded messages: no second heading, channel tabs, or full-height secondary rail. The collapsible context window floats at the top right without moving the transcript. Wide screens reserve a right margin; narrow screens reserve only the collapsed header clearance so the open card can float over the records. Keep origin and time on one line beneath their bubble, and show the recorded elapsed time in the turn summary, with tool names available inside the disclosure. The Router account row opens an upward menu for the existing workspace actions. The existing execution renderer owns ordering, source labels, record search, older history, loading and access/error states; appearance must not invent message or delivery data.
 
+## Usage statistics
+
+Use the existing neutral settings cards and blue chart. The selected Beijing date controls both the four token totals and the hourly (calendar day) or daily (seven days ending on that date) view. Keep cumulative recorded usage visible independently. Use a compact date picker, previous/next controls, and Today; no additional refresh button. Date changes must not display another date's data, and unrecorded fields must not be represented as complete usage.
+
 ## Public website
 
 Use the original Night Bot website composition, home layout, orbital moon illustration and white/blue palette from the pinned reference. Adapt only branding, product examples and documentation links to CC Bot. Keep the Night Bot and BoardUI notices. The console is a separate product surface and unchanged.

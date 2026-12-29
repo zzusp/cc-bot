@@ -3,14 +3,6 @@ import { eventPageSize, projectEvent, type ConsoleEvent, type ConsoleHistoryPage
 
 export const consoleHistoryLimit = 2_000;
 
-  const beijingOffsetMs = 8 * 60 * 60 * 1000;
-  const beijingBucketKey = (timestamp: number, unit: "hour" | "day") => {
-    const local = new Date(timestamp + beijingOffsetMs);
-    const date = local.toISOString();
-    return unit === "hour" ? date.slice(0, 13) + ":00:00+08:00" : date.slice(0, 10);
-  };
-
-
 export class ConsoleHistory {
   readonly #db: DatabaseSync;
   readonly #insert: StatementSync;
@@ -23,7 +15,6 @@ export class ConsoleHistory {
   readonly #trace: StatementSync;
   readonly #event: StatementSync;
   readonly #receiptEvents: StatementSync;
-  readonly #tokenUsage: StatementSync;
   readonly #scope: StatementSync;
   readonly #scopeTask: StatementSync;
   readonly #contextScope: StatementSync;
@@ -107,14 +98,7 @@ export class ConsoleHistory {
     this.#event = this.#db.prepare("SELECT event FROM console_events WHERE id = ?");
     this.#receiptEvents = this.#db.prepare(`SELECT id, json_extract(event, '$.kind') AS kind, json_extract(event, '$.at') AS at
       FROM console_events WHERE id GLOB 'receipt:*' ORDER BY seq DESC LIMIT 400`);
-    this.#tokenUsage = this.#db.prepare(`SELECT id, json_extract(event, '$.at') AS at,
-      COALESCE(json_extract(event, '$.requestId'), id) AS requestId,
-      json_extract(event, '$.usage.source') AS source,
-      json_extract(event, '$.usage.inputTokens') AS inputTokens,
-      json_extract(event, '$.usage.outputTokens') AS outputTokens,
-      json_extract(event, '$.usage.cacheReadTokens') AS cacheReadTokens,
-      json_extract(event, '$.usage.cacheWriteTokens') AS cacheWriteTokens
-      FROM console_events WHERE json_extract(event, '$.usage.source') IS NOT NULL`);
+
   }
 
   append(events: readonly ConsoleEvent[]) {
@@ -172,60 +156,6 @@ export class ConsoleHistory {
     const compact = taskId ? this.#compactTask.get(taskId, role) : this.#compactScope.get(role);
     if (compact) rows.push(compact);
     return rows.map(row => JSON.parse(row.event as string) as ConsoleEvent);
-  }
-
-  tokenUsage() {
-    type Source = "provider" | "sdk" | "estimated";
-    type Row = { id: string; at: string; requestId: string; source: Source; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null };
-    type Request = { source: Source; at: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
-    const requests = new Map<string, Request>();
-    let recordedEvents = 0;
-    for (const row of this.#tokenUsage.all() as Row[]) {
-      if (!(row.source === "provider" || row.source === "sdk" || row.source === "estimated")) continue;
-      recordedEvents++;
-      const key = row.source + ":" + row.requestId;
-      const previous = requests.get(key) ?? { source: row.source, at: row.at, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-      if (row.at > previous.at) previous.at = row.at;
-      for (const field of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const) {
-        if (Number.isSafeInteger(row[field]) && row[field]! >= 0) previous[field] = Math.max(previous[field], row[field]!);
-      }
-      requests.set(key, previous);
-    }
-    const source = (["provider", "sdk", "estimated"] as const).find(candidate => [...requests.values()].some(row => row.source === candidate)) ?? null;
-    const selected = [...requests.values()].filter(row => row.source === source);
-    const totals = selected.reduce((sum, row) => ({
-      inputTokens: sum.inputTokens + row.inputTokens,
-      outputTokens: sum.outputTokens + row.outputTokens,
-      cacheReadTokens: sum.cacheReadTokens + row.cacheReadTokens,
-      cacheWriteTokens: sum.cacheWriteTokens + row.cacheWriteTokens
-    }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
-    const hourly = new Map<string, number>();
-    const daily = new Map<string, number>();
-    for (const row of selected) {
-      const total = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens;
-      const timestamp = Date.parse(row.at);
-      if (!Number.isFinite(timestamp)) continue;
-      const hour = beijingBucketKey(timestamp, "hour");
-      const day = beijingBucketKey(timestamp, "day");
-      hourly.set(hour, (hourly.get(hour) ?? 0) + total);
-      daily.set(day, (daily.get(day) ?? 0) + total);
-    }
-    const anchor = selected.map(row => Date.parse(row.at)).filter(Number.isFinite).reduce((max, value) => Math.max(max, value), Date.now());
-    const filledBuckets = (values: Map<string, number>, count: number, unit: "hour" | "day") => {
-      const local = new Date(anchor + beijingOffsetMs);
-      const end = unit === "hour"
-        ? Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), local.getUTCHours()) - beijingOffsetMs
-        : Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - beijingOffsetMs;
-      const step = unit === "hour" ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-      return Array.from({length: count}, (_, index) => {
-        const timestamp = end - (count - index - 1) * step;
-        const key = beijingBucketKey(timestamp, unit);
-        return {at: key, tokens: values.get(key) ?? 0};
-      });
-    };
-    return { status: "ready" as const, basis: "retained-console-history" as const, source,
-      ...totals, totalTokens: totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens,
-      requests: selected.length, recordedEvents, hourly: filledBuckets(hourly, 24, "hour"), daily: filledBuckets(daily, 7, "day") };
   }
 
   recentReceipts(): NonNullable<ConsoleSnapshot["receipts"]> {

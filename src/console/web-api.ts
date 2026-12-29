@@ -20,6 +20,7 @@ import type { TaskLedger } from "../ledger/index.ts";
 import type { Task } from "../ledger/types.ts";
 import type { ConsoleEvent } from "./index.ts";
 import type { ConsoleHistory } from "./history.ts";
+import { NativeUsageHistory, usageDate, validUsageDate } from "./usage-history.ts";
 import { routerOriginLabel, type RouterOrigin } from "./router-origin.ts";
 import { nativeSessionPage, nativeSessionLastInput, visibleToolBody } from "./web-sessions.ts";
 import { readTaskRecord } from "../task-workspace.ts";
@@ -142,12 +143,12 @@ const number = (input: string | null, fallback: number) => input !== null && /^\
 const page = <T>(items: readonly T[], offset: number, limit: number) =>
   ({ items: items.slice(offset, offset + limit), total: items.length, offset, nextOffset: offset + limit < items.length ? offset + limit : null });
 
-export function createWebAPI({ app, channels, ledger, knowledge, history, options, adapters, dataDir, workspace, workLog, modelSettings }:
+export function createWebAPI({ app, channels, ledger, knowledge, history, options, adapters, dataDir, workspace, workLog, modelSettings, usageHistory = new NativeUsageHistory(dataDir) }:
   { app: CCApplication; channels: ChannelGateway; ledger: TaskLedger; knowledge: Knowledge; history: ConsoleHistory;
     options: { env?: NodeJS.ProcessEnv; model?: string; dingtalkSubscriptions?: DingTalkSubscriptionConfig; channelStatus?: (channel: string) => { connected: boolean; degraded: boolean } | undefined;
       conversationName?: (channel: string, conversationId: string) => string | undefined;
       conversationConnected?: (channel: string, conversationId: string) => boolean | undefined }; adapters: readonly ChannelAdapter[]; dataDir: string; workspace: string;
-    workLog: Awaited<ReturnType<typeof createWorkLog>>; modelSettings?: ReturnType<typeof openModelSettings> }) {
+    workLog: Awaited<ReturnType<typeof createWorkLog>>; modelSettings?: ReturnType<typeof openModelSettings>; usageHistory?: NativeUsageHistory }) {
   const recovering = (task: Task) => !!task.interruption && !task.followUp && (task.phase==="running" || task.phase==="queued") &&
     (app?.isRecoveringInterruption?.(task.id,task.interruption.eventId) ?? false);
   const isExecuting = (task: Task) => recovering(task) || task.phase === "running" && !task.interruption && !task.followUp;
@@ -331,7 +332,11 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
     const settings = await operatorSettings.api(request);
     if (settings) return settings;
     if (path === "/settings/appearance" && method === "PUT") return ok(await appearance.save(await body()));
-    if (get && path === "/usage") return ok(history.tokenUsage());
+    if (get && path === "/usage") {
+      const date = query.get("date") ?? usageDate();
+      if (!validUsageDate(date)) return webError(400, "INVALID_USAGE_DATE");
+      return ok(await usageHistory.read(date));
+    }
     if (get && path === "/overview") {
       const tasks = ledger.tasks();
       const recent = tasks.toSorted((a, b) => Number(isExecuting(b)) - Number(isExecuting(a)) || latestFirst(a, b));
