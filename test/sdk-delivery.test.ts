@@ -222,6 +222,55 @@ test("actual SDK roles and durable ledger deliver a channel work result end to e
     finally { await app.close(); }
   }
 });
+test("two ordinary assistance handoffs and one original-source result use direct native delivery", {timeout:60000}, async t=>{
+  const goal="Send both requests to support and report their delivery status to this original conversation.";
+  const asks=["Please verify data source A.","Please verify data source B."], final="Both requests were sent to support.";
+  const f=await fixture(t,request=>{
+    const system=JSON.stringify(request.system),all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
+    const publication=preparedRouterSend(request,"toolu_two_assign");if(publication)return publication;
+    if(request.tools?.some((tool:any)=>tool.name==="StructuredOutput"&&tool.input_schema?.properties?.goalStatus))
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_two_goal",input:{accepted:true,goalStatus:"complete",finalApproved:true,reason:"The goal is to deliver the two requests and report their status, not to claim the data were verified."}};
+    if(system.includes("You are the independent Thread reviewer")||system.includes("You are the independent authorization operation reviewer"))assert.fail("Ordinary requests must not invoke Review");
+    if(system.includes("Execute the assigned work")) {
+      const to=system.match(/cc-[a-f0-9]{12}/)?.[0]??all.match(/cc-[a-f0-9]{12}/)?.[0],ref=(system+all).match(/lead-dispatch:[a-f0-9-]+/)?.[0];
+      assert.ok(to&&ref);
+      const n=asks.findIndex((_,i)=>!all.includes("toolu_two_ask_"+i));
+      if(n>=0)return {type:"tool_use",name:"SendMessage",id:"toolu_two_ask_"+n,input:{to,message:ref+"\n"+JSON.stringify({text:asks[n],route:"assist",disposition:{action:"assist",assistance:{text:asks[n],nextStep:"Verify data source "+n,checkAt:"2090-01-01T00:00:00Z"}}}),summary:"Ask support"}};
+      if(!all.includes("toolu_two_final")) {
+        assert.match(all,/Actual assistance outcome/);
+        return {type:"tool_use",name:"SendMessage",id:"toolu_two_final",input:{to,message:ref+"\n"+JSON.stringify({text:final,route:"business-room",replyTo:"business-request",disposition:{action:"reply"},final:true}),summary:"Report to original requester"}};
+      }
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_two_complete",input:{decision:{kind:"complete",reason:final}}};
+    }
+    if(last.includes("<message>Ledger notice</message>"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_two_settle",input:{decision:{kind:"complete",reason:final}}};
+    if(last.includes("toolu_two_assign")||last.includes("lead-dispatch:"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_two_idle",input:{action:"ignore"}};
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_two_route",input:{action:"work",title:"Support requests",instruction:goal}};
+  });
+  const {CCApplication}=await import("../src/application.ts");
+  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
+  const {TaskLedger}=await import("../src/ledger/index.ts");
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const sent:{room:string;text:string;replyTo?:string}[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){
+    sent.push({room:i.conversationId,text:i.text,replyTo:i.replyTo});
+    return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"sent-"+sent.length};
+  }}]});
+  const app=new CCApplication({...f,channels,ledger});
+  try {
+    assert.equal(app.setAssistanceFallbackChannel("fixture","helper-room"),true);
+    channels.receive({channel:"fixture",conversationId:"business-room",messageId:"business-request",senderId:"owner",kind:"message",revision:"1",occurredAt:Date.now(),text:goal});
+    await app.poll();await app.waitForWork();
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.phase,"delivered",JSON.stringify({task,sent}));
+    assert.deepEqual(sent.filter(x=>x.room==="helper-room").map(x=>x.text),asks);
+    assert.deepEqual(sent.filter(x=>x.text===final),[{room:"business-room",text:final,replyTo:"business-request"}]);
+    assert.equal(ledger.assistanceReceipts(task.id).filter(x=>x.outcome==="sent").length,2);
+    assert.equal(ledger.receipt(task.delivery!.receiptId)?.source.messageId,"business-request");
+    assert.equal(task.review?.role,"goal-review");
+    assert.ok(!task.sessions.review);
+  }finally{await app.close();ledger.close();store.close();}
+});
+
 test("Router gets the index, but not profile bodies, in the first model request and after restart", { timeout: 60000 }, async t => {
   const f = await fixture(t, () => ({ type: "tool_use", id: "toolu_contacts_reply", name: "StructuredOutput",
     input: { action: "reply", outline:{conclusion:"Fixture reply"}, text: "Fixture reply" } }));
@@ -712,7 +761,7 @@ for (const partial of [false,true]) test("the original Lead and Control exchange
   const question = "Check the current task source and delivery receipts.";
   const finding = partial ? "One acceptance item passed; another item remains." : "Control confirmed the recorded source.";
   let controlSawQuestion=false, leadSawFinding=false, endingReview=false;
-  
+
   const f=await fixture(t,request=>{
     const system=JSON.stringify(request.system), last=JSON.stringify(request.messages.at(-1));
     if((system.includes("Review goal integrity, not wording") || request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus))) {
