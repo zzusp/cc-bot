@@ -1260,7 +1260,7 @@ test("the Bot reconciles a historical final quote without sending or reopening W
   ledger.record(taskId, { kind: "link-session", role: "router", sessionId });
   ledger.record(taskId, { kind: "start" });
   ledger.record(taskId, { id: "work-final", kind: "work-complete", sessionId: "work", result: "Confirmed text" });
-  ledger.record(taskId, { kind: "review", sessionId: "review", accepted: true, finalApproved: true, reason: "Verified" });
+  ledger.record(taskId, { kind: "review", role: "goal-review", sessionId: "review", accepted: true, finalApproved: true, reason: "Verified" });
   const sendAt = Date.now() - 32_000, at = (x: number) => new Date(x).toISOString();
   const op = "work-final:delivery";
   ledger.recordReceipt({ id: op, taskId, source, outcome: "unknown", final: true, fileAttached: false, workEventId: "work-final" });
