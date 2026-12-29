@@ -23,6 +23,12 @@ test("native Router reads its actual transcript chain from the dedicated SDK dir
     assert.notEqual(compacted.sessionId,result.sessionId);
     assert.match(compacted.summary,/Native fixture summary or answer/);
     assert.ok(await successor.latestTranscriptEntry());
+    const beforeReplay=await successor.contextUsage();
+    const requestsBeforeReplay=f.requests.length;
+    assert.equal(await successor.appendTranscript("Replay delta. "+"long delta abcdefghi ".repeat(3000)),true);
+    const afterReplay=await successor.contextUsage();
+    assert.ok(afterReplay.totalTokens > beforeReplay.totalTokens + 5000, JSON.stringify({before:beforeReplay.totalTokens,after:afterReplay.totalTokens}));
+    assert.equal(f.requests.length,requestsBeforeReplay, "Reading the replayed SDK window is not a model turn");
     const final=await successor.run({objective:"Continue",message:"Next native turn"},()=>{});
     assert.equal(final.sessionId,compacted.sessionId);
     assert.match(final.text,/Native fixture summary or answer/);
@@ -34,16 +40,19 @@ test("native Router reads its actual transcript chain from the dedicated SDK dir
 import { CCApplication } from "../src/application.ts";
 import { ChannelGateway, ChannelStore } from "../src/channels/index.ts";
 import { TaskLedger } from "../src/ledger/index.ts";
+import { ConsoleHistory } from "../src/console/history.ts";
+import { createWebAPI } from "../src/console/web-api.ts";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 test("Router crosses its SDK 80% watermark, keeps foreground live, then promotes compacted successor with deltas", {timeout:60000}, async t=>{
   const compactStarted=Promise.withResolvers<void>(), compactRelease=Promise.withResolvers<void>();
+  const isCompact=(last:string)=>/summary of (?:the|this) conversation|summariz[eing]+ (?:the|this) conversation|detailed summary/i.test(last);
   const f=await fixture(t,(req,n)=>{
     const all=JSON.stringify(req.messages);
     const last=JSON.stringify(req.messages.at(-1));
-    if(/summary of (?:the|this) conversation|summariz[eing]+ (?:the|this) conversation|detailed summary/i.test(last)){
+    if(isCompact(last)){
       compactStarted.resolve();
       return {type:"text",text:"Native summary of first Router turn.",wait:compactRelease.promise};
     }
@@ -53,7 +62,8 @@ test("Router crosses its SDK 80% watermark, keeps foreground live, then promotes
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
   const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){return {id:intent.id,state:"sent",messageId:"sent",channel:intent.channel,conversationId:intent.conversationId};}}]});
-  const app=new CCApplication({...f,shadowRouterCompaction:true,channels,ledger});
+  const eventHistory=new ConsoleHistory(join(f.dataDir,"console.sqlite"));
+  const app=new CCApplication({...f,shadowRouterCompaction:true,channels,ledger,eventHistory});
   const session=async()=>(await readFile(join(f.dataDir,"router-session"),"utf8")).trim();
   const ask=async(text:string)=>{
     channels.receive({channel:"fixture",conversationId:"room",messageId:text,senderId:"operator",kind:"message",text,occurredAt:Date.now(),revision:"1"});
@@ -72,6 +82,7 @@ test("Router crosses its SDK 80% watermark, keeps foreground live, then promotes
     assert.equal(await session(),base);
     await ask("during-shadow");
     assert.equal(await session(),base);
+    const requestsBeforeSwap=f.requests.length;
     compactRelease.resolve();
     for(let i=0;i<150 && !(app.snapshot().events.some(x=>x.kind==="router.shadow.swapped"));i++) await delay(100);
     const swapped=app.snapshot().events.find(x=>x.kind==="router.shadow.swapped");
@@ -79,14 +90,37 @@ test("Router crosses its SDK 80% watermark, keeps foreground live, then promotes
     assert.match(swapped.label,/replayed=1/);
     const successor=await session();
     assert.notEqual(successor,base);
+    // The console must show the successor's actual SDK window before another model turn.
+    for(let i=0;i<60 && !eventHistory.contextEvents("router").some(x=>x.kind==="session.context"&&x.traceId===swapped.traceId);i++) await delay(100);
+    const activated=eventHistory.contextEvents("router").find(x=>x.kind==="session.context"&&x.traceId===swapped.traceId);
+    assert.ok(activated, "Missing SDK context sample for the activated successor");
+    const {api}=createWebAPI({dataDir:f.dataDir,workspace:f.workspace,knowledge:{skillsDir:f.dataDir},options:{},adapters:[],ledger,history:eventHistory} as unknown as Parameters<typeof createWebAPI>[0]);
+    const current=(await api({method:"GET",path:"/router/context-window",query:new URLSearchParams(),base:"http://localhost",sessionId:"test",body:async()=>null}))?.value as {tokens:number;basis:string};
+    assert.equal(current.tokens,activated.contextWindow?.estimatedTokens);
+    assert.equal(current.basis,"sdk-session-estimate");
+    assert.ok(current.tokens < 160000, JSON.stringify(current));
+    // Native compaction may retry its own summary request; only those requests are expected.
+    assert.ok(f.requests.slice(requestsBeforeSwap).every(r=>isCompact(JSON.stringify(r.messages.at(-1)))), "Swap sampling must not issue a Router model turn");
     await ask("after-shadow");
     assert.equal(await session(),successor);
     const final=f.requests.findLast(r=>JSON.stringify(r.messages.at(-1)).includes("after-shadow"));
     assert.ok(final);
     assert.match(JSON.stringify(final.messages),/during-shadow/);
+    await app.close();
+    const beforeRestart=eventHistory.contextEvents("router").find(x=>x.kind==="session.context");
+    const requestCount=f.requests.length;
+    const restarted=new CCApplication({...f,shadowRouterCompaction:true,channels,ledger,eventHistory});
+    try {
+      await restarted.startRouter();
+      const resumed=eventHistory.contextEvents("router").find(x=>x.kind==="session.context");
+      assert.ok(resumed?.contextWindow);
+      assert.notEqual(resumed.id,beforeRestart?.id);
+      assert.equal(await session(),successor);
+      assert.equal(f.requests.length,requestCount, "Activation sampling must not issue a model turn");
+    } finally { await restarted.close(); }
   }finally{
     compactRelease.resolve();
     await app.close();
-    ledger.close();store.close();
+    ledger.close();store.close();eventHistory.close();
   }
 });

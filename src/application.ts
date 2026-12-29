@@ -700,15 +700,15 @@ export class CCApplication {
     if (this.#routerOpening) return this.#routerOpening;
     if (this.#router && !this.#router.isClosed()) return this.#router.initialization().then(() => this.#maybeStartRouterShadow());
     const opening = this.#role("router", {objective:"",message:""}, {openResident:true,resume:this.#routerId,schema:residentRouterSchema,guidance:dispatchGuide})
-      .then(() => this.#maybeStartRouterShadow()).finally(() => { if (this.#routerOpening === opening) this.#routerOpening = undefined; });
+      .then(() => this.#maybeStartRouterShadow(true)).finally(() => { if (this.#routerOpening === opening) this.#routerOpening = undefined; });
     this.#routerOpening = opening;
     return opening;
   }
 
-  async #maybeStartRouterShadow() {
+  async #maybeStartRouterShadow(activated = false) {
     const runner = this.#router;
     if (!runner || runner.isClosed() || this.#routerShadow || !this.#routerId) return;
-    await this.#startRouterShadow(this.#routerId, runner);
+    await this.#startRouterShadow(this.#routerId, runner, undefined, activated);
   }
   #busy = false;
   #replyCursor = "";
@@ -3804,11 +3804,24 @@ export class CCApplication {
       "\n\nDecision and result:\n" + JSON.stringify(result.output ?? result.text ?? "");
   }
 
-  async #startRouterShadow(sessionId: string, runner: ReturnType<typeof openRoleRunner>, resultUsage?: RoleResult["contextUsage"]) {
-    if (!this.#options.shadowRouterCompaction || this.#routerShadow || this.#router !== runner) return;
+  #recordRouterWindow(usage: NonNullable<RoleResult["contextUsage"]>, traceId?: string) {
+    const id = randomUUID();
+    this.#recordEvents([{
+      id: id + ":window", kind: "session.context", label: "SDK Router 会话激活窗口采样",
+      role: "router", traceId, at: new Date().toISOString(),
+      contextWindow: { compactId: id, estimatedTokens: usage.totalTokens, maxTokens: usage.maxTokens,
+        thresholdTokens: usage.autoCompactThreshold, autoCompactEnabled: usage.isAutoCompactEnabled,
+        categories: windowCategories(usage) }
+    }]);
+  }
+
+  async #startRouterShadow(sessionId: string, runner: ReturnType<typeof openRoleRunner>, resultUsage?: RoleResult["contextUsage"], activated = false) {
+    if ((!activated && !this.#options.shadowRouterCompaction) || this.#routerShadow || this.#router !== runner) return;
     // Read the post-turn SDK usage rather than the provider-native auto-compact waterline.
     const usage = await runner.contextUsage().catch(() => resultUsage);
     if (this.#routerShadow || this.#router !== runner) return;
+    if (activated && usage) this.#recordRouterWindow(usage);
+    if (!this.#options.shadowRouterCompaction) return;
     const threshold = usage?.maxTokens ? Math.floor(usage.maxTokens * 0.8) : undefined;
     if (!usage || threshold === undefined || usage.totalTokens < threshold) return;
     const coordinator = new RouterShadowCoordinator();
@@ -3856,12 +3869,20 @@ export class CCApplication {
     if (!shadow || this.#routerQueued !== 0 || !shadow.runner || !shadow.sessionId || this.#router !== shadow.old) return;
     const swap = shadow.coordinator.swap(this.#routerId ?? shadow.base, false);
     if (!swap) return;
-    for (const delta of swap.deltas) shadow.runner.appendTranscript(String(delta.payload));
-    this.#router = shadow.runner;
+    const successor = shadow.runner;
+    const replay = swap.deltas.map(delta => successor.appendTranscript(String(delta.payload)));
+    this.#router = successor;
     this.#routerId = shadow.sessionId;
     writeFileSync(join(this.#options.dataDir, "router-session"), this.#routerId);
     this.#routerShadow = undefined;
     this.#event("router.shadow.swapped", `Router shadow activated: base=${shadow.base}, successor=${shadow.sessionId}, replayed=${swap.deltas.length}`, "router", undefined, Date.now()-shadow.started, { traceId:shadow.traceId, state:"completed" });
+    // The successor is already active. Sample its SDK context after replay,
+    // without issuing a model turn or delaying admission of foreground work.
+    void Promise.all(replay).then(async consumed => {
+      if (!consumed.every(Boolean) || this.#router !== successor) return;
+      const usage = await successor.contextUsage();
+      if (this.#router === successor) this.#recordRouterWindow(usage, shadow.traceId);
+    }).catch(() => {});
     await shadow.old.close();
   }
 

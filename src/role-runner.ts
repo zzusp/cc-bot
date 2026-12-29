@@ -729,9 +729,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       await done;
     },
     appendTranscript(content: string) {
-      if (closed) return false;
-      handle.send(content, true, randomUUID(), false);
-      return true;
+      if (closed) return Promise.resolve(false);
+      const consumed = Promise.withResolvers<boolean>();
+      handle.send(content, true, randomUUID(), false, () => consumed.resolve(true));
+      return Promise.race([consumed.promise, done.then(() => false, () => false)]);
     },
     async shadowCompact(upToMessageId: string): Promise<RouterShadowSession> {
       if (options.role !== "router" || !sessionId || !upToMessageId) throw new RoleRunError("shadow-fork-unavailable", undefined, sessionId);
