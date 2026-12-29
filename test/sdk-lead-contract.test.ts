@@ -69,15 +69,34 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   let resumedTask:string|undefined, resumedFlow:{deliver:{to:string;firstLine:string}}|undefined;
   let originalDispatchReference:string|undefined;
   let reviewed=false,normalHandoff=false;
+  let contactLookupCommand="",contactLookupVerified=false;
+  const contactLookupTarget={channel:scenario==="assist"?"fixture":"helper",conversationId:scenario==="assist"?"room":"helper-room",recipientId:"alice"};
   const f=await fixture(t,request=>{
     const latest=JSON.stringify(request.messages.at(-1));
-    if ((contactLookup || scenario==="assist") && latest.includes("selectedPerson") && latest.includes("Alice")) {
-      assert.match(JSON.stringify(request.system),/CC_DINGTALK_BINARY/);
-      assert.match(JSON.stringify(request.system),/conversation-info --open-dingtalk-id/);
+    const system=JSON.stringify(request.system);
+    if ((contactLookup || scenario==="assist") && system.includes("You are the temporary Contact session")) {
+      assert.match(system,/Current configured outbound channels/);
+      assert.ok(system.includes("Channel "+contactLookupTarget.channel+": Read-only fixture directory lookup"));
+      assert.match(system,/installed channel skill/);
+      assert.match(system,/Node.js is available for JSON processing if needed/);
+      assert.doesNotMatch(system,/CC_DINGTALK_BINARY|conversation-info --open-dingtalk-id|official DWS client/);
+      if (latest.includes("toolu_contact_resolution")) return {type:"text",text:"Resolved."};
+      if (latest.includes("toolu_contact_lookup")) {
+        const toolResult=request.messages.at(-1)?.content?.find((block:any)=>block.type==="tool_result"&&block.tool_use_id==="toolu_contact_lookup");
+        assert.ok(toolResult && !toolResult.is_error);
+        const text=typeof toolResult.content==="string"?toolResult.content:toolResult.content?.find((block:any)=>block.type==="text")?.text;
+        const record=JSON.parse(text.split(/\r?\n/)[0].trim()) as {channel:string;conversationId:string;recipientId:string;source:string};
+        const {channel,conversationId,recipientId}=record;
+        assert.equal(record.source,"confirmed-fixture-directory");
+        assert.deepEqual({channel,conversationId,recipientId},contactLookupTarget);
+        contactLookupVerified=true;
+        return {type:"tool_use",name:"StructuredOutput",id:"toolu_contact_resolution",input:{status:"resolved",channel,conversationId,recipientId}};
+      }
+      assert.ok(latest.includes("selectedPerson") && latest.includes("Alice"));
       assert.doesNotMatch(latest,/selectedChannel[^,}]*assist/);
-      return {type:"tool_use",name:"StructuredOutput",id:"toolu_contact_resolution",input:{status:"resolved",channel:scenario==="assist"?"fixture":"helper",conversationId:scenario==="assist"?"room":"helper-room",recipientId:"alice"}};
+      assert.ok(system.includes(JSON.stringify(contactLookupCommand).slice(1,-1)));
+      return {type:"tool_use",name:"Bash",id:"toolu_contact_lookup",input:{command:contactLookupCommand,description:"Resolve the selected person using the configured fixture channel lookup"}};
     }
-    if ((contactLookup || scenario==="assist") && latest.includes("toolu_contact_resolution")) return {type:"text",text:"Resolved."};
     if (request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) {
       reviewed=true;
       if(scenario==="mismatch") assert.match(latest,/unrelated.txt/,"Goal Review sees the actual declared artifact");
@@ -275,6 +294,12 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
   const sent:string[]=[], selectedSends:string[]=[];
+  if(contactLookup || scenario==="assist"){
+    const script=join(f.workspace,"fixture-directory-lookup.cjs");
+    await writeFile(script,'if(process.argv[2]!=="Alice") process.exit(1); console.log(JSON.stringify('+JSON.stringify({...contactLookupTarget,name:"Alice",source:"confirmed-fixture-directory"})+'));');
+    contactLookupCommand='node '+JSON.stringify(script.replaceAll("\\","/"))+' Alice';
+  }
+  const contactLookupGuidance="Read-only fixture directory lookup: run "+contactLookupCommand+" and use its returned JSON address.";
   // Hold the synthetic provider receipt until the Lead has persisted its work,
   // so the receipt can arrive before the native Review record is projected.
   const waitForBlockedWork=async()=>{
@@ -285,7 +310,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
   const providerRelease=Promise.withResolvers<void>(), providerStarted=Promise.withResolvers<void>(), providerDone=Promise.withResolvers<string>();
   t.after(()=>providerRelease.resolve());
   t.signal.addEventListener("abort",()=>providerRelease.resolve(),{once:true});
-  const channels=new ChannelGateway({store,adapters:[{id:feishu ? "feishu" : "fixture",...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
+  const channels=new ChannelGateway({store,adapters:[{id:feishu ? "feishu" : "fixture",...(scenario==="assist" && {contactLookupGuidance}),...(localOnly && {localOnly:true as const}),async resolveDirectAssistanceRecipient(){return help ? undefined : {channel:"fixture",conversationId:"alice-room",recipientId:"alice"};},async history(){
     consulted=true;
     return [{channel:"fixture",conversationId:"room",messageId:"answer",kind:"message",senderId:"helper",text:"verified helper answer",revision:"1",occurredAt:Date.parse("2026-01-01T01:00:00Z")}];
   },async receiveResource(ref) {
@@ -337,7 +362,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if(scenario==="blocked-cross-route") await waitForBlockedWork();
     selectedSends.push(i.text);
     return {id:i.id,state:"sent" as const,channel:i.channel,conversationId:i.conversationId,messageId:"selected-confirmed"};
-  }}] : []),...(help ? [{id:"helper",...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
+  }}] : []),...(help ? [{id:"helper",...(contactLookup && {contactLookupGuidance}),...(crossChannel && {async resolveDirectAssistanceRecipient(name:string){
     return name==="Alice" ? {channel:"helper",conversationId:"verified-private",recipientId:"alice"} : undefined;
   }}),async send(i:Parameters<NonNullable<import("../src/channels/types.ts").ChannelAdapter["send"]>>[0]){
     assert.ok(!explicitOrigin,"explicit origin route must not go to configured fallback");
@@ -425,6 +450,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       }
       assert.ok(["control","work","assist"].every(action=>actions.includes(action)),JSON.stringify(actions));
       if(scenario==="assist"){
+        assert.ok(contactLookupVerified,"Contact used the actual configured fixture lookup");
         assert.equal(sent.length,1,JSON.stringify({task:ledger.task("existing"),events:app.snapshot().events.slice(0,20).map(e=>[e.role,e.kind,e.state,e.code,e.label]),requests:f.requests.slice(-6).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,500))}));
         assert.equal(ledger.task("existing")?.followUp?.plan.assignee,"alice");
         assert.equal(consulted,false);
@@ -469,6 +495,7 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
     if (needsClarification) { assert.equal(routerSupplements,1); assert.ok(leadSawSupplement); }
     if (recall) assert.ok(routerSawHint && leadReadMemory && workSawMemoryIndex, "the missed native dispatch retains its memory context without an automatic reminder");
     const task=ledger.tasks()[0]!;
+    if(contactLookup) assert.ok(contactLookupVerified,"Contact used the actual configured fixture lookup");
     if(scenario==="blocked-new-requirement"){
       assert.equal(task.requirementEventId,"new-requirement-during-work");
       assert.deepEqual(sent.filter(text=>text===candidate),[candidate],"the explicitly submitted reviewed Lead progress must send despite a newer requirement");

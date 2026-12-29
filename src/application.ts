@@ -3386,7 +3386,8 @@ export class CCApplication {
       history: []
     }, { taskId: undefined, traceId, schema: contactResolutionSchema,
       sessionName: "cc-contact-" + randomUUID().replaceAll("-", "").slice(0, 16),
-      guidance: "Resolve only the selected person. First perform the actual lookup using the configured channel capability, and use its returned channel and conversationId as the authoritative address. The contact directory, memory and historical inbox are only identity clues: multiple historical conversations are not a channel-lookup ambiguity. For a configured DingTalk channel, the official DWS executable is CC_DINGTALK_BINARY (it may be an absolute path outside PATH; default dws); use the configured CC_DINGTALK_PROFILE with --profile when set. The read-only DWS lookup is contact +search-user --query <name> followed by chat +conversation-info --open-dingtalk-id <returned openDingTalkId> -f json. In the conversation result use the actual singleChat and openConversationId fields. For other channels use their configured provider lookup or installed channel skill. If the provider lookup itself returns no usable address or is ambiguous, return unavailable or ambiguous with that result. Never substitute a different person, infer a recipient from task relevance, send a message, or choose a fallback. Return the resolved channel, conversationId and provider recipientId from the lookup when resolved." });
+      guidance: ["Current configured outbound channels: " + JSON.stringify(this.channels.outboundChannelIds()),
+        ...this.channels.contactLookupGuidance(requestedChannel)].join("\n") });
     const value = result.output as {status?:string;channel?:string;conversationId?:string;recipientId?:string};
     if (value.status !== "resolved" || !value.channel?.trim() || !value.conversationId?.trim()) return;
     if (requestedChannel && value.channel !== requestedChannel) return;

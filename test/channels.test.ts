@@ -7,6 +7,27 @@ import { test } from "node:test";
 import { ChannelGateway, ChannelStore, DingTalkChannel, FeishuChannel } from "../src/channels/index.ts";
 import type { ChannelAdapter, DingTalkTransport, InboundMessage } from "../src/channels/index.ts";
 
+test("Contact sees lookup descriptions only from its configured channels",()=>{
+  const store=new ChannelStore(":memory:");
+  try {
+    const custom={id:"fixture-directory",contactLookupGuidance:"Use the configured fixture directory read client."};
+    const dingTalk=new DingTalkChannel({selfSenderId:"fixture"});
+    const customOnly=new ChannelGateway({store,adapters:[custom,{id:"no-lookup"}]});
+    assert.deepEqual(customOnly.contactLookupGuidance(),["Channel fixture-directory: "+custom.contactLookupGuidance]);
+    assert.deepEqual(customOnly.contactLookupGuidance("dingtalk"),[]);
+    assert.deepEqual(customOnly.contactLookupGuidance("no-lookup"),[]);
+    const both=new ChannelGateway({store,adapters:[custom,dingTalk]});
+    assert.deepEqual(both.contactLookupGuidance("fixture-directory"),customOnly.contactLookupGuidance());
+    const provider=both.contactLookupGuidance("dingtalk").join("\n");
+    assert.match(provider,/CC_DINGTALK_BINARY/);
+    assert.match(provider,/CC_DINGTALK_PROFILE/);
+    assert.match(provider,/contact \+search-user --query/);
+    assert.match(provider,/chat \+conversation-info --open-dingtalk-id/);
+    assert.match(provider,/singleChat and openConversationId/);
+    assert.deepEqual(both.contactLookupGuidance(),[...customOnly.contactLookupGuidance(),...both.contactLookupGuidance("dingtalk")]);
+  } finally {store.close();}
+});
+
 test("private files never use a group or a different DingTalk peer", async () => {
   const calls: string[][] = [];
   const channel = new DingTalkChannel({selfSenderId:"self", directPeers:{other:"someone-else"},

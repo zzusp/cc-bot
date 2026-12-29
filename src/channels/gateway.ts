@@ -80,6 +80,13 @@ export class ChannelGateway {
     return !!adapter?.send && !adapter.localOnly && (adapter.allowsOutboundConversation?.(conversationId) ?? true);
   }
 
+  /** Expose the configured adapters' lookup descriptions, not another lookup route. */
+  contactLookupGuidance(channel?: string): string[] {
+    const adapters = channel ? [this.#find(channel)] : [...this.#adapters.values()];
+    return adapters.flatMap(adapter => adapter?.contactLookupGuidance
+      ? ["Channel " + (channel ?? adapter.id) + ": " + adapter.contactLookupGuidance] : []);
+  }
+
   directAssistanceChannels(): string[] {
     return [...this.#adapters.values()].filter(adapter => adapter.send && !adapter.localOnly && adapter.resolveDirectAssistanceRecipient).map(adapter => adapter.id);
   }
