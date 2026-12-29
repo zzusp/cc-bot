@@ -79,6 +79,7 @@ export type Decision = {
   text?: string;
   replyTo?: string;
   mentions?: string[];
+  replyRecipient?: { name: string; channelId?: string };
   taskId?: string;
   resume?: boolean;
   waiting?: boolean;
@@ -128,6 +129,7 @@ const decisionSchema = {
     outline: outlineSchema, text: { type: "string", description: "For a direct Router answer or a distinct acknowledgment. Do not draft an answer for a message assigned to a Lead." },
     replyTo: { type: "string", description: "Exact messageId in the destination conversation to quote. Omit to quote the current message being answered; never infer a task's original message." },
     mentions: { type: "array", items: { type: "string" }, description: "Exact provider IDs of people to @ in this reply. Omit when no explicit mention is needed; do not derive mentions from the quoted message sender, task owner or recipient." },
+    replyRecipient: { type: "object", required: ["name"], additionalProperties: false, description: "For an ordinary direct message to a person selected by Router. Contact resolves that exact person on the selected channel; this is not a task or an assistance request.", properties: { name: { type: "string" }, channelId: { type: "string" } } },
     taskId: { type: "string" },
     resume: { type: "boolean", description: "Set true when you determine from the current request and existing task that actual execution of the closed task must resume; not for status, history, or ordinary non-actionable updates. Material new evidence that advances a task closed while waiting is sufficient to resume its original Lead, without another explicit assignment." },
     waiting: { type: "boolean", description: "For a due follow-up close only: true when the final external check still has no material progress and the original wait must be preserved." },
@@ -459,7 +461,7 @@ const dispatchGuide = [
   "Own your outward reply. In the StructuredOutput call for every fresh reply, including a one-sentence reply, explicitly output outline before text. Put the supported conclusion and other relevant fields in outline; omit only inapplicable keys, not the outline object. Then compose text from those fields and return the final decision directly. Example: {\"action\":\"reply\",\"outline\":{\"conclusion\":\"Two of three checks passed\"},\"text\":\"三项检查已通过两项。\"} Forward Lead’s reviewed wording unchanged.",
   "Use the current message, authorized conversation history, task records, relevant memory, verified contacts and receipts as needed. Distinguish a new request, a continuation and a progress question from context. Reuse what is already known; ask only for a decision-changing fact you cannot obtain.",
   "Before selecting work, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not select work without taskId merely because no candidate was found or because the wording is imperative. Select work without taskId only for a genuinely independent objective stated by the requester, or when an authorized scheduled instruction asks the Bot to select its own goal. For a scheduled decision, use taskId to continue an existing task rather than starting a second one. The service executes that decision and does not infer task creation.",
-  "Choose one owner per message. Answer directly when the available facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign one new Lead for a genuinely new task. Pass the original request, relevant facts and authorized scope, not directions on how to do the work. An optional acknowledgment is not the answer.",
+  "Choose one owner per message. When the requested work is only ready-to-send ordinary communication, Router sends it directly: use reply with replyRecipient {name,channelId} for a selected private recipient; Contact obtains the actual address. Do not create a task merely to transmit a message. For a different independent goal that requires execution or evidence, create or continue its task. Answer directly when the available facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign one new Lead for a genuinely new task. Pass the original request, relevant facts and authorized scope, not directions on how to do the work. An optional acknowledgment is not the answer.",
   "Deliver the approved Lead draft unchanged to its authorized destination. Distinguish assignment delivery, receipt of a draft, and confirmed outward delivery. A rejected handoff was not sent; a missing receipt alone does not establish channel submission. If something fails or is uncertain, check the first missing confirmation. Keep the original task and authorized recipient; do not resend blindly, switch channels or repeat completed work.",
   "For an explicit request to execute now, select work with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Select work with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
   "When the current input provides a native inquiry route for task_progress or task_verify, or an available native steer route to an active Lead, decide from the conversation and use the selected route within this routing turn. Otherwise return a structured routing decision first; do not guess a Lead address.",
@@ -2639,7 +2641,7 @@ export class CCApplication {
         (task.phase==="closed" || task.phase==="delivered")) {
       task = this.ledger.record(task.id,{id:operation+":resume",kind:"resume"});
     }
-    if (this.channels.usesPlatformReplies(source.channel) && (decision.action==="reply" || decision.action==="task_message"))
+    if (this.channels.usesPlatformReplies(source.channel) && (decision.action==="reply" && !decision.replyRecipient || decision.action==="task_message"))
       decision=task && (task.phase==="closed" || task.phase==="delivered") ? {...decision,action:"task_message"} : {...decision,action:"work",instruction:decision.instruction ?? text};
     // A console input explicitly attached to a task with a recoverable Lead
     // breakpoint is a new execution instruction, not a passive message for the
@@ -2752,6 +2754,18 @@ export class CCApplication {
         closed.length === 1 ? closed[0] : undefined);
     } else if (decision.action === "reply" && decision.text) {
       const replyId = operation + ":reply";
+      if (decision.replyRecipient) {
+        const { name, channelId } = decision.replyRecipient;
+        const target = await this.#contactResolve(task, source, { recipientName:name, channelId, privateOnly:true }, traceId);
+        if (!target) throw new RoleRunError("unavailable-reply-destination");
+        const replyTo = decision.replyTo && this.channels.store.message(target.channel, target.conversationId, decision.replyTo, true) ? decision.replyTo : undefined;
+        this.#event("channel.send", "Channel send requested", "router", undefined, undefined, { id:"send:"+replyId, traceId });
+        const receipt = await this.channels.send({id:replyId, channel:target.channel, conversationId:target.conversationId,
+          text:decision.text, ...(replyTo && {replyTo}), ...(decision.mentions && {mentions:decision.mentions})});
+        this.#observedReceipt(receipt.id,"reply",receipt.state==="sent" && receipt.messageId ? "sent" : receipt.state==="failed" ? "failed" : "unknown",undefined,receipt.reason);
+        if (receipt.state === "failed") throw new RoleRunError("delivery-failed");
+        return true;
+      }
       const reply = decision.text;
       if (task) {
         const resultDelivery = this.#requestedDelivery(task, entry, decision.resultDelivery);
@@ -3385,14 +3399,14 @@ export class CCApplication {
     return channelId ? { channelId, conversationId, privateConversation, ...(coordinator && { coordinator }) } : undefined;
   }
 
-  async #contactResolve(task: Task, source: SourceRef, request: Assistance, traceId?: string): Promise<AssistanceRecipient | undefined> {
+  async #contactResolve(task: Task | undefined, source: SourceRef, request: Pick<Assistance, "recipientRef" | "recipientName" | "channelId" | "privateOnly">, traceId?: string): Promise<AssistanceRecipient | undefined> {
     const ref = typeof request.recipientRef === "string" ? undefined : request.recipientRef;
     const requestedName = request.recipientName?.normalize("NFKC").trim() || undefined;
     const requestedChannel = request.channelId?.trim() || ref?.channel;
     const result = await this.#role("contact", {
       objective: "Resolve the exact contact selected by Router or Lead",
       message: JSON.stringify({ selectedPerson: requestedName ?? ref?.messageId ?? "the referenced contact", selectedChannel: requestedChannel, selectedReference: request.recipientRef, privateOnly: request.privateOnly === true }),
-      currentFacts: ["Router or Lead already selected the person. Do not choose another person.", "Resolve one exact outbound address or return unavailable/ambiguous.", ...this.#recipientEvidence([source, ...(ref ? [ref] : []), ...task.sources], true)],
+      currentFacts: ["Router or Lead already selected the person. Do not choose another person.", "Resolve one exact outbound address or return unavailable/ambiguous.", ...this.#recipientEvidence([source, ...(ref ? [ref] : []), ...(task?.sources ?? [])], true)],
       history: []
     }, { taskId: undefined, traceId, schema: contactResolutionSchema,
       sessionName: "cc-contact-" + randomUUID().replaceAll("-", "").slice(0, 16) });
@@ -4768,7 +4782,7 @@ export class CCApplication {
             "Work result to verify: " + work.result
           ]
         };
-        const reviewOptions = { taskId: task.id, traceId, reviewScope: challengeCanBeApproved ? "outward" as const : undefined, schema: challengeCanBeApproved ? outboundCheckpointSchema : reviewRole === "goal-review" ? goalCandidateSchema : reviewSchema, guidance: challengeCanBeApproved ? "Check whether the supplied official authorization handoff is requested, current and appropriate for its bound private recipient. The host matched the exact provider fields to native output. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is still pending." : reviewRole === "goal-review" ? "Judge task goal completion and material evidence, not reply text. Reconstruct the effective goal and its corrections. A partial result or genuine dependency can be accepted with finalApproved=false; when the goal is not met, identify what remains so the original Lead decides the next action. Check task artifacts and actual provider evidence when relevant. Do not write, review or change the outward reply, address, tone or wording. Return the actual goal status and verdict." : reviewGuide, resume: challengeCanBeApproved ? undefined : resume, receivedSessionEventId,
+        const reviewOptions = { taskId: task.id, traceId, reviewScope: challengeCanBeApproved ? "outward" as const : undefined, schema: challengeCanBeApproved ? outboundCheckpointSchema : reviewRole === "goal-review" ? goalCandidateSchema : reviewSchema, guidance: challengeCanBeApproved ? "Check whether the supplied official authorization handoff is requested, current and appropriate for its bound private recipient. The host matched the exact provider fields to native output. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is still pending." : reviewRole === "goal-review" ? "Judge task goal completion and material evidence, not reply text. Reconstruct the effective goal and its corrections. Determine whether you are reviewing a result ready for final delivery or an already attempted business operation. The application sends the final result only after Goal Review approves its readiness; never require that future delivery receipt as a condition for approval. When the requested outcome is the final outward message itself, judge whether the necessary facts and final handoff are ready, then approve readiness without claiming that it was already sent. A separate business action that is part of the goal still requires evidence of its actual effect. A partial result or genuine dependency can be accepted with finalApproved=false; when the goal is not met, identify what remains so the original Lead decides the next action. Check task artifacts and actual provider evidence when relevant. Do not write, review or change the outward reply, address, tone or wording. Return the actual goal status and verdict." : reviewGuide, resume: challengeCanBeApproved ? undefined : resume, receivedSessionEventId,
           handoff: interruptedCandidate ? undefined : { taskId: task.id, sessionId: work.sessionId, from: "work" as const } };
         const review = await this.#role(reviewRole, reviewTurn, reviewOptions).catch((error: unknown) => {
           if (interruptedCandidate || !(error instanceof RoleRunError) || error.code !== "peer-not-received" ||

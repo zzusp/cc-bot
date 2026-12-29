@@ -98,6 +98,8 @@ for (const scenario of ["local-only-report","artifact","native-artifact","mismat
       return {type:"tool_use",name:"Bash",id:"toolu_contact_lookup",input:{command:'node '+JSON.stringify(lookupOperator)+' lookup '+(contactScoped?'feishu':contactTarget.channel)+' Alice',description:"Query live Bot channel"}};
     }
     if (request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)) {
+      if (system.includes("Judge task goal completion and material evidence"))
+        assert.match(system,/never require that future delivery receipt as a condition for approval/);
       reviewed=true;
       if(scenario==="mismatch") assert.match(latest,/unrelated.txt/,"Goal Review sees the actual declared artifact");
       if(operation) assert.match(latest,/toolu_verify_operation/,"Goal Review receives the actual Work tool receipt");
