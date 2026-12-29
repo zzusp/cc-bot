@@ -5503,6 +5503,8 @@ export class CCApplication {
               return {decision:"block",reason:"The handoff needs text, a destination and the current task."};
             const {text}=reply;
             const target=reply.deliveryTarget;
+            if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && reply.disposition?.action!=="assist")
+              return {decision:"block",reason:"An official confirmation belongs to the private assistance operation, not an ordinary reply."};
             // The sender owns the actual native text. The host reads bound fields for delivery.
             if (reply.disposition?.action==="assist" || route==="assist") {
               const disposition=reply.disposition;
