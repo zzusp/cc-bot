@@ -1094,8 +1094,11 @@ test("native Team one-way facts wake an idle member repeatedly without requiring
   const send=(id:string,to:string,message:string)=>({type:"tool_use",id,name:"SendMessage",input:{to,message,summary:"Return useful evidence"}});
   const f=await fixture(t,body=>{
     const sys=JSON.stringify(body.system),history=JSON.stringify(body.messages);
-    const fact="Verified schema fact "+phase+" uses a stable key.";
-    const aDone="A completed schema check "+phase+".";
+    // Derive the phase from the actual delivered input, not the outer test loop.
+    // A member can still finish its previous native turn after Lead has received its outcome.
+    const inputPhase=Number([...history.matchAll(/(?:Check fixture phase |Check the schema phase |Verified schema fact )(\d+)/g)].at(-1)?.[1] ?? 1);
+    const fact="Verified schema fact "+inputPhase+" uses a stable key.";
+    const aDone="A completed schema check "+inputPhase+".";
     if(sys.includes("independent team member")){
       assert.match(sys,/A one-way fact does not require a reply/);
       if(sys.includes("Your address is "+prefix+"receiver")){
@@ -1107,16 +1110,16 @@ test("native Team one-way facts wake an idle member repeatedly without requiring
         if(!history.includes("toolu_receiver_done")) return send("toolu_receiver_done",lead,bDone);
         return {type:"text",text:"My outcome is returned."};
       }
-      if(!history.includes("toolu_oneway_fact_"+phase)) return send("toolu_oneway_fact_"+phase,prefix+"receiver",fact);
-      if(!history.includes("toolu_sender_done_"+phase)) return {...send("toolu_sender_done_"+phase,lead,aDone),wait:observed.promise};
+      if(!history.includes("toolu_oneway_fact_"+inputPhase)) return send("toolu_oneway_fact_"+inputPhase,prefix+"receiver",fact);
+      if(!history.includes("toolu_sender_done_"+inputPhase)) return {...send("toolu_sender_done_"+inputPhase,lead,aDone),wait:observed.promise};
       return {type:"text",text:"My outcome is returned."};
     }
     prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
     if(!history.includes("toolu_assign_receiver")) return send("toolu_assign_receiver",prefix+"receiver","Check the independent evidence.");
     if(!history.includes(bDone))return {type:"text",text:"Waiting for receiver outcome."};
-    if(!history.includes("toolu_assign_sender_"+phase)) return send("toolu_assign_sender_"+phase,prefix+"sender","Check the schema; share relevant findings with receiver.");
+    if(!history.includes("toolu_assign_sender_"+inputPhase)) return send("toolu_assign_sender_"+inputPhase,prefix+"sender","Check the schema phase "+inputPhase+"; share relevant findings with receiver.");
     if(!history.includes(aDone))return {type:"text",text:"Waiting for sender outcome."};
-    return {type:"text",text:"Both independent outcomes verified "+phase};
+    return {type:"text",text:"Both independent outcomes verified "+inputPhase};
   });
   const runner=openRoleRunner({...f,role:"work",teamLead:true,sessionName:lead});
   try {
