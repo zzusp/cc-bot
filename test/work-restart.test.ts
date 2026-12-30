@@ -74,6 +74,29 @@ async function exitAt(stage: string, dataDir: string) {
   }
 }
 
+test("service restart does not turn an open settlement into unknown-effect", async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), "cc-settlement-restart-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const ledger = new TaskLedger(join(dataDir, "tasks.sqlite"));
+  ledger.createTask({ id: "round-settlement", title: "Autonomous round", source: {
+    channel: "fixture", conversationId: "room", messageId: "request"
+  } });
+  ledger.record("round-settlement", { kind: "start", roundId: "round-1", scheduleId: "autonomous-work" });
+  ledger.record("round-settlement", { kind: "settlement", value: {
+    roundId: "round-1", inputSeq: 0, attempts: 0, state: "open", sessionId: "work-session",
+    decision: { kind: "quiet_close", scope: "round", reason: "Round result recorded." }
+  } });
+  ledger.close();
+  const service = await startService({ dataDir, workspace: join(dataDir, "workspace"), adapters: [], run: async () => {
+    throw new Error("No model turn should be started for this restart check");
+  } });
+  try {
+    assert.equal(service.ledger.task("round-settlement")?.interruption, undefined);
+  } finally {
+    await service.close();
+  }
+});
+
 for (const stage of ["running", "returned", "reviewed", "delivery-not-started", "delivery-started"]) {
   test(`Host restart preserves ${stage} Work without repeating completed or uncertain effects`, async t => {
     const dataDir = await mkdtemp(join(tmpdir(), "cc-work-restart-"));

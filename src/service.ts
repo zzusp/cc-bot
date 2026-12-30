@@ -74,7 +74,12 @@ export async function startService(options: ServiceOptions) {
   const learning=ledger.enableLearning();
   learning.recover();
   const workLog = await createWorkLog(dataDir, ledger, (date,timezone)=>learning.enqueueDaily(date,timezone));
-  for (const task of ledger.tasks()) if (task.phase === "running" && !task.candidateEventId && !task.interruption && !task.followUp) {
+  // A running task with an open settlement is already owned by the
+  // settlement/recovery path.  It may legitimately have no candidate event
+  // while a round-scoped autonomous result is being resumed.  Treating every
+  // such task as a crashed Work session creates a false unknown-effect
+  // breakpoint during a normal deployment restart.
+  for (const task of ledger.tasks()) if (task.phase === "running" && !task.candidateEventId && !task.interruption && !task.followUp && !task.settlement) {
     const sessionId = task.sessions.work;
     ledger.record(task.id, { kind: "interrupted", sessionId, reason: sessionId ? "unknown-effect" : "disconnected" });
   }
