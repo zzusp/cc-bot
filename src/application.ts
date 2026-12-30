@@ -1604,7 +1604,7 @@ export class CCApplication {
         "Current Work executions: " + this.#inFlight.size
       ] : []), ...(notice.kind==="follow-up" ? ["For an unchanged due external wait, select follow_up with lastCheck=true for one additional check; if that marked check is unchanged, select close with waiting=true, preserving unresolved facts. Reset the marker after material progress. Honor explicit monitoring and outstanding commitments; internal active work is not subject to this default."] : [])],
       objective: notice.kind === "schedule" ? notice.instruction : "Continue the original task.",
-      event:"ledger-notice",
+      event: notice.kind === "schedule" ? "scheduled-work" : "ledger-notice",
       message: JSON.stringify(notice),
       history: taskHistory,
       evidence: [...(notice.kind === "interruption" && notice.reason === "review-requirements-changed" && task
@@ -1632,7 +1632,9 @@ export class CCApplication {
     let decision: Decision | undefined;
     let dueControlFacts: string | undefined;
     try {
-      this.#event("patrol.handoff", owner ? "Ledger notice handed to the original task Lead" : "Ledger notice handed to Router",
+      this.#event("patrol.handoff", notice.kind === "schedule"
+        ? "Scheduled work handed to Router"
+        : owner ? "Ledger notice handed to the original task Lead" : "Ledger notice handed to Router",
         owner ? "work" : "router", task?.id, undefined, { traceId: notice.id });
       decision = await ask(turn);
       if (owner && notice.kind!=="schedule" && decision?.action==="follow_up" && (!this.ledger.canScheduleFollowUp(decision.followUp,at) ||
