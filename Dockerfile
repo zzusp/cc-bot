@@ -20,7 +20,7 @@ RUN sed -i "s|https\?://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list
     && apt-get update \
     && apt-get install -y --no-install-recommends git gh python3 \
     && ln -sf /usr/bin/python3 /usr/local/bin/python \
-    && git --version && gh --version && python --version \
+    && git --version && gh --version && python3 --version && python --version \
     && rm -rf /var/lib/apt/lists/*
 # Keep the default headless Chromium and its system libraries in the image.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
@@ -38,6 +38,6 @@ ENV CC_BOT_DATA_DIR=/opt/cc-bot/data TZ=Asia/Shanghai
 USER node
 # Exercise the browser as the actual runtime user, without network access.
 COPY scripts/check-runtime-browser.mjs ./scripts/check-runtime-browser.mjs
-RUN git --version && gh --version && python --version && playwright --version && node scripts/check-runtime-browser.mjs
+RUN git --version && gh --version && python3 --version && python --version && playwright --version && node scripts/check-runtime-browser.mjs
 EXPOSE 8040
 CMD ["node", "src/main.ts"]
