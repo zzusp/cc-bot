@@ -732,3 +732,51 @@ for (const type of ["chat","chat-room",undefined] as const) test("Feishu Lead re
   assert.ok(evidence.includes(ref.conversationId));
   if(type) assert.ok(evidence.includes(type));
 });
+
+test("assistance deadline reports to the original task source, not the helper receipt route", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-assist-original-report-"));
+  const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
+  const store = new ChannelStore(join(dir, "channels.sqlite"));
+  const original = { channel: "fixture", conversationId: "requester-room", messageId: "requester-message" };
+  const helper = { channel: "fixture", conversationId: "cui-si-room", messageId: "helper-message" };
+  const deadline = date(30);
+  const sends: SendIntent[] = [];
+  const channels = new ChannelGateway({ store, adapters: [{
+    id: "fixture",
+    async send(intent) {
+      sends.push(intent);
+      return { id: intent.id, channel: intent.channel, conversationId: intent.conversationId, state: "sent" as const, messageId: "blocked-report" };
+    },
+    async history(room) {
+      assert.equal(room, helper.conversationId);
+      return [];
+    }
+  }] });
+  t.after(async () => { store.close(); ledger.close(); await rm(dir, { recursive: true, force: true }); });
+  channels.receive({ ...incoming(original.messageId, "Original request", original.conversationId), senderId: "requester" });
+  channels.receive({ ...incoming(helper.messageId, "Helper request", helper.conversationId), senderId: "cui-si" });
+  const task = ledger.createTask({ id: "original-report-route", title: "Route the blocked report", source: original });
+  ledger.record(task.id, { kind: "link-session", role: "work", sessionId: "original-lead" });
+  ledger.recordReceipt({
+    id: "helper-assistance", taskId: task.id, source: original, outcome: "sent", purpose: "assistance",
+    messageId: "helper-request", recipientId: "cui-si", at: date(4),
+    assistance: { channel: "fixture", conversationId: helper.conversationId, nextStep: "Return the missing fact",
+      checkAt: deadline, requestedAt: date(3), recipientName: "翠丝", requestText: "Please check the issue.",
+      blockingReason: "The helper has not returned the missing fact." }
+  });
+  let leadCalls = 0;
+  const app = new CCApplication({ dataDir: dir, workspace: dir, channels, ledger, run: withReplyReview(async ({ role, readOnlyProgress }, turn) => {
+    if (role === "review" || role === "goal-review") return { ...decision({ accepted: true, finalApproved: turn.objective === "Independently review whether the task ending matches the effective goal", reason: "The helper did not return a result." }), sessionId: "review" };
+    assert.equal(role, "work");
+    if (readOnlyProgress) return decision({ action: "control", instruction: "Check the helper conversation." });
+    leadCalls++;
+    if (leadCalls === 1) return decision({ action: "control", instruction: "Check the helper conversation." });
+    return decision({ action: "close", text: "The helper did not return the missing fact.", instruction: "Blocked by missing helper evidence." });
+  }) });
+  assert.equal((await app.patrol(deadline))?.taskId, task.id);
+  await app.waitForWork();
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0]?.conversationId, original.conversationId);
+  assert.equal(sends[0]?.replyTo, original.messageId);
+  assert.notEqual(sends[0]?.conversationId, helper.conversationId);
+});

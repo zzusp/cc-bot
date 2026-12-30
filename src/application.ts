@@ -1952,12 +1952,17 @@ export class CCApplication {
           this.ledger.applyDueTaskDecision(notice,{kind:"close",reason,...(waiting && {waiting})});
         return;
       }
-      const privateSource = selected.reviewedSource ?? (request && receipt?.messageId
-        ? {channel:request.channel,conversationId:request.conversationId,messageId:receipt.messageId} : undefined);
+      // The assistance receipt identifies the helper we contacted, not the
+      // audience for the Lead's blocked-status report.  Falling back to that
+      // receipt route sent the report back to the helper even when the
+      // original task requester was the intended audience.  Only an explicit
+      // Lead-selected reviewedSource may override the task's original source;
+      // otherwise let #reportAssistanceBlocker use current.source.
+      const reportSource = selected.reviewedSource;
       await this.#reportAssistanceBlocker(current,summary,notice.id,notice.id,selected.instruction ?? request?.blockingReason,
-        selected.blockedOwnerRef ?? request?.ownerRef,notice,privateSource,true,
+        selected.blockedOwnerRef ?? request?.ownerRef,notice,reportSource,true,
         ["This is the task Lead's response to the recorded follow-up deadline, not a successful operation delivery.", ...facts],
-        selected.nativeReviewedReply === true && (!privateSource || !!selected.reviewedSource) && !selected.blockedOwnerRef && !request?.ownerRef, selected.waiting ? notice.plan : undefined);
+        selected.nativeReviewedReply === true && (!reportSource || !!selected.reviewedSource) && !selected.blockedOwnerRef && !request?.ownerRef, selected.waiting ? notice.plan : undefined);
     } else if (selected.action === "assist" && current.source && selected.assistance) {
       try {
         await this.#assist(current,current.source,selected.assistance,notice.id+":assistance",notice.id,undefined,undefined,true,notice);
