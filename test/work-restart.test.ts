@@ -84,7 +84,7 @@ test("service restart does not turn an open settlement into unknown-effect", asy
   ledger.record("round-settlement", { kind: "start", roundId: "round-1", scheduleId: "autonomous-work" });
   ledger.record("round-settlement", { kind: "settlement", value: {
     roundId: "round-1", inputSeq: 0, attempts: 0, state: "open", sessionId: "work-session",
-    decision: { kind: "quiet_close", scope: "round", reason: "Round result recorded." }
+    decision: { kind: "close", reason: "Round result recorded." }
   } });
   ledger.close();
   const service = await startService({ dataDir, workspace: join(dataDir, "workspace"), adapters: [], run: async () => {

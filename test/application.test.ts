@@ -2270,7 +2270,7 @@ test("a quoted answer from an assistance recipient continues the original Lead, 
   assert.equal(f.ledger.receipt(f.sent[0]!.id)?.source.messageId,source.messageId);
 });
 
-test("Lead writes the public result and Goal Review checks evidence without rewriting", async t => {
+test("Lead result is not blocked by an application-created Goal Review", async t => {
   let executions=0, reviews=0;
   const f=await fixture(t,async (options,turn)=>{
     if(options.role==="router"){
@@ -2282,19 +2282,14 @@ test("Lead writes the public result and Goal Review checks evidence without rewr
       executions++;
       return result("lead","Two publish attempts failed validation because the same required field was missing.\n<review-evidence>Two fixture records match; the publish validation rejected the same missing field.</review-evidence>");
     }
-    assert.equal(options.role,"goal-review");
-    reviews++;
-    assert.ok(options.agents?.["result-ownership-reviewer"],"Goal Review retains the configured reviewer specialist capabilities");
-    assert.match(options.guidance ?? "",/task goal completion/);
-    assert.ok(turn.evidence?.some(x=>x.includes("Two fixture records match")));
-    return result("goal-review","",{accepted:true,goalStatus:"complete",finalApproved:true,reason:"Recorded evidence satisfies the goal."});
+    assert.fail("Goal Review must be requested by Lead through native SendMessage, not created by the application");
   });
   f.channels.receive(message("ownership-source","Check the synthetic publish validation"));
   await f.app.poll();await f.app.waitForWork();
   assert.equal(executions,1);
-  assert.equal(reviews,1);
-  assert.equal(f.ledger.tasks()[0]?.phase,"delivered");
-  assert.deepEqual(f.sent.map(x=>x.text).filter(x=>x.startsWith("Two publish")),["Two publish attempts failed validation because the same required field was missing."]);
+  assert.equal(reviews,0);
+  assert.equal(f.ledger.tasks()[0]?.phase,"running");
+  assert.equal(f.sent.length,0);
   assert.ok(f.sent.every(x=>!x.text.includes("原因无法确定")&&!x.text.includes("Two fixture records match")));
 });
 

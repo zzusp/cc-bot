@@ -744,11 +744,11 @@ test("a Goal Reviewed final result settles its exact selected cross-conversation
   ledger.recordReceipt(wrong,true);
   assert.equal(ledger.finishGoalReviewedDelivery("cross","round","wrong"),undefined,"the original request conversation is not the selected destination");
   const sent=ledger.recordReceipt({...wrong,id:"round:delivery",source:target,messageId:"actual-provider-message"},true);
-  assert.equal(ledger.task("cross")?.phase,"running");
-  const delivered=ledger.finishGoalReviewedDelivery("cross","round",sent.id);
-  assert.equal(delivered?.phase,"delivered");
-  assert.equal(delivered?.settlement?.state,"passed");
-  assert.equal(delivered?.delivery?.receiptId,sent.id);
-  assert.deepEqual(delivered?.sources,[source],"a destination is not a new task origin");
+  assert.equal(ledger.task("cross")?.phase,"delivered");
+  const delivered=ledger.task("cross")!;
+  assert.equal(delivered.phase,"delivered");
+  assert.equal(delivered.settlement?.state,"passed");
+  assert.equal(delivered.delivery?.receiptId,sent.id);
+  assert.deepEqual(delivered.sources,[source],"a destination is not a new task origin");
   assert.equal(ledger.receipt(sent.id)?.messageId,"actual-provider-message");
 });

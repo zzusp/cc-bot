@@ -132,6 +132,25 @@ test("compaction guidance follows the active role, including read-only Lead turn
   assert.doesNotMatch(prompt({ ...common, role: "work", threadSend: true }), /When compacting/);
 });
 
+test("Lead collaboration uses a direct session register instead of lifecycle protocol", () => {
+  const options = buildSessionOptions({ role: "work", workspace: tmpdir(), dataDir: tmpdir(), env: {} });
+  const prompt = JSON.stringify(options.systemPrompt);
+  assert.match(prompt, /simple collaboration register/);
+  assert.match(prompt, /native session identifier/);
+  assert.match(prompt, /ask that peer directly/);
+  assert.doesNotMatch(prompt, /goal-review-verdict:/);
+  assert.match(prompt, /Do not wait for program callbacks/);
+});
+
+test("Goal Review returns a direct finding to Lead without a routing prefix", () => {
+  const options = buildSessionOptions({ role: "goal-review", workspace: tmpdir(), dataDir: tmpdir(), env: {} });
+  const prompt = JSON.stringify(options.systemPrompt);
+  assert.match(prompt, /Return your independent finding directly to the assigning Lead/);
+  assert.match(prompt, /This is a message payload, not a StructuredOutput call/);
+  assert.doesNotMatch(prompt, /goal-review-verdict:/);
+  assert.match(prompt, /Do not add routing prefixes/);
+});
+
 test("read-only verification knows the authenticated GitHub capability without exposing a credential", async t=>{
   const dir=await mkdtemp(join(tmpdir(),"cc-capability-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));

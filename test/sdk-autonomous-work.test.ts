@@ -34,7 +34,7 @@ test("one native autonomous schedule can collect directions and run separate rev
       assert.ok(goals.some(goal=>all.includes(goal)));
       assert.match(sys,/no outward result destination/);
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_autonomous_work_"+i,
-        input:{decision:{kind:"quiet_close",reason:"Selected internal goal verified and result recorded."}}};
+        input:{decision:{kind:"close",reason:"Selected internal goal verified and result recorded."}}};
     }
     assert.match(sys,/autonomous-work/);
     if (last.includes("<event>ledger-notice</event>")) {

@@ -10,14 +10,14 @@ import {fixture,preparedRouterSend} from "./sdk-fixture.ts";
 
 
 test("Lead settlement waits only for a dependency that prevents remaining work",()=>{
-  assert.match(settlementGuide,/Before choosing wait or blocked, finish the independently achievable task work/);
-  assert.match(settlementGuide,/Wait only for a real dependency that prevents further progress/);
-  assert.match(settlementGuide,/resolve pending receipt checks and internal cooperation independently unless the remaining work actually depends on them/);
-  assert.match(settlementGuide,/scope:'round'/);
-  assert.match(settlementGuide,/Do not use quiet_close while the current goal still depends on an external person/);
-  assert.match(settlementGuide,/internal SendMessage or peer receipt is not an external assistance receipt/i);
-  assert.match(settlementGuide,/internal session handoff.*not external result delivery/i);
-  assert.match(settlementGuide,/no outward result destination.*quiet_close/i);
+  assert.match(settlementGuide,/Keep a simple collaboration register/);
+  assert.match(settlementGuide,/ask that same session directly and continue the assignment/);
+  assert.match(settlementGuide,/do not create update\.follow_up, waiting or blocked for an internal session/);
+  assert.doesNotMatch(settlementGuide,/goal-review-verdict:/);
+  assert.doesNotMatch(settlementGuide,/scope:'round'/);
+  assert.doesNotMatch(settlementGuide,/quiet_close/);
+  assert.match(settlementGuide,/A person follow-up receipt must be an external assistance receipt/i);
+  assert.match(settlementGuide,/Internal collaboration is never a wait condition/i);
 });
 
 test("Lead may block while choosing a timed follow-up", () => {
@@ -32,9 +32,9 @@ test("Lead may block while choosing a timed follow-up", () => {
   assert.equal(parsed?.plan?.kind,"time");
 });
 
-test("round-scoped settlement does not close the parent task", () => {
-  const parsed = parseSettlement({decision:{kind:"quiet_close",scope:"round",reason:"Only the confirmation round is complete."}});
-  assert.equal(parsed?.decision.scope,"round");
+test("round-scoped settlement is rejected; Lead returns a task decision", () => {
+  const parsed = parseSettlement({decision:{kind:"close",scope:"round",reason:"Only the confirmation round is complete."}});
+  assert.equal(parsed,undefined);
   assert.equal(parseSettlement({decision:{kind:"complete",scope:"round",reason:"Invalid parent completion."}}),undefined);
   assert.equal(parseSettlement({decision:{kind:"wait",scope:"round",reason:"Invalid wait scope."},update:{action:"follow_up",plan:{
     kind:"time",trigger:"automatic",condition:"Check again",assignee:"Lead",nextStep:"Check again",checkAt:"2090-01-01T00:00:00Z"
