@@ -411,7 +411,7 @@ const diagnosticReplyGuide = focusedReplyGuide + " In investigations, give the c
 const messageQualityGuide = "Assess whether the current input is sufficient and internally consistent before acting. Use the current message and metadata, quote chain, recent channel history, related tasks and sessions, contacts and memory, tool results and verified facts together. If the available context safely fills a gap, decide without asking. If a missing fact would change the audience, owner, goal, status or next action, ask one focused clarification that names the missing point and why it matters; do not ask for every possible detail. When evidence settles an apparent error or conflict, use the verified fact internally and do not expose the checking process unless the requester asks. If a material conflict remains unresolved, name the concrete discrepancy and ask only for the choice that resolves it.";
 
 const relevantScopeGuide = "Report access failures only for the exact access path actually tried. Do not infer lack of authorized access from anonymous 404 or missing local CLI while an authenticated tool is still available. Omit defensive disclaimers: do not list actions you did not take (such as signing in, making changes, or checking unrelated live features) unless the requester asked or the omission materially changes the answer, risk, or next step. Keep useful evidence scope, such as saying the finding comes from repository documentation, without an extra not-done list. If a missing check actually limits the answer, say what specifically is missing and what it would establish.";
-const roundContinuityGuide = "Task stops, waits, quiet_close, route-unavailable, no-resend decisions and review outcomes are scoped to the recorded round, not permanent task rules. On a new user request, correction, deployment or fix validation, or other material evidence, recompute from the current goal, latest events, receipts and current authorization. Do not inherit an old stop/no-resend/no-new-review instruction as a permanent constraint. Resume the original task and Lead when the new input warrants execution, and submit a fresh completion or closure proposal to Goal Review when warranted.";
+const roundContinuityGuide = "Previous stop, wait, no-resend and review decisions are historical facts, not permanent task rules. On a new user request, correction, deployment or fix validation, or other material evidence, recompute from the current goal, latest events, receipts and current authorization. Do not inherit an old stop/no-resend/no-new-review instruction as a permanent constraint. Resume the original task and Lead when the new input warrants execution, and ask Goal Review for a fresh finding when the current Work result needs one.";
 const requesterReplyGuide = diagnosticReplyGuide + " " + relevantScopeGuide + " Default to Beijing local time for everyday chat: say the clock time for today, tomorrow plus the clock time for tomorrow, and month/day when farther away. Do not add a time zone unless the requester needs a conversion or asks for one. Keep internal handoffs, local paths, IDs and traces in the task record; a requested shareable link is not an internal locator. For a contact update, read back the saved profile and report who confirmed what changed.";
 const liveVerificationGuide = "Perform the concrete evidence check the requester needs. Take the target from the supplied task record when it is clear; for a current-state question, go straight to the actual authorized read-only client or source. Read another record first only if needed to identify the target or interpret the result. Do not start or renew authorization, repeat the original operation, or change any state. Do not stop at noting that no result was recorded: attempt the available read-only check. Reply with what the actual check showed; if it failed or is unavailable, name the exact check and observed blocker. Distinguish historical success, a current positive check, and a current negative or failed check.";
 const verifiedMemoryHandoffGuide = "This is a read-only check; do not call Write or Edit. Answer a historical question from supplied evidence when it covers the question; do not open memory merely to repeat the same fact. If this turn independently verifies a fact worth reusing, consult the matching long-term memory entry using the shared index and Read when needed to save it correctly. A fact in task history or a product overview is not an installation record: verified installed location, version, applicable environment, and the check that worked are reusable when absent from memory. Save those facts to the existing entry instead of creating a duplicate; do not return null just because the task already recorded the result. For a reply draft, include private roundMemory as an object: entry (relative memory path), replace (exact old text for an update), text (use this memory format: " + memoryBodyGuidance + "), and either receiptId (exact successful tool call ID) or evidenceQuote (one exact non-secret line from the tool output that proves the fact, at least 8 characters). Use null if there is no new fact. The application strips roundMemory before review or delivery. If no draft is submitted, put the same object in a private <round-memory> JSON line at the end of the result. Never pass it to Router. Do not repeat the operation or include credentials, temporary status, or unsupported claims.";
@@ -491,7 +491,7 @@ const workGuide = [
   "Ground your decisions in what is available in this session: configured tools and skills, task history, authorized evidence, and teammates. Use the runtime index only when you need to locate information. A limit of one tool or route does not establish that other authorized routes are unavailable; verify before declaring a blocker.",
   "If a route does not work, treat that route as failed rather than treating the objective as blocked: use the error and current evidence to choose another permitted route, source, installer, mirror, local cache or host capability, and continue from the original goal. For installation or configuration work, one failed download or package source is not by itself a blocker; first try the other available ways to obtain and verify the same artifact, and verify whether the target host or user environment is reachable. If the task requires persistence across process, Pod or image updates, inspect existing software first and use the configured persistent tool volume and its environment manifest; never treat a package installed only in the container writable layer or the current process PATH as a durable result. Reuse what is already verified. When only someone else can remove the blocker, ask the person who can act for the smallest missing input and retain responsibility for continuing. Never make the current Lead, Work Thread or Router itself the assignee of a wait; a self-wait is not an external dependency. Continue the work or record the real missing external owner.",
   "Use the channel's latest message lifecycle when reasoning: a participant recall removes the earlier text from current facts, and a participant edit makes the latest revision authoritative. Do not carry recalled or superseded content into the task. For a Bot correction, locate the original through the recorded delivery receipt and channel history even when the reply quote no longer resolves; after a confirmed self-recall, keep the old receipt marked recalled before deciding whether to resend.",
-  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly to Router. A native SendMessage to Router is an internal session handoff, not external channel delivery: describe it as an internal return, never as a user-facing send or delivery, and do not wait for an external receipt unless the task has an explicit outward result destination. Goal Review judges the actual goal, result and evidence for completion or closure, not wording. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
+  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly to Router. A native SendMessage to Router is an internal session handoff, not external channel delivery: describe it as an internal return, never as a user-facing send or delivery, and do not wait for an external receipt unless the task has an explicit outward result destination. Goal Review only returns an independent finding; it does not decide whether the task stops, waits, closes or continues. When you need Goal Review, use native SendMessage to the Goal Review session with the current Work event ID and ask it to return the exact goal-review-verdict:<workEventId> protocol. After receiving that finding, decide the next action yourself. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
   "For a query, record scope, response status and useful fields as private evidence. Put only the facts that answer the requester in the outward result. An environment probe is not proof of execution. Distinguish an empty result from an unattempted check. Do not ask the requester to run a command you can run.",
   "Apply relevant memory and record the observed evidence. Keep independently verified lessons during execution, including before task completion.",
   scopedSamples, diagnosisGuide, messageQualityGuide, approvalEvidenceGuide, workArtifactGuide, roundContinuityGuide
@@ -1770,7 +1770,7 @@ export class CCApplication {
       if (!reason && notice.kind !== "schedule") return notice;
       const waiting = decision.waiting && notice.kind==="follow-up" ? notice.plan : undefined;
       const event = { kind: "close", reason: reason || "No work remains", ...(waiting && {waiting}) } as const;
-      if (!await this.#reviewEnding(task,event.reason,JSON.stringify(notice),notice.id,waiting)) return notice;
+      if (!owner && !await this.#reviewEnding(task,event.reason,JSON.stringify(notice),notice.id,waiting)) return notice;
       if (notice.kind === "schedule") { this.ledger.applyScheduledTaskDecision(notice, event); return notice; }
       this.ledger.applyDueTaskDecision(notice, event);
       return notice;
@@ -1948,8 +1948,7 @@ export class CCApplication {
       if (!summary) {
         const reason = selected.instruction?.trim() || "The original Lead ended the follow-up without an outward report.";
         const waiting=selected.waiting ? notice.plan : undefined;
-        if (await this.#reviewEnding(current,reason,JSON.stringify(notice),notice.id,waiting))
-          this.ledger.applyDueTaskDecision(notice,{kind:"close",reason,...(waiting && {waiting})});
+        this.ledger.applyDueTaskDecision(notice,{kind:"close",reason,...(waiting && {waiting})});
         return;
       }
       // The assistance receipt identifies the helper we contacted, not the
@@ -2658,7 +2657,7 @@ export class CCApplication {
     // otherwise the message is classified as context-only and the stale
     // recovery can keep owning the task indefinitely.
     const restartBlockedRound = explicit && task?.interruption &&
-      ["unreviewed-result", "review-decision-missing", "reply-review-rejected"].includes(task.interruption.reason);
+      ["unreviewed-result", "review-decision-missing", "reply-review-rejected", "goal-review-rejected"].includes(task.interruption.reason);
     if (decision.action === "task_message" && task && restartBlockedRound) {
       decision = { action: "work", taskId: task.id, instruction: text, resume: true };
     }
@@ -3289,37 +3288,6 @@ export class CCApplication {
     return [...people];
   }
 
-  async #goalReviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]) {
-    const result = await this.#role("goal-review", {
-      task: task.id,
-      objective: "Independently review whether the task ending matches the effective goal",
-      message: request,
-      currentFacts: [
-        "Immutable original task title: " + task.title,
-        "Current task scope: parent task ending; do not close a child round as if it were the parent.",
-        "Proposed ending: " + reason,
-        ...(waiting ? ["Recorded wait that may justify an unfinished ending: " + JSON.stringify(waiting)] : []),
-        ...(task.work?.result ? ["Latest Lead result: " + task.work.result] : []),
-        ...(task.work?.instruction ? ["Latest Work instruction: " + task.work.instruction] : []),
-        ...(task.work?.toolReceipts?.length ? ["Observed Work tool receipts: " + JSON.stringify(task.work.toolReceipts)] : []),
-        ...(task.work?.reviewEvidence ? ["Lead verification evidence: " + task.work.reviewEvidence] : []),
-        ...(task.review?.reason ? ["Existing Review finding: " + task.review.reason] : [])
-      ],
-      history: this.#linkedTaskHistory(task)
-    }, {
-      taskId: task.id, traceId, schema: goalReviewSchema,
-      guidance: "Review goal integrity, not wording. Reconstruct the goal lineage from the original request and recorded updates in order. Treat an explicit user or Lead correction as a legitimate change to the effective goal, but preserve original obligations that were not superseded. Compare the effective goal at this ending point with the current scope, latest Work result and evidence. Reject silent goal shrinking, scope substitution, or a child-round result presented as parent completion. For a valid external wait, goalStatus may be waiting and finalApproved may be true without claiming completion. For an explicitly superseded portion, goalStatus may be superseded, but list any obligations that remain. Return accepted, goalStatus, finalApproved and a concrete reason."
-    });
-    const verdict = result.output as {accepted?:boolean; finalApproved?:boolean; goalStatus?:string; reason?:string};
-    const accepted = verdict.accepted===true && verdict.finalApproved===true &&
-      verdict.goalStatus !== "deviated" && verdict.goalStatus !== "unclear";
-    this.#event("goal-review.verdict", "Goal Review returned an independent verdict", "goal-review", task.id,
-      Math.round(result.durationMs), { traceId, state: accepted ? "completed" : "failed" });
-    const latest = this.ledger.task(task.id);
-    return { accepted, reason:verdict.reason, sessionId:result.sessionId,
-      current:latest?.phase === task.phase && latest.requirementEventId === task.requirementEventId && latest.candidateEventId === task.candidateEventId };
-  }
-
   async #goalReviewCompletion(task: Task, traceId?: string, requirements?: string, stillCurrent?: () => boolean): Promise<boolean> {
     const work = task.work;
     if (!work) return true;
@@ -3367,7 +3335,7 @@ export class CCApplication {
     }
     const reportState = target ? "" : "（无原始回复渠道）";
     const close = { id: operation + ":blocked-close", kind: "close", reason: (reason?.trim() || (typeof body === "string" ? body : body.text).trim()) + reportState, ...(reply && { reportReceiptId: reply.id }), ...(waiting && {waiting}) } as const;
-    if (!await this.#reviewEnding(current,close.reason,typeof body === "string" ? body : body.text,traceId,waiting)) return false;
+    if (!fromLead && !await this.#reviewEnding(current,close.reason,typeof body === "string" ? body : body.text,traceId,waiting)) return false;
     if (notice) return this.ledger.applyDueTaskDecision(notice, close);
     this.ledger.record(task.id, close);
     return true;
@@ -4118,7 +4086,7 @@ export class CCApplication {
       }
       const checked=this.ledger.checkLead(taskId,round,s.inputSeq);
       if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
-      if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result" && task.interruption.reason!=="reply-review-rejected") return;
+      if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result" && task.interruption.reason!=="reply-review-rejected" && task.interruption.reason!=="goal-review-rejected") return;
       // A valid final decision awaiting delivery is not a rejected stop check.
       if (!s.rejection && (s.decision?.kind==="quiet_close" || s.decision?.kind==="complete") &&
         (this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
@@ -4253,7 +4221,7 @@ export class CCApplication {
       const s=task.settlement;
       if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
       if (task.interruption && !task.followUp && task.candidateEventId && task.work &&
-           (task.interruption.reason === "unreviewed-result" || task.interruption.reason === "review-decision-missing" || task.interruption.reason === "reply-review-rejected")) {
+           (task.interruption.reason === "unreviewed-result" || task.interruption.reason === "review-decision-missing" || task.interruption.reason === "reply-review-rejected" || task.interruption.reason === "goal-review-rejected")) {
         // A prior process may have suspended this breakpoint after an unchanged
         // recovery attempt. Reopen it once per process so a newer recovery path
         // gets a chance, without turning a failed recovery into a minute loop.
@@ -4495,6 +4463,7 @@ export class CCApplication {
           : destination;
         const resultRequest = quotedDestination ? { ...quotedDestination, ...(effectiveDeliveryTarget && { deliveryTarget: effectiveDeliveryTarget }) } : undefined;
         completed = this.ledger.record(task.id, {id:workEventId, kind:"work-complete", sessionId:result.sessionId,
+          reviewOwner:"lead",
           ...candidate, operation:operationCheckpoint((handedOff ? handedOff.operation : undefined) ?? rawOperation,result.toolReceipts ?? []), instruction, memoryEvidence:result.memoryEvidence,
           permissionDenials:result.permissionDenials, toolReceipts:result.toolReceipts, progressRequest, deliveryTarget:effectiveDeliveryTarget,
           resultRequest, responseRequest, operationInputSequence, verificationReceiptId, replySelection:route,
@@ -4976,13 +4945,17 @@ export class CCApplication {
     const reviewId = verdict.eventId ?? work.eventId + ":legacy-review:" + verdict.at;
     const handoff: PeerHandoff = { taskId: task.id, sessionId: verdict.sessionId, from: verdict.role ?? "review" };
     if (!verdict.accepted) {
-      if (verdict.role === "goal-review" && !this.#options.run) {
-        // Rejection is evidence for the Lead, not an interruption and not an
-        // automatic rework instruction.  If the Lead has already supplied a
-        // new terminal proposal, let the Lead's own settlement decision run.
-        if (currentResult(true) && this.ledger.task(task.id)?.settlement?.proposal) {
-          await this.#settleLead(task.id, work.eventId);
-        }
+      if (verdict.role === "goal-review") {
+        // Goal Review only supplies evidence. It never chooses rework or
+        // changes the task lifecycle. Persist one actionable breakpoint so the
+        // original Lead can decide the next step, including closing the task.
+        const current = currentResult(true);
+        if (current && !current.interruption) this.ledger.record(task.id, {
+          id: work.eventId + ":goal-review-rejected",
+          kind: "interrupted",
+          reason: "goal-review-rejected",
+          detail: verdict.reason || "Goal Review did not approve the current result."
+        });
         return;
       }
       if (judged.operationGoal && work.operation?.stage === "not-started") {
@@ -5154,10 +5127,11 @@ export class CCApplication {
           this.ledger.task(task.id)?.delivery?.receiptId === confirmed.id)) return;
     }
     if (verdict.finalApproved && nativeFinal) { await nativeFinal(); return; }
-    if (source && this.channels.usesPlatformReplies(source.channel) && verdict.finalApproved) return;
-    const approvedDelivery: Decision | undefined = verdict.finalApproved ? source
-      ? { action: "reply", text: verdict.requesterReply ?? work.result.trim(), artifact: verdict.artifact }
-      : { action: "close", instruction: "Lead result independently verified." } : undefined;
+    // Goal Review approval is evidence only. Never synthesize a reply or close
+    // from it; the Lead must provide the final delivery or lifecycle decision.
+    const latestSettlement = this.ledger.task(task.id)?.settlement;
+    if (latestSettlement?.roundId === work.eventId && latestSettlement.decision) return;
+    const approvedDelivery: Decision | undefined = undefined;
     const saved = judged.reviewDisposition;
     const sameDisposition = saved?.workEventId === work.eventId && saved.reviewId === reviewId;
     if (sameDisposition && saved.requirements !== requirements) { staleReview(); return; }
