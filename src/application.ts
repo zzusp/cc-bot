@@ -1604,7 +1604,7 @@ export class CCApplication {
         "Current Work executions: " + this.#inFlight.size
       ] : []), ...(notice.kind==="follow-up" ? ["For an unchanged due external wait, select follow_up with lastCheck=true for one additional check; if that marked check is unchanged, select close with waiting=true, preserving unresolved facts. Reset the marker after material progress. Honor explicit monitoring and outstanding commitments; internal active work is not subject to this default."] : [])],
       objective: notice.kind === "schedule" ? notice.instruction : "Continue the original task.",
-      event:"ledger-notice",
+      event: notice.kind === "schedule" ? "scheduled-work" : "ledger-notice",
       message: JSON.stringify(notice),
       history: taskHistory,
       evidence: [...(notice.kind === "interruption" && notice.reason === "review-requirements-changed" && task
@@ -1632,7 +1632,9 @@ export class CCApplication {
     let decision: Decision | undefined;
     let dueControlFacts: string | undefined;
     try {
-      this.#event("patrol.handoff", owner ? "Ledger notice handed to the original task Lead" : "Ledger notice handed to Router",
+      this.#event("patrol.handoff", notice.kind === "schedule"
+        ? "Scheduled work handed to Router"
+        : owner ? "Ledger notice handed to the original task Lead" : "Ledger notice handed to Router",
         owner ? "work" : "router", task?.id, undefined, { traceId: notice.id });
       decision = await ask(turn);
       if (owner && notice.kind!=="schedule" && decision?.action==="follow_up" && (!this.ledger.canScheduleFollowUp(decision.followUp,at) ||
@@ -4053,13 +4055,11 @@ export class CCApplication {
       !this.channels.usesPlatformReplies(task.work.resultRequest.source.channel);
     if ((!s.decision.waiting && needsFinal && !final) || receipt && receipt.outcome!=="sent") return;
     const waiting=s.decision.waiting ? s.checkedFollowUp : undefined;
-    if ((s.decision.waiting || !(task.review?.accepted===true && task.review.finalApproved===true)) &&
-        !await this.#reviewEnding(task,s.decision.reason,s.decision.reason,undefined,waiting)) return "Independent Review did not approve ending the task. Preserve partial findings; continue the remaining work or set a genuine follow-up.";
     if (s.decision.scope === "round") {
       this.ledger.record(task.id,{kind:"round-close",roundId:s.roundId,reason:s.decision.reason});
       return;
     }
-    if (receipt?.outcome === "sent" && goalReviewed(task, s.roundId) && deliveryFulfillsRequest(task, receipt)) {
+    if (receipt?.outcome === "sent" && deliveryFulfillsRequest(task, receipt)) {
       this.ledger.finishGoalReviewedDelivery(task.id, s.roundId, receipt.id);
       this.#continueAutonomousSchedule(task);
       return;
@@ -4095,12 +4095,12 @@ export class CCApplication {
       const reviewIndex = currentTask.review?.role === "goal-review" && currentTask.review.eventId
         ? settlementEvents.findIndex(event => event.id === currentTask.review?.eventId) : -1;
       const proposalAfterReview = reviewIndex < 0 || proposalIndex < 0 || proposalIndex >= reviewIndex;
-      if (currentSettlement.proposal && proposalAfterReview && (goalReviewFor(currentTask, round) || currentTask.review?.workEventId === round)) {
+      if (currentSettlement.proposal && proposalAfterReview) {
         if (!this.#recordTerminalSettlementProposal(taskId, round, currentSettlement.proposal)) return;
         task=this.ledger.task(taskId); s=task?.settlement;
         if (!task || !s || s.roundId!==round || s.state!=="open") return;
       }
-      const endingFinding=await this.#closeQuietly(task);
+      await this.#closeQuietly(task);
       const afterClose = this.ledger.task(taskId);
       if (afterClose?.settlement?.decision?.kind === "complete") {
         const confirmed = this.ledger.finalReceiptsForWork(round)
@@ -4131,7 +4131,7 @@ export class CCApplication {
           ...(currentGoalReview ? ["Goal Review verdict for this exact Work round: "+JSON.stringify({accepted:currentGoalReview.accepted,finalApproved:currentGoalReview.finalApproved,reason:currentGoalReview.reason}),
             ...(currentGoalReview.accepted && currentGoalReview.finalApproved===false
               ? ["Goal Review accepted the evidence as useful but did not approve completion. Do not return complete or quiet_close for this round; continue the missing evidence, record a genuine dependency, or state the remaining gap truthfully."] : [])] : []),
-          ...(endingFinding ? [endingFinding] : claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
+          ...(claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
             "The ledger has no confirmed, independently approved final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
           ] : []),
           ...(s.checkedFollowUp ? ["Checked follow-up: "+JSON.stringify(s.checkedFollowUp)] : []),
@@ -4214,15 +4214,16 @@ export class CCApplication {
     }
   }
 
-  #recordTerminalSettlementProposal(taskId:string, round:string, proposal:{resultId?:string; id?:string; output:unknown}, allowUnreviewed = false) {
+  #recordTerminalSettlementProposal(taskId:string, round:string, proposal:{resultId?:string; id?:string; output:unknown}) {
     const task=this.ledger.task(taskId);
     if (!task || task.settlement?.roundId!==round) return false;
     const resultId=proposal.resultId ?? proposal.id;
     if (!resultId) return false;
-    const reviewed=allowUnreviewed || !!goalReviewFor(task, round) || task.review?.workEventId===round;
-    return reviewed
-      ? this.ledger.leadResult(taskId, round, task.settlement!.inputSeq, resultId, proposal.output)
-      : this.ledger.recordSettlementProposal(taskId, round, task.settlement!.inputSeq, resultId, proposal.output);
+    // Lead owns the lifecycle decision. A terminal conclusion must not be
+    // demoted to a proposal merely because Goal Review has not produced a
+    // matching event. Goal Review may provide a finding, but it is not a
+    // settlement gate.
+    return this.ledger.leadResult(taskId, round, task.settlement!.inputSeq, resultId, proposal.output);
   }
 
   #recoverSettlements(at?:string) {
@@ -4233,11 +4234,8 @@ export class CCApplication {
     // so the resident UAT service left an open settlement ownerless forever.
     for (const task of this.ledger.openSettlements()) {
       const s=task.settlement;
-      const review=s && goalReviewFor(task,s.roundId);
-      const nativeGoalReview=s && task.review?.role==="goal-review" &&
-        task.review.workEventId===s.roundId;
       if (!s || s.state!=="open" || task.phase!=="running" || task.followUp || task.interruption ||
-          !(review || nativeGoalReview) || this.#inFlight.has(task.id)) continue;
+          this.#inFlight.has(task.id)) continue;
       this.#trackWork(task.id,()=>this.#settleLead(task.id,s.roundId),true);
     }
     if (this.#options.run) return;
@@ -4761,18 +4759,6 @@ export class CCApplication {
         }
       } finally {
         dispatchIntent?.close();
-        if (!this.#options.run && !hasLaterWork()) {
-          const latest = this.ledger.task(task.id);
-          const terminalSettlement = latest?.settlement?.roundId === workEventId &&
-            (latest.settlement.decision?.kind === "quiet_close" || latest.settlement.decision?.kind === "complete" ||
-              !!latest.settlement.proposal);
-          const reviewed = !!latest && (!!goalReviewFor(latest, workEventId) || latest.review?.workEventId === workEventId);
-          if (terminalSettlement && !reviewed && latest?.phase === "running" && !latest.interruption && !latest.followUp) {
-            this.ledger.record(task.id, {kind:"interrupted", reason:"review-decision-missing",
-              detail:"The Work round has a terminal settlement proposal but no matching Goal Review verdict."});
-          }
-          if (reviewed) await this.#settleLead(task.id,workEventId);
-        }
         if (finishStandalone) {
           const latest = this.ledger.task(task.id);
           finishStandalone(retainedOperationDeadline(latest, workEventId,
@@ -6209,7 +6195,7 @@ export class CCApplication {
       } });
       const onResult = (input.onResult || input.learnFromReply) ? (result: RoleResult) => {
         if (round && input.taskId && terminal && terminal.output===result.output && !result.supplementInterruption)
-          this.#recordTerminalSettlementProposal(input.taskId, round, terminal, input.readOnlyProgress);
+          this.#recordTerminalSettlementProposal(input.taskId, round, terminal);
         const completion = workCompletion(result.text);
         if(workTaskId&&(input.learnFromReply||completion.roundMemory))this.ledger.learning?.checkpoint(workTaskId,result.sessionId,"turn",result.transcriptEntryId??result.text);
         const toolReceipts = mergeOperationReceipts(input.dispatchIntent?.operationReceipts, operations?.snapshot(completion.rawOperation));

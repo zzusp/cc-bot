@@ -227,8 +227,18 @@ export class TaskLedger {
           AND json_extract(body,'$.final')=1 AND json_extract(body,'$.outcome') IN ('unknown','sent')
         LIMIT 1
       `);
+      const autonomousRoundClosed = this.#db.prepare(`
+        SELECT 1 FROM task_events
+        WHERE task_id=? AND json_extract(body,'$.kind')='round-close'
+        ORDER BY seq DESC LIMIT 1
+      `);
       for (const row of candidates) {
         const task = bodyOf<Task>(row)!;
+        // An autonomous-work item may keep its parent task running after a
+        // round-scoped quiet close so the scheduler can reuse its context.
+        // That is not an untracked operation and must not be turned into an
+        // unknown-effect breakpoint by the stale-owner audit.
+        if (task.scheduleId === "autonomous-work" && !task.settlement && !task.followUp && autonomousRoundClosed.get(task.id)) continue;
         if (task.settlement || isOwned(task) || task.candidateEventId && priorOutcome.get(task.id, task.candidateEventId)) continue;
         const next = task.phase === "queued"
           ? {reason:"disconnected" as const, detail:untrackedQueuedDetail}
