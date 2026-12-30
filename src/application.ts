@@ -2025,8 +2025,9 @@ export class CCApplication {
       this.#observedReceipt(receipt.id, "delivery", "sent", receipt.taskId);
       const task = this.ledger.task(receipt.taskId);
       // A final send belongs to its original round even when the Lead explicitly
-      // settles that round with quiet_close or a follow-up rather than delivery.
-      if (task?.settlement?.roundId === receipt.workEventId && task?.settlement?.decision?.kind === "quiet_close") {
+      // closes it or leaves a follow-up rather than delivering immediately.
+      if (task?.settlement?.roundId === receipt.workEventId &&
+          (task?.settlement?.decision?.kind === "close" || task?.settlement?.decision?.kind === "quiet_close")) {
         await this.#settleConfirmedReply(receipt.taskId,receipt.id);
         continue;
       }
@@ -4015,9 +4016,9 @@ export class CCApplication {
     this.#event("schedule.continue", "Autonomous work completed; Router will evaluate the same idle-work direction now", "router", task.id, undefined, { state: "completed" });
   }
 
-  async #closeQuietly(task:Task) {
+  async #applyLeadClose(task:Task) {
     const s=task.settlement;
-    if (s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
+    if (s?.decision?.kind!=="close" && s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
@@ -4029,7 +4030,7 @@ export class CCApplication {
     if ((!s.decision.waiting && needsFinal && !final) || receipt && receipt.outcome!=="sent") return;
     const waiting=s.decision.waiting ? s.checkedFollowUp : undefined;
     if (s.decision.scope === "round") {
-      // A quiet close is a task decision, not an internal round state.  Keep
+      // A Lead close is a task decision, not an internal round state.  Keep
       // no round-close marker that can leave the task card running or make
       // recovery depend on another hidden round transition.
       this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,...(waiting && {waiting})});
@@ -4077,7 +4078,7 @@ export class CCApplication {
         task=this.ledger.task(taskId); s=task?.settlement;
         if (!task || !s || s.roundId!==round || s.state!=="open") return;
       }
-      await this.#closeQuietly(task);
+      await this.#applyLeadClose(task);
       const afterClose = this.ledger.task(taskId);
       if (afterClose?.settlement?.decision?.kind === "complete") {
         const confirmed = this.ledger.finalReceiptsForWork(round)
@@ -4088,7 +4089,7 @@ export class CCApplication {
       if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
       if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result" && task.interruption.reason!=="reply-review-rejected" && task.interruption.reason!=="goal-review-rejected") return;
       // A valid final decision awaiting delivery is not a rejected stop check.
-      if (!s.rejection && (s.decision?.kind==="quiet_close" || s.decision?.kind==="complete") &&
+      if (!s.rejection && (s.decision?.kind==="close" || s.decision?.kind==="quiet_close" || s.decision?.kind==="complete") &&
         (this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
           ["unknown","failed"].includes(this.ledger.receipt(round+":delivery")?.outcome ?? "") ||
           this.ledger.finalReceiptsForWork(round).some(r=>r.outcome==="unknown"))) return;
@@ -4107,7 +4108,7 @@ export class CCApplication {
           s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
           ...(currentGoalReview ? ["Goal Review verdict for this exact Work round: "+JSON.stringify({accepted:currentGoalReview.accepted,finalApproved:currentGoalReview.finalApproved,reason:currentGoalReview.reason}),
             ...(currentGoalReview.accepted && currentGoalReview.finalApproved===false
-              ? ["Goal Review accepted the evidence as useful but did not approve completion. Do not return complete or quiet_close for this round; continue the missing evidence, record a genuine dependency, or state the remaining gap truthfully."] : [])] : []),
+              ? ["Goal Review accepted the evidence as useful but did not approve completion. Do not return complete or close for this result; continue the missing evidence, record a genuine dependency, or state the remaining gap truthfully."] : [])] : []),
           ...(claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
             "The ledger has no confirmed, independently approved final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
           ] : []),
@@ -4143,7 +4144,7 @@ export class CCApplication {
             objective: "Correct the rejected Lead settlement",
             message: invalidFutureFollowUp
               ? "The previous settlement output was rejected because its follow-up checkAt was not strictly in the future. Return one corrected StructuredOutput now. Preserve the actual blocked reason and the same dependency, but choose a concrete checkAt after the current time shown below, with an explicit timezone. Do not close or restart the underlying operation just to repair the timestamp."
-              : "The previous settlement output was rejected because it omitted the required update.follow_up.plan. Return one corrected StructuredOutput now. Preserve the actual blocked reason, and include update {action:'follow_up', plan:{kind:'person', receiptId, assignee, nextStep, checkAt}} whenever an external person, authorization, channel or result is still required. Do not return a plain blocked decision, and do not use quiet_close to bypass an unresolved dependency.",
+              : "The previous settlement output was rejected because it omitted the required update.follow_up.plan. Return one corrected StructuredOutput now. Preserve the actual blocked reason, and include update {action:'follow_up', plan:{kind:'person', receiptId, assignee, nextStep, checkAt}} whenever an external person, authorization, channel or result is still required. Do not return a plain blocked decision, and do not use close to bypass an unresolved dependency.",
             currentFacts: [
               "Rejected settlement: " + (latestSettlement.rejection ?? "Invalid decision"),
               "Previous output: " + JSON.stringify(result.output),
@@ -4179,7 +4180,7 @@ export class CCApplication {
               !latest.followUp && !latest.interruption) {
             this.ledger.record(latest.id, {
               kind: "interrupted",
-              reason: latest.settlement.decision?.kind === "quiet_close"
+              reason: (latest.settlement.decision?.kind === "close" || latest.settlement.decision?.kind === "quiet_close")
                 ? "review-decision-missing" : "unreviewed-result",
               detail: "Settlement rejected an expired follow-up without recording a new follow-up or ending review."
             });
@@ -4236,7 +4237,7 @@ export class CCApplication {
       // interruption due instead of remaining running with no wake-up path.
       if (s.rejection === "Invalid follow-up or checkAt is not in the future." && !task.followUp) {
         if (task.phase === "running" && !task.interruption) {
-          const reason = s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
+          const reason = s.decision?.kind === "close" || s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
           this.ledger.record(task.id, {
             kind: "interrupted", reason,
             detail: "Settlement rejected an expired follow-up without recording a new follow-up or ending review."
@@ -4251,7 +4252,7 @@ export class CCApplication {
       // that open settlement without an interruption makes the task silently
       // stop after Work has already produced a result.
       if (s.rejection && !s.sessionId && !task.followUp && task.phase === "running" && !task.interruption) {
-        const reason = s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
+        const reason = s.decision?.kind === "close" || s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
         this.ledger.record(task.id, { kind:"interrupted", reason,
           detail:"Settlement rejected the Lead decision: " + s.rejection + ". Resume the saved Work result instead of leaving an ownerless open settlement." });
         void this.#reportTaskBlockage(this.ledger.task(task.id)!, "settlement-recovery:" + s.roundId, s.rejection);
@@ -5999,7 +6000,7 @@ export class CCApplication {
             event.stop_reason!=="refusal" && event.session_id===observedSessionId && event.structured_output!==undefined) {
           // 等待可在运行中生效。关闭和完成必须等原生依赖全部返回。
           const kind=parseSettlement(event.structured_output)?.decision.kind;
-          if (kind==="quiet_close" || kind==="complete")
+          if (kind==="close" || kind==="quiet_close" || kind==="complete")
             terminal={id:event.uuid,seq:inputSeq,output:event.structured_output};
           else this.ledger.leadResult(input.taskId,round,inputSeq,event.uuid,event.structured_output);
         }

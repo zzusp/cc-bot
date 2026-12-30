@@ -47,7 +47,7 @@ export interface LeadSettlement {
   inputSeq: number;
   sessionId?: string;
   resultId?: string;
-  decision?: {kind:"wait"|"blocked"|"quiet_close"|"complete"; reason:string; waiting?: boolean; scope?:"task"|"round"};
+  decision?: {kind:"wait"|"blocked"|"complete"|"close"|"quiet_close"; reason:string; waiting?: boolean; scope?:"task"|"round"};
   checkedFollowUp?: RecordedFollowUp;
   rejection?: string;
   pending?: Extract<FollowUp,{kind:"person"}>;
