@@ -166,7 +166,7 @@ export class TaskLedger {
         json_extract(r.body, '$.outcome')='unknown' OR (
           json_extract(r.body, '$.outcome')='sent'
           AND json_extract(t.body, '$.phase')='running'
-          AND (json_extract(t.body, '$.settlement.decision.kind') IS NULL OR json_extract(t.body, '$.settlement.decision.kind') IN ('complete','quiet_close'))
+          AND (json_extract(t.body, '$.settlement.decision.kind') IS NULL OR json_extract(t.body, '$.settlement.decision.kind') IN ('complete','close','quiet_close'))
           AND json_extract(t.body, '$.candidateEventId')=json_extract(r.body, '$.workEventId')
           AND json_extract(t.body, '$.work.eventId')=json_extract(r.body, '$.workEventId')
           AND (json_extract(t.body, '$.resultDelivery.kind') IS NULL OR
@@ -589,7 +589,7 @@ export class TaskLedger {
         value.rejection="No delivery receipt for the submitted assistance receiptId.";
       }
       else if (task.followUp && task.followUp.eventId===s.waitEventId && !task.interruption ||
-          s.decision?.kind==="quiet_close" && task.closure ||
+          (s.decision?.kind==="close" || s.decision?.kind==="quiet_close") && task.closure ||
           s.decision?.kind==="complete" && task.delivery && goalReviewed(task,roundId) &&
             this.receipt(task.delivery.receiptId)?.workEventId===roundId) value.state="passed";
       else if (action==="claim" && !isTerminal(task) && !task.followUp) {
