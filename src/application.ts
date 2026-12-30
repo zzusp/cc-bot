@@ -4061,7 +4061,11 @@ export class CCApplication {
     if ((!s.decision.waiting && needsFinal && !final) || receipt && receipt.outcome!=="sent") return;
     const waiting=s.decision.waiting ? s.checkedFollowUp : undefined;
     if (s.decision.scope === "round") {
-      this.ledger.record(task.id,{kind:"round-close",roundId:s.roundId,reason:s.decision.reason});
+      // A quiet close is a task decision, not an internal round state.  Keep
+      // no round-close marker that can leave the task card running or make
+      // recovery depend on another hidden round transition.
+      this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,...(waiting && {waiting})});
+      this.#continueAutonomousSchedule(this.ledger.task(task.id) ?? task);
       return;
     }
     if (receipt?.outcome === "sent" && deliveryFulfillsRequest(task, receipt)) {
