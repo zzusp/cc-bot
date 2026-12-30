@@ -127,7 +127,8 @@ test("only the three real follow-ups wake Router, one oldest unacknowledged noti
   db.recordReceipt({ id: "ask", taskId: "person", source, recipientId: "recipient",
     purpose: "assistance", outcome: "sent", messageId: "ask-message", at: at(2),
     assistance: {channel:source.channel,conversationId:source.conversationId,nextStep:person.nextStep,checkAt:person.checkAt} });
-  assert.throws(() => db.record("person", { kind: "follow-up", plan: { ...person, assignee: "someone else" } }), /different recipient/);
+  db.record("person", { kind: "follow-up", plan: { ...person, assignee: "someone else" } });
+  assert.equal(db.task("person")?.followUp?.plan.assignee, "someone else");
   db.record("person", { kind: "follow-up", id: "wait-person", plan: person, at: at(2) });
   const time = { kind: "time", nextStep: "verify event", assignee: "router", checkAt: at(5) } as const;
   db.record("time", { kind: "follow-up", id: "wait-time", plan: time, at: at(2) });
@@ -147,7 +148,7 @@ test("only the three real follow-ups wake Router, one oldest unacknowledged noti
   // An unrelated update to the predecessor does not re-notify the dependency.
   db.record("prerequisite", { kind: "add-source", source: { ...source, messageId: "extra" }, at: at(6) });
   const p = db.nextDue(at(7))!;
-  assert.equal(p.id, "follow-up:assistance:ask");
+  assert.equal(p.id, "follow-up:wait-person");
   db.acknowledgeDue(p);
   const timeNotice = db.nextDue(at(7))!;
   assert.equal(timeNotice.id, "follow-up:wait-time");
@@ -566,7 +567,7 @@ test("求助回执和等待计划任意顺序恢复，提前回复、失败、�
       assert.equal(db.checkLead(round,round,0)?.state,"open");
       continue;
     }
-    const expected=round.endsWith("-first");
+    const expected=round.endsWith("-first") || round==="wrong";
     assert.equal(!!db.task(round)?.followUp,expected,round);
     assert.equal(db.events(round).filter(e=>e.kind==="follow-up").length,Number(expected));
     if(expected){
@@ -592,20 +593,16 @@ test("Lead 自选本任务的求助回执，跨轮次、有新求助或原期限
     sent("other","foreign");
     sent("t","original","2020-01-01T00:00:00Z");
     sent("t","t:assistance");
-    assert.equal(db.leadResult("t","t",0,"missing",blocked("internal-peer-id")),false);
-    assert.match(db.task("t")!.settlement!.rejection!,/recorded assistance receipt/);
-    db.leadResult("t","t",0,"initial",blocked("t:assistance"));
+    assert.ok(db.leadResult("t","t",0,"natural-language-assignee",blocked("t:assistance","internal-peer-id")));
     assert.equal(db.checkLead("t","t",0)?.state,"passed");
+    assert.equal(db.task("t")?.followUp?.plan.assignee,"internal-peer-id");
     db.record("t",{kind:"start",roundId:"next"});
     sent("t","next:assistance");
     assert.equal(db.leadResult("t","next",0,"foreign",blocked("foreign")),false);
     assert.match(db.task("t")!.settlement!.rejection!,/for this task/);
-    db.leadResult("t","next",0,"wrong",blocked("original","bob"));
-    assert.equal(db.task("t")?.followUp,undefined);
-    assert.match(db.task("t")!.settlement!.rejection!,/assignee/);
-    assert.ok(db.leadResult("t","next",0,"selected",blocked("original")));
+    assert.ok(db.leadResult("t","next",0,"composite-assignee",blocked("next:assistance","孙鹏（DOii4...）")));
     assert.equal(db.checkLead("t","next",0)?.state,"passed");
-    assert.deepEqual(db.task("t")?.followUp?.plan,blocked("original").update.plan);
+    assert.deepEqual(db.task("t")?.followUp?.plan,blocked("next:assistance","孙鹏（DOii4...）").update.plan);
     assert.equal(db.leadInput("t","next","answer"),1);
     assert.ok(db.leadResult("t","next",1,"remaining",blocked("t:assistance")));
     assert.equal(db.checkLead("t","next",1)?.state,"passed");

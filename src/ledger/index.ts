@@ -293,8 +293,7 @@ export class TaskLedger {
         const activeWait = waiting?.kind === "person" && waiting.receiptId === receipt.id;
         if (!task || task.settlement && !activeWait || (!activeWait && !this.#currentAssistanceIntent(receipt))) continue;
         const addressee = receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined);
-        const confirmed = receipt.outcome === "sent" && !!receipt.messageId?.trim() && !!addressee
-          && (!activeWait || waiting.assignee === addressee);
+        const confirmed = receipt.outcome === "sent" && !!receipt.messageId?.trim() && !!addressee;
         const hasDeadline = assistanceDeadline(receipt.assistance?.checkAt)
           && (!activeWait || assistanceDeadline(waiting.checkAt));
         // Let the ordinary receipt reconciliation finish its first minute.
@@ -562,14 +561,12 @@ export class TaskLedger {
     const s=task.settlement, plan=s?.pending;
     if (!s || !plan || s.state!=="open" || s.requirement!==task.requirementEventId ||
         task.followUp || plan.receiptId!==receipt.id || receipt.outcome==="unknown" || isTerminal(task)) return;
-    const target=receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined);
     const value={...s,pending:undefined};
-    if (receipt.outcome==="sent" && target===plan.assignee && assistanceDeadline(receipt.assistance?.checkAt) &&
+    if (receipt.outcome==="sent" && assistanceDeadline(receipt.assistance?.checkAt) &&
         Date.parse(plan.checkAt)>Date.now()) {
       value.waitEventId="lead-result:"+s.roundId+":"+s.resultId+":wait";
       this.#record(task,{kind:"follow-up",id:value.waitEventId,plan},receipt);
-    } else value.rejection=target!==plan.assignee ? "assignee does not match the assistance recipient." :
-      "Assistance is not confirmed with a valid deadline and future checkAt.";
+    } else value.rejection="Assistance is not confirmed with a valid deadline and future checkAt.";
     this.#record(task,{kind:"settlement",value});
   }
 
@@ -1317,7 +1314,6 @@ export class TaskLedger {
           throw new Error("A Lead timer requires an independent timed event");
         if (plan.kind === "person") {
           const receipt = this.#sentReceipt(task, plan.receiptId, "assistance");
-          if ((receipt.recipientId ?? (receipt.assistance?.conversationWide ? receipt.assistance.conversationId : undefined)) !== plan.assignee) throw new Error("Assistance was sent to a different recipient");
           if (!assistanceDeadline(receipt.assistance?.checkAt)) throw new Error("Assistance requires a recorded deadline");
           // 首次等待沿用发送期限。原 Lead 根据后续回复决定的复核时间独立保留。
           if (task.interruption?.reason === "assistance-failed" || task.interruption?.eventId === assistanceBreakpointId(plan.receiptId)) task.interruption = undefined;
