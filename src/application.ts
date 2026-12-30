@@ -491,7 +491,7 @@ const workGuide = [
   "Ground your decisions in what is available in this session: configured tools and skills, task history, authorized evidence, and teammates. Use the runtime index only when you need to locate information. A limit of one tool or route does not establish that other authorized routes are unavailable; verify before declaring a blocker.",
   "If a route does not work, treat that route as failed rather than treating the objective as blocked: use the error and current evidence to choose another permitted route, source, installer, mirror, local cache or host capability, and continue from the original goal. For installation or configuration work, one failed download or package source is not by itself a blocker; first try the other available ways to obtain and verify the same artifact, and verify whether the target host or user environment is reachable. If the task requires persistence across process, Pod or image updates, inspect existing software first and use the configured persistent tool volume and its environment manifest; never treat a package installed only in the container writable layer or the current process PATH as a durable result. Reuse what is already verified. When only someone else can remove the blocker, ask the person who can act for the smallest missing input and retain responsibility for continuing. Never make the current Lead, Work Thread or Router itself the assignee of a wait; a self-wait is not an external dependency. Continue the work or record the real missing external owner.",
   "Use the channel's latest message lifecycle when reasoning: a participant recall removes the earlier text from current facts, and a participant edit makes the latest revision authoritative. Do not carry recalled or superseded content into the task. For a Bot correction, locate the original through the recorded delivery receipt and channel history even when the reply quote no longer resolves; after a confirmed self-recall, keep the old receipt marked recalled before deciding whether to resend.",
-  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly to Router. A native SendMessage to Router is an internal session handoff, not external channel delivery: describe it as an internal return, never as a user-facing send or delivery, and do not wait for an external receipt unless the task has an explicit outward result destination. Goal Review only returns an independent finding; it does not decide whether the task stops, waits, closes or continues. When you need Goal Review, use native SendMessage to the Goal Review session with the current Work event ID and ask it to return the exact goal-review-verdict:<workEventId> protocol. After receiving that finding, decide the next action yourself. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
+  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly to Router. A native SendMessage to Router is an internal session handoff, not external channel delivery: describe it as an internal return, never as a user-facing send or delivery, and do not wait for an external receipt unless the task has an explicit outward result destination. Goal Review only returns an independent finding; it does not decide whether the task stops, waits, closes or continues. When you need Goal Review, use native SendMessage to the Goal Review session and receive its direct JSON finding in the same collaboration context. After receiving that finding, decide the next action yourself. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
   "For a query, record scope, response status and useful fields as private evidence. Put only the facts that answer the requester in the outward result. An environment probe is not proof of execution. Distinguish an empty result from an unattempted check. Do not ask the requester to run a command you can run.",
   "Apply relevant memory and record the observed evidence. Keep independently verified lessons during execution, including before task completion.",
   scopedSamples, diagnosisGuide, messageQualityGuide, approvalEvidenceGuide, workArtifactGuide, roundContinuityGuide
@@ -6066,33 +6066,35 @@ export class CCApplication {
               {...scope,id:input.passivePeer.reference+":received",state:"completed"});
           }
         }
-        // Goal Review is a native Team protocol.  Persist only the verdict
-        // fact received by Lead; never infer wait/close/interruption here.
+        // Goal Review is a native Team protocol. Persist only the direct JSON
+        // finding received by Lead; the peer/session context identifies which
+        // current Work result it belongs to. Never parse routing prefixes or
+        // infer wait/close/interruption here.
         if (role === "work" && input.taskId && !input.relay && !input.threadSend &&
             event.type === "user" && event.origin?.kind === "peer") {
           for (const member of nativePeerMembers(event.origin)) {
-            const body = member.body?.replace(/\r\n/g, "\n");
-            const match = body && /^goal-review-verdict:([^\n]+)\n([\s\S]*)$/u.exec(body);
-            if (!match) continue;
+            const body = member.body?.trim();
+            if (!body) continue;
             let verdict: {accepted?:unknown; finalApproved?:unknown; goalStatus?:unknown; reason?:unknown};
-            try { verdict = JSON.parse(match[2]!) as typeof verdict; } catch { continue; }
+            try { verdict = JSON.parse(body) as typeof verdict; } catch { continue; }
             if (typeof verdict.accepted !== "boolean" || typeof verdict.finalApproved !== "boolean") continue;
             const current = this.ledger.task(input.taskId);
-            if (!current || current.phase !== "running" || current.work?.eventId !== match[1]) continue;
+            const workEventId = current?.work?.eventId;
+            if (!current || current.phase !== "running" || !workEventId) continue;
             const sessionId = member.from ?? member.name ?? event.session_id ?? "goal-review-peer";
-            const existing = goalReviewFor(current, match[1]);
+            const existing = goalReviewFor(current, workEventId);
             if (existing) continue;
             this.ledger.record(input.taskId, { kind: "link-session", role: "goal-review", sessionId });
             this.ledger.record(input.taskId, {
               kind: "review", role: "goal-review", sessionId,
-              workEventId: match[1], requirementEventId: current.requirementEventId,
+              workEventId, requirementEventId: current.requirementEventId,
               accepted: verdict.accepted, finalApproved: verdict.finalApproved,
               reason: typeof verdict.reason === "string"
                 ? verdict.reason
                 : typeof verdict.goalStatus === "string" ? verdict.goalStatus : undefined
             });
             this.#event("goal-review.verdict", "Lead received the native Goal Review verdict", "goal-review", input.taskId, undefined,
-              { ...scope, state: verdict.accepted && verdict.finalApproved ? "completed" : "failed", id: match[1] + ":verdict" });
+              { ...scope, state: verdict.accepted && verdict.finalApproved ? "completed" : "failed", id: workEventId + ":verdict" });
           }
         }
         operations?.observe(event);

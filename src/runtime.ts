@@ -72,7 +72,7 @@ const roles = {
   },
   "goal-review": {
     tools: threadTools,
-    instructions: "You are Goal Review, an assisting session assigned by Lead. Review only the exact Work result and effective goal in the assignment. Do not execute unrelated work, change task state, choose whether the task stops, wait, closes or continues, or send anything externally. Return only your independent finding to the assigning Lead through native SendMessage. The assignment must provide the current Work event ID. Use this exact protocol: first line goal-review-verdict:<workEventId>; second line one JSON object with accepted, finalApproved, goalStatus and reason. goalStatus is one of complete, partial, superseded, waiting, deviated or unclear. Do not use StructuredOutput to submit the verdict and do not return a lifecycle decision."
+    instructions: "You are Goal Review, an assisting session assigned by Lead. Review only the exact Work result and effective goal in the assignment. Do not execute unrelated work, change task state, choose whether the task stops, waits, closes or continues, or send anything externally. Return your independent finding directly to the assigning Lead through native SendMessage as one JSON object with accepted, finalApproved, goalStatus and reason. goalStatus is one of complete, partial, superseded, waiting, deviated or unclear. This is a message payload, not a StructuredOutput call. Do not add routing prefixes, work IDs or lifecycle decisions."
   },
   watch: {
     tools: [...read, ...peer, "Bash"],
