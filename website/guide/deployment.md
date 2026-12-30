@@ -3,7 +3,7 @@
 ## 选一种运行方式
 
 - **源码运行：** 适合第一次尝试或开发。按[快速开始](/guide/getting-started)安装依赖、构建 Web 再启动。
-- **Docker：** 从仓库根目录的 Dockerfile 构建镜像。镜像包含 Web 资源。每个实例用自己的可写数据卷，按容器内运行用户设置访问权限。
+- **Docker：** 从仓库根目录的 Dockerfile 构建镜像。镜像包含 Web 资源、无头 Chromium 和 Python 运行时（`python` / `python3`）。每个实例用自己的可写数据卷，按容器内运行用户设置访问权限。
 
 ```sh
 docker build -t cc-bot:local .

@@ -13,17 +13,22 @@ WORKDIR /opt/cc-bot
 COPY package.json package-lock.json ./
 ARG NPM_REGISTRY=https://registry.npmjs.org
 RUN npm ci --omit=dev --include=optional --registry="$NPM_REGISTRY" --replace-registry-host=always \
-    && ./node_modules/@anthropic-ai/claude-agent-sdk-linux-$(node -p process.arch)/claude --version
-ARG DEBIAN_MIRROR=https://deb.debian.org
-RUN sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends git gh \
-    && git --version && rm -rf /var/lib/apt/lists/*
+    && ./node_modules/@anthropic-ai/claude-agent-sdk-linux-$(node -p process.arch)/claude --version \
+    && npm cache clean --force
+ARG DEBIAN_MIRROR=https://mirrors.tencent.com
+RUN sed -i "s|https\?://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends git gh python3 \
+    && ln -sf /usr/bin/python3 /usr/local/bin/python \
+    && git --version && gh --version && python --version \
+    && rm -rf /var/lib/apt/lists/*
 # Keep the default headless Chromium and its system libraries in the image.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
     && ln -s /opt/cc-bot/node_modules/playwright/cli.js /usr/local/bin/playwright \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
+    && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/locale/*
 COPY src ./src
 COPY --from=web /opt/web/dist ./packages/web-console/dist
 COPY packages/web-console/licenses ./packages/web-console/licenses
@@ -33,6 +38,6 @@ ENV CC_BOT_DATA_DIR=/opt/cc-bot/data TZ=Asia/Shanghai
 USER node
 # Exercise the browser as the actual runtime user, without network access.
 COPY scripts/check-runtime-browser.mjs ./scripts/check-runtime-browser.mjs
-RUN git --version && gh --version && playwright --version && node scripts/check-runtime-browser.mjs
+RUN git --version && gh --version && python --version && playwright --version && node scripts/check-runtime-browser.mjs
 EXPOSE 8040
 CMD ["node", "src/main.ts"]
