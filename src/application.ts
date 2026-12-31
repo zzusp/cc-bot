@@ -3973,6 +3973,72 @@ export class CCApplication {
   #workResultsRecovered = false;
   #deferredReviews = new Map<string, string>();
   readonly #deliveryFailureNotified = new Set<string>();
+  // A Lead can return a terminal decision before actually handing its final
+  // result to Router.  Give that exact Lead one direct recovery turn, but do
+  // not keep creating identical sends on every settlement patrol.
+  readonly #finalDeliveryRecoveryAttempts = new Set<string>();
+
+  async #recoverUnsentFinalDelivery(task: Task, workEventId: string, traceId?: string): Promise<boolean> {
+    const work = task.work;
+    const key = task.id + ":" + workEventId;
+    if (!work?.resultRequest || !task.sessions.work || this.#finalDeliveryRecoveryAttempts.has(key)) return false;
+    this.#finalDeliveryRecoveryAttempts.add(key);
+    const dispatch = this.#prepareDispatchIntent(task.id, workEventId, traceId, undefined,
+      async (approval, operation) => {
+        if (!("route" in approval)) throw new RoleRunError("final-delivery-needs-reply");
+        const latest = this.ledger.task(task.id);
+        if (!latest || latest.phase !== "running") return;
+        const route = approval.deliveryTarget?.conversationId ?? approval.route;
+        const target = this.#leadDestination(latest, route);
+        if (!target || this.channels.isReceiveOnly(target.source.channel))
+          throw new RoleRunError("unavailable-reply-destination");
+        const replyTo = approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
+        if (replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel, target.source.conversationId, replyTo, true))
+          throw new RoleRunError("unavailable-reply-destination");
+        const file = approval.artifact && await this.#artifact(task.id, approval.artifact);
+        if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
+        await this.#reply({...target.source, messageId:replyTo}, {
+          text:approval.text,
+          replyTo,
+          mentions:approval.deliveryTarget?.mentions ?? approval.mentions
+        }, operation, latest, false, file, traceId, undefined, undefined, false, true, undefined,
+          !latest.sources.some(ref => inConversation(ref, target.source)), latest, true, workEventId, approval.commitments);
+      });
+    try {
+      await this.#role("work", {
+        task:task.id,
+        event:"reviewed-result",
+        objective:"Hand off the already prepared final result; do not redo the underlying work.",
+        message:work.result,
+        currentFacts:[
+          "The previous Lead turn selected complete, but no final Router handoff or channel receipt was recorded.",
+          "Use the recorded result exactly once. Do not rerun tools, change the result, ask another session to verify it, or resend an existing channel message.",
+          "Send the final result to Router with native SendMessage using the supplied reference and mark final:true. Return the settlement separately after the handoff."
+        ],
+        evidence:["Recorded final destination: " + JSON.stringify(work.resultRequest.deliveryTarget ?? work.resultRequest.source), "Recorded result: " + work.result]
+      }, {
+        taskId:task.id, traceId, resume:task.sessions.work, readOnlyProgress:true, ledgerReminder:true,
+        settlementRound:workEventId, schema:settlementSchema, dispatchIntent:dispatch.target,
+        guidance:"This is a delivery recovery, not a new task. Use native SendMessage to Router with " + dispatch.target.receiver + " and " + dispatch.target.reference + " on the first line, then JSON {text, route or deliveryTarget, replyTo when known, final:true}. Do not use StructuredOutput as a substitute for the SendMessage handoff."
+      });
+      if (dispatch.finalReceived()) {
+        await dispatch.done;
+        await dispatch.finalDelivery();
+      }
+    } catch (error) {
+      this.#event("delivery.recovery", "Final result handoff recovery failed", "work", task.id, undefined,
+        {traceId, state:"failed", code:error instanceof RoleRunError ? error.code : "handoff-recovery-failed"});
+    } finally {
+      dispatch.close();
+    }
+    const receipt = this.ledger.finalReceiptsForWork(workEventId)
+      .find(item => item.outcome === "sent" && deliveryFulfillsRequest(this.ledger.task(task.id) ?? task, item));
+    if (receipt) {
+      this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
+      return true;
+    }
+    return false;
+  }
 
   async #notifyLeadDeliveryFailure(task: Task, traceId?: string): Promise<boolean> {
     const work = task.work;
@@ -4083,6 +4149,17 @@ export class CCApplication {
       }
       await this.#applyLeadClose(task);
       const afterClose = this.ledger.task(taskId);
+      if (afterClose?.settlement?.decision?.kind === "complete" && afterClose.work?.resultRequest &&
+          !this.ledger.finalReceiptsForWork(round).some(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(afterClose, receipt))) {
+        // Do not turn a missing final handoff into a generic Ledger notice.
+        // Resume the same Lead once with a real dispatch intent so the result
+        // can reach Router and obtain the normal channel receipt.
+        await this.#recoverUnsentFinalDelivery(afterClose, round, "final-delivery-recovery:" + round);
+        // Keep the missing handoff as the only outstanding fact.  A generic
+        // Ledger notice would obscure the real problem and repeat the wrong
+        // lifecycle path.
+        return;
+      }
       if (afterClose?.settlement?.decision?.kind === "complete") {
         const confirmed = this.ledger.finalReceiptsForWork(round)
           .find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(afterClose, receipt));
