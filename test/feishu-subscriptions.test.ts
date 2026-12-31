@@ -389,7 +389,9 @@ test("Feishu merged messages stay quoted; history fills a missing card and enric
     ? ready ? success({items:rows}) : Response.json({code:999}) : undefined);
   await adapter.handleEvent({event_type:"im.message.receive_v1"},{message:{...root,chat_type:"group"},sender:{sender_id:{open_id:"ou_parent"}}},
     message=>{channels.receive(message);});
-  assert.equal(channels.nextBatch(1)[0]?.message.forwardedChatCount,0);
+  // Inspect the persisted message before admitting it to Router. Recovery enriches
+  // the pending record; admission itself must not be replayed.
+  assert.equal(channels.store.message("feishu","oc_group","om_root")?.message.forwardedChatCount,0);
   ready = true;
   provider.pages.push({items:rows},{items:rows},{items:rows});
   const target = {channel:"feishu",conversationId:"oc_group"};

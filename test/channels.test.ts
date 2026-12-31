@@ -113,8 +113,8 @@ test("persist, deduplicate, preserve versions and don't skip a conversation boun
 
     const reopened = new ChannelStore(path);
     assert.equal(reopened.message("fixture", "chat-a", "a")?.message.attachments?.[0]?.id, "img");
-    assert.deepEqual(reopened.nextBatch(20).map(e => e.message.revision), ["edited"]);
     const edited = reopened.nextBatch(20);
+    assert.deepEqual(edited.map(e => e.message.revision), ["edited"]);
     reopened.acknowledge(edited.map(e => e.sequence));
     assert.deepEqual(reopened.nextBatch(20).map(e => e.message.messageId), ["b"]);
     reopened.close();
