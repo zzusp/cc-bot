@@ -2578,8 +2578,12 @@ export class CCApplication {
     // the task session now; normalize this routing action to the normal work
     // handoff so it creates/continues the task instead of leaving the inbox
     // source unacknowledged.
-    if ((decision as { action: string }).action === "lead")
-      decision = { ...decision, action: "work", instruction: decision.instruction ?? entry.message.text };
+    if ((decision as { action: string }).action === "lead") {
+      const selected = decision.taskId && this.ledger.task(decision.taskId);
+      decision = selected?.followUp
+        ? { ...decision, action: "task_message" }
+        : { ...decision, action: "work", instruction: decision.instruction ?? entry.message.text };
+    }
     const platformReply=this.channels.usesPlatformReplies(entry.message.channel);
     const associated=decision.taskId && this.ledger.task(decision.taskId);
     const terminal=associated && (associated.phase==="closed" || associated.phase==="delivered");
