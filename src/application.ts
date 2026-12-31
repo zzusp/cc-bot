@@ -1229,8 +1229,10 @@ export class CCApplication {
         });
         if (!this.ledger.task(task.id)?.sessions.lead) this.ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:result.sessionId});
         const output=result.output;
+        const selected = output && typeof output === "object" && "action" in output && output.action === "work"
+          ? singleRouterDecision({...output,action:"lead"}) : singleRouterDecision(output);
         decision = savedResultNeedsReview && output && typeof output === "object" && "action" in output && output.action === "review"
-          ? {action:"review"} : singleRouterDecision(output);
+          ? {action:"review"} : selected && (selected as {action:string}).action === "lead" ? {...selected,action:"work"} : selected;
       } catch (error) { failure = error; }
     }, true);
     if (failure) throw failure;

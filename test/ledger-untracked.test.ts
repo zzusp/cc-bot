@@ -1,4 +1,6 @@
 import { withReplyReview } from "./fixtures/reply-review.ts";
+import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
+import { startSession } from "../src/runtime.ts";
 
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -67,7 +69,7 @@ test("queue audit leaves an unacknowledged source to Router and detects the same
   assert.equal(ledger.task("queued")?.interruption?.reason,"disconnected");
 });
 
-test("missing goal review goes to the same Lead read-only, then Goal Review uses the existing work without starting it again", async t => {
+test("a historical saved result goes to the same Lead without starting another execution or automatic review", async t => {
   const dir=await mkdtemp(join(tmpdir(),"cc-unreviewed-"));
   const ledger=new TaskLedger(":memory:");
   const store=new ChannelStore(":memory:");
@@ -79,17 +81,15 @@ test("missing goal review goes to the same Lead read-only, then Goal Review uses
   const calls:string[]=[];
   const app=new CCApplication({workspace:dir,dataDir:dir,channels,ledger,run:withReplyReview(async (options,turn) => {
     calls.push(options.role);
-    if (options.role === "work") {
+    if (options.role === "lead") {
       assert.equal(options.resume,"original-lead");
       assert.equal(options.readOnlyProgress,true);
       assert.equal(turn.objective,"Continue the original task.");
       assert.equal(JSON.parse(turn.message).reason,"unreviewed-result");
       assert.ok(turn.evidence?.includes("Latest Work findings: Saved and verified"));
-      return {sessionId:"original-lead",text:"",durationMs:1,output:{action:"review"}};
+      return {sessionId:"original-lead",text:"",durationMs:1,output:{action:"close",instruction:"Original owner determined no outward delivery is required"}};
     }
-    assert.equal(options.role,"goal-review");
-    assert.ok(turn.evidence?.includes("Work result to verify: Saved and verified"));
-    return {sessionId:"original-review",text:"",durationMs:1,output:{accepted:true,finalApproved:true,reason:"Existing work checked"}};
+    assert.fail(`Unexpected automatic collaborator: ${options.role}`);
   })});
   t.after(async () => {await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   channels.receive({...source,kind:"message",revision:"original",senderId:"fixture-user",text:"Do the work",occurredAt:Date.parse(old)});
@@ -103,11 +103,11 @@ test("missing goal review goes to the same Lead read-only, then Goal Review uses
   assert.deepEqual(calls,[]);
   await app.patrol(now);
   await app.waitForWork();
-  assert.deepEqual(calls,["work","goal-review"]);
+  assert.deepEqual(calls,["lead"]);
   assert.equal(ledger.task(task.id)?.work?.eventId,"saved-result");
-  assert.equal(ledger.task(task.id)?.phase,"delivered");
+  assert.equal(ledger.task(task.id)?.phase,"closed");
   assert.equal(ledger.events(task.id).filter(event=>event.kind==="start").length,1);
-  assert.deepEqual(sends,["Saved and verified"]);
+  assert.deepEqual(sends,[]);
   assert.equal(app.auditUntrackedTasks(now),0);
   assert.equal(await app.patrol(now),undefined);
 });
@@ -121,7 +121,7 @@ test("an untracked running task stays unresolved even if the audit model asks to
   const channels=new ChannelGateway({store,adapters:[]});
   let inspections=0;
   const app=new CCApplication({workspace:dir,dataDir:dir,channels,ledger,run:withReplyReview(async (options,turn) => {
-    assert.equal(options.role,"work");
+    assert.equal(options.role,"lead");
     assert.equal(options.resume,"original-task");
     assert.equal(options.readOnlyProgress,true);
     assert.equal(turn.objective,"Continue the original task.");
@@ -139,39 +139,82 @@ test("an untracked running task stays unresolved even if the audit model asks to
   assert.equal(inspections,1);
   assert.equal(ledger.events("old").filter(event => event.kind === "start").length,1);
   assert.equal(ledger.task("old")?.interruption?.reason,"unknown-effect");
+  assert.equal(notice?.kind,"interruption");
   assert.equal(ledger.nextDue(now)?.id,notice?.id);
 });
 
 
-test("old live Work is not mistaken for an orphan while its original Lead owns execution", async t => {
-  const dir=await mkdtemp(join(tmpdir(),"cc-live-owner-"));
-  const ledger=new TaskLedger(":memory:");
-  const store=new ChannelStore(":memory:");
-  const channels=new ChannelGateway({store,adapters:[{id:source.channel,async send(intent) {
-    return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:intent.id};
-  }}]});
-  let entered!: () => void, release!: () => void;
-  const active=new Promise<void>(resolve=>{entered=resolve;});
-  const finish=new Promise<void>(resolve=>{release=resolve;});
-  const app=new CCApplication({workspace:dir,dataDir:dir,channels,ledger,run:withReplyReview(async (options,turn) => {
-    if (options.role==="router") return {sessionId:"router",text:"",durationMs:1,output:{action:"work",title:"Live task",instruction:turn.message}};
-    if (options.role==="work") {
-      entered();
-      await finish;
-      return {sessionId:"live-lead",text:"Completed",durationMs:1};
+test("an active Lead is not mistaken for an orphan while it owns execution", {timeout:90000}, async t => {
+  const active=Promise.withResolvers<void>();
+  const finish=Promise.withResolvers<void>();
+  const f=await fixture(t,request=>{
+    const last=JSON.stringify(request.messages.at(-1));
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      active.resolve();
+      return {type:"tool_use",id:"toolu_live_owner_close",name:"StructuredOutput",wait:finish.promise,
+        input:{decision:{kind:"close",reason:"Fixture execution ended"}}};
     }
-    return {sessionId:"review",text:"",durationMs:1,output:{accepted:true,finalApproved:true,reason:"Checked"}};
-  })});
-  t.after(async () => {release();await app.waitForWork();await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
-  channels.receive({...source,kind:"message",revision:"original",senderId:"fixture-user",text:"Do the work",occurredAt:Date.now()});
+    const publication=preparedRouterSend(request,"toolu_live_owner_assign");if(publication)return publication;
+    if(last.includes("toolu_live_owner_assign"))return {type:"tool_use",id:"toolu_live_owner_ignore",name:"StructuredOutput",input:{action:"ignore"}};
+    return {type:"tool_use",id:"toolu_live_owner_route",name:"StructuredOutput",input:{action:"lead",title:"Live task",
+      instruction:"Do the work",outline:{conclusion:"Working"},text:"Working"}};
+  });
+  const ledger=new TaskLedger(join(f.dataDir,"live-tasks.sqlite"));
+  const store=new ChannelStore(join(f.dataDir,"live-channels.sqlite"));
+  const channels=new ChannelGateway({store,adapters:[{id:source.channel,async send(intent) {
+    return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"fixture-delivery"};
+  }}]});
+  const app=new CCApplication({...f,channels,ledger});
   try {
+    await app.startRouter();
+    channels.receive({...source,kind:"message",revision:"original",senderId:"fixture-user",text:"Do the work",occurredAt:Date.now()});
     await app.poll();
-    await active;
+    await Promise.race([active.promise,app.waitForWork().then(()=>assert.fail("Lead did not enter its execution"))]);
     assert.equal(store.pendingCount(),0,"intake already settled before the audit");
     const task=ledger.tasks()[0]!;
     assert.equal(task.phase,"running");
+    assert.ok(task.sessions.lead,"the original Lead owns its native session");
     assert.equal(app.auditUntrackedTasks(new Date(Date.now()+5*60_000).toISOString()),0);
     assert.equal(ledger.task(task.id)?.interruption,undefined);
-  } finally {release();}
+    finish.resolve();await app.waitForWork();
+    assert.equal(ledger.task(task.id)?.phase,"closed");
+    assert.equal(ledger.task(task.id)?.sessions.lead,task.sessions.lead);
+  } finally {finish.resolve();await app.close();store.close();ledger.close();}
 });
 
+// The actual reminder schema offers `work`. The original Lead can choose it
+// without the Router or an automatic review round swallowing that decision.
+test("a person deadline resumes the original Lead when it chooses concrete remaining work", {timeout:90000}, async t => {
+  let reminder=false,continued=false;
+  const f=await fixture(t,request=>{
+    const schema=request.tools?.find((tool:any)=>tool.name==="StructuredOutput")?.input_schema;
+    const action=schema?.properties?.action?.enum;
+    if(action?.includes("work") && action?.includes("follow_up")){
+      reminder=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_deadline_continue",input:{action:"work",instruction:"Record the verified remaining finding without waiting"}};
+    }
+    if(schema?.properties?.decision){
+      continued=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_deadline_closed",input:{decision:{kind:"close",reason:"The remaining fixture finding was recorded"}}};
+    }
+    if(action?.includes("ignore"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_deadline_ignore",input:{action:"ignore"}};
+    return {type:"text",text:"Independent fixture facts are already available."};
+  });
+  let sid:string|undefined;
+  for await(const event of startSession({...f,role:"lead",input:"Store the original fixture task history",maxTurns:2}))if(event.type==="result"&&event.subtype==="success")sid=event.session_id;
+  assert.ok(sid);
+  const ledger=new TaskLedger(join(f.dataDir,"deadline-tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"deadline-channels.sqlite"));
+  const sends:string[]=[];const channels=new ChannelGateway({store,adapters:[{id:source.channel,async send(intent){sends.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"unexpected"};}}]});
+  const app=new CCApplication({...f,ledger,channels});
+  const deadline="2020-01-01T00:05:00Z",at="2020-01-01T00:00:00Z";
+  const task=ledger.createTask({id:"deadline-task",title:"Original external dependency",source,at});
+  ledger.record(task.id,{kind:"start",at});ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:sid,at});
+  store.receive({...source,kind:"message",revision:"original",senderId:"fixture-user",text:"Continue if a remaining finding is available",occurredAt:Date.parse(at)},Date.parse(at),true);
+  ledger.recordReceipt({id:"deadline-help",taskId:task.id,source,outcome:"sent",purpose:"assistance",messageId:"help-sent",recipientId:"helper",at,
+    assistance:{channel:source.channel,conversationId:"helper-room",nextStep:"Check fixture evidence",checkAt:deadline,requestedAt:at,recipientName:"Helper",requestText:"Confirm the finding"}});
+  try{
+    assert.equal(ledger.task(task.id)?.followUp?.plan.kind,"person");
+    await app.startRouter();await app.patrol(deadline);await app.waitForWork();
+    assert.ok(reminder,"the same Lead received the due person reminder");
+    assert.ok(continued,"the valid continuation decision must start the same Lead again");
+    assert.equal(ledger.tasks().length,1);assert.equal(ledger.task(task.id)?.sessions.lead,sid);assert.equal(ledger.task(task.id)?.phase,"closed");assert.deepEqual(sends,[]);
+  }finally{await app.close();store.close();ledger.close();}
+});
