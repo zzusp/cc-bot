@@ -1389,7 +1389,7 @@ export class CCApplication {
       }).then(()=>{},()=>{reservation.releaseUnsent();}).finally(()=>{this.#estimatePatrol=undefined;});
       return;
     }
-    this.#estimatePatrol = this.#trackWork(estimate.taskId, () => this.#reportEstimate(estimate, at), true)
+    this.#estimatePatrol = this.#trackWork(estimate.taskId, () => this.#reportEstimate(estimate), true)
       .finally(() => { this.#estimatePatrol = undefined; });
   }
 
@@ -1887,7 +1887,7 @@ export class CCApplication {
     return true;
   }
 
-  async #reportEstimate(notice: EstimateDue, at?: string) {
+  async #reportEstimate(notice: EstimateDue) {
     if (!this.#available()) return;
     const current = this.ledger.currentEstimate(notice);
     if (!current?.task.sessions.lead) return;
@@ -1895,35 +1895,18 @@ export class CCApplication {
     if (this.ledger.finishEstimate(notice) || this.ledger.receipt(operation)) return;
     const {task, promise} = current;
     const source = promise.source;
-    let result: RoleResult;
     try {
-      result = await this.#role("lead", {
+      await this.#leadReply(task,source,notice.id,{
         task:task.id,
         objective:(task.checkInAt === notice.expectedAt ? "A promised progress update is now due and the task is not yet delivered. " : "An externally communicated completion estimate is now due and the task is not yet delivered. ") + "Talk to the requester like a colleague in this conversation, not like a status report. Say what changed since the last message and what you are doing next, with the detail this conversation needs. If there is no change but this check-in was explicitly promised, just say what you are waiting on and what you will do next; do not recycle the earlier report or add a generic line about no reliable completion time. Do not close the task or restart work merely because a public promise is due. " + commitmentGuide + " " + progressReplyGuide,
-        event:"ledger-notice",message:JSON.stringify(notice),
-        currentFacts:this.#progressFacts(task, source)
-      }, {sessionName:"cc-estimate-" + task.id.slice(0,12),taskId:task.id,traceId:notice.id,readOnlyProgress:true,ledgerReminder:true,
-        schema:{type:"object",properties:{outline:outlineSchema,text:{type:"string"},commitments:commitmentSchema},required:["outline","text"],additionalProperties:false}});
+        event:"ledger-notice",message:JSON.stringify(notice),currentFacts:this.#progressFacts(task,source)
+      }, {purpose:"progress",ledgerReminder:true,replyOperation:operation,
+        extract:lead=>({text:workCompletion(lead.text,false).result})});
+      this.ledger.finishEstimate(notice);
     } catch (error) {
       if (!requestStopped(error)) throw error;
       this.ledger.suspendDue(notice, wasRefused(error) ? "refused" : "invalid-request");
-      this.#event("patrol.failed", "Estimate check rejected, not replayed", "lead", task.id, undefined, {state:"failed", traceId:notice.id});
-      return;
-    }
-    const output = result.output as {outline?:ReplyOutline; text?: string; commitments?:ReplyCommitments; expectedAt?:string} | undefined;
-    const reply = requesterReadyText(workCompletion(output?.text?.trim() || result.text, false).result);
-    if (!this.#available() || !reply) return;
-    const commitments=replyCommitments(output?.commitments ?? (output?.expectedAt ? {expectedAt:output.expectedAt} : undefined));
-    try {
-      await this.#reply(source,{text:reply,outline:output?.outline},operation,task,false,undefined,notice.id,undefined,undefined,false,false,undefined,false,task,false,undefined,commitments);
-      this.ledger.finishEstimate(notice);
-    } catch (error) {
-      if (!replyReviewRejected(error)) throw error;
-      // A rejected estimate reply is not a new task breakpoint. Do not replay
-      // the same stale estimate and re-enter Reply Review indefinitely.
-      this.ledger.finishEstimate(notice);
-      this.#event("estimate.reply-rejected", "Estimate reply rejected; stale estimate consumed without replay", "review", task.id,
-        undefined, {state:"failed",traceId:notice.id});
+      this.#event("patrol.failed", "Estimate check rejected, not replayed", "lead", task.id, undefined, {state:"failed",traceId:notice.id});
     }
   }
 
@@ -3194,11 +3177,11 @@ export class CCApplication {
   }
 
   async #leadReply(task:Task, source:SourceRef, traceId:string, turn:Turn,
-      config:{purpose:"progress"|"task-reply"|"verification"; schema?:Record<string,unknown>; guidance?:string; incoming?:NativeInquiry; ledgerReminder?:boolean;
+      config:{purpose:"progress"|"task-reply"|"verification"; schema?:Record<string,unknown>; guidance?:string; incoming?:NativeInquiry; ledgerReminder?:boolean; replyOperation?:string;
         extract:(lead:RoleResult)=>{text:string;route?:string;replyTo?:string;mentions?:string[]}|undefined}) {
     const ref=config.incoming?.reference.slice("router-inquiry:".length) ?? randomUUID();
     const sourceEntry=this.channels.store.message(source.channel,source.conversationId,source.messageId,true);
-    const replyOperation=sourceEntry ? operationOf(sourceEntry)+":reply" : undefined;
+    const replyOperation=config.replyOperation ?? (sourceEntry ? operationOf(sourceEntry)+":reply" : undefined);
     const dispatch=this.#prepareDispatchIntent(task.id,ref,traceId,"lead-dispatch:"+ref, async (approval,operation)=>{
       if (!("route" in approval)) throw new RoleRunError("reply-required");
       const destination=this.#destination(task,approval.deliveryTarget?.conversationId ?? approval.route,source)?.source ?? this.#leadDestination(task,approval.deliveryTarget?.conversationId ?? approval.route)?.source;

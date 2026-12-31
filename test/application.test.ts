@@ -1252,36 +1252,7 @@ test("new task gives an explicit or rough estimate, or a distinct progress check
 
 
 
-test("patrol checks only a delivered promise, asks the task estimate session once and does not close the task", async t => {
-  const f = await fixture(t, async ({role,sessionName,readOnlyProgress}) => {
-    assert.equal(role, "work");
-    assert.match(sessionName??"",/^cc-estimate-/);
-    assert.equal(readOnlyProgress, true);
-    return result("same-lead","",{text:"The result is not ready yet; the final comparison is still pending."});
-  });
-  const source = {channel:"fixture",conversationId:"test-room",messageId:"started"};
-  f.channels.receive(message("started", "Original request"));
-  f.channels.acknowledge(f.channels.nextBatch(1).map(entry => entry.sequence));
-  const expectedAt = new Date(Date.now() - 60000).toISOString();
-  const task = f.ledger.createTask({id:"estimated",title:"Promised task",source});
-  f.ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"same-lead"});
-  f.ledger.record(task.id,{kind:"estimate",expectedAt});
-  const promise = {id:"promised:ack",taskId:task.id,source,promisedAt:expectedAt};
-  f.ledger.recordReceipt({...promise,outcome:"unknown"});
-  await f.app.patrol();
-  await f.app.waitForWork();
-  assert.equal(f.sent.length,0);
-  f.ledger.recordReceipt({...promise,outcome:"sent",messageId:"received-promise"});
-  await f.app.patrol();
-  await f.app.waitForWork();
-  await f.app.patrol();
-  await f.app.waitForWork();
-  assert.equal(f.sent.length,1);
-  assert.equal(f.sent[0]!.replyTo,"started");
-  assert.match(f.sent[0]!.text,/final comparison is still pending/);
-  assert.equal(f.ledger.task(task.id)?.phase,"queued");
-  assert.equal(f.ledger.nextEstimateDue(),undefined);
-});
+// Current native original Lead equivalent: sdk-native-idle-estimate-contract.test.ts.
 
 
 test("a Lead blocking on verified authorized account access sends a concrete request, not its Control transcript", async t => {
@@ -1437,33 +1408,7 @@ test("ledger patrol reuses a recorded Lead verification without restarting work 
   assert.deepEqual(f.sent.map(x=>x.text),["已更新。"]);
 });
 
-test("a planned progress check uses the task estimate session and can be explicitly replaced by a completion estimate", async t => {
-  const revised = new Date(Date.now() + 180_000).toISOString();
-  let checks = 0;
-  const f = await fixture(t, async ({role,sessionName,readOnlyProgress}, turn) => {
-    assert.equal(role, "work");
-    assert.match(sessionName??"",/^cc-estimate-/);
-    assert.equal(readOnlyProgress, true);
-    assert.match(turn.objective, /promised progress update/);
-    assert.match(turn.objective, /like a colleague in this conversation/);
-    checks++;
-    return result("same-lead","",{text:"权限有了，我正在对数据。应该 "+replyTimeLabel(revised)+" 前能做完。",commitments:{expectedAt:revised,checkInAt:null}});
-  });
-  const source = {channel:"fixture",conversationId:"test-room",messageId:"check-start"};
-  const task = f.ledger.createTask({id:"initial-check",title:"Check access",source});
-  f.ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"same-lead"});
-  const checkInAt = new Date(Date.now() - 60_000).toISOString();
-  f.ledger.record(task.id,{kind:"estimate",expectedAt:checkInAt,progressOnly:true});
-  f.ledger.recordReceipt({id:"initial-check:ack",taskId:task.id,source,promisedAt:checkInAt,outcome:"sent",messageId:"check-receipt"});
-  await f.app.patrol(); await f.app.waitForWork();
-  await f.app.patrol(); await f.app.waitForWork();
-  assert.equal(checks,1);
-  assert.equal(f.sent.length,1);
-  assert.match(f.sent[0]!.text,/^权限有了，我正在对数据。应该 (?:明天 )?\d{1,2}:\d{2} 前能做完。$/u);
-  assert.doesNotMatch(f.sent[0]!.text,/预计完成|北京时间|\n/u);
-  assert.equal(f.ledger.task(task.id)?.expectedAt,revised);
-  assert.equal(f.ledger.task(task.id)?.checkInAt,undefined);
-});
+// Current native original Lead equivalent: sdk-native-idle-estimate-contract.test.ts.
 
 test("multi-line evidence is available to Goal Review but is not sent to the requester", async t => {
   const privateEvidence = "Source: fixture log query, 10:00–10:05 UTC\nResponse status: success\nRedacted response: one matching record.";
@@ -1514,29 +1459,7 @@ test("Lead result is not blocked by an application-created Goal Review", async t
   assert.ok(f.sent.every(x=>!x.text.includes("原因无法确定")&&!x.text.includes("Two fixture records match")));
 });
 
-test("an external wait does not cancel a public estimate update already being drafted", async t => {
-  let f: Awaited<ReturnType<typeof fixture>>;
-  let calls=0;
-  const source={channel:"fixture",conversationId:"test-room",messageId:"original-for-estimate"};
-  const expectedAt=new Date(Date.now()-60_000).toISOString(), checkAt=new Date(Date.now()+300_000).toISOString();
-  f=await fixture(t,async ({role})=>{
-    assert.equal(role,"work");calls++;
-    f.ledger.recordReceipt({id:"helper-asked",taskId:"in-progress-estimate",source,outcome:"sent",purpose:"assistance",messageId:"assistance-sent",recipientId:"helper",
-      assistance:{channel:source.channel,conversationId:source.conversationId,nextStep:"Check their answer",requestedAt:new Date().toISOString(),checkAt}});
-    return result("original-lead","",{text:"Waiting for the helper; I will report again at the next promised time.",commitments:{expectedAt:null,checkInAt:checkAt}});
-  });
-  f.ledger.createTask({id:"in-progress-estimate",title:"Existing task",source});
-  f.ledger.record("in-progress-estimate",{kind:"link-session",role:"work",sessionId:"original-lead"});
-  f.ledger.record("in-progress-estimate",{kind:"estimate",expectedAt});
-  f.ledger.recordReceipt({id:"old-promise",taskId:"in-progress-estimate",source,promisedAt:expectedAt,outcome:"sent",messageId:"promised"});
-  await f.app.patrol();await f.app.waitForWork();
-  assert.equal(calls,1);
-  assert.equal(f.sent.length,1);
-  assert.equal(f.ledger.task("in-progress-estimate")?.followUp?.plan.checkAt,checkAt);
-  assert.equal(f.ledger.task("in-progress-estimate")?.expectedAt,undefined);
-  assert.equal(f.ledger.task("in-progress-estimate")?.checkInAt,checkAt);
-  assert.equal(f.ledger.nextEstimateDue(),undefined);
-});
+// Current native original Lead equivalent: sdk-native-idle-estimate-contract.test.ts.
 
 for (const supported of [true, false]) test("explicit authorization resumes the original task with the account holder's official sign-in: " + supported, async t => {
   const question="自己的账号能不能给这次查询授权？";
