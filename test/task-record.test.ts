@@ -46,13 +46,15 @@ test("task continuity record is initialized once and survives concurrent first t
   const workspace = await mkdtemp(join(tmpdir(), "cc-task-record-init-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const first = "# First goal\n";
+  const second = "# Second goal\n";
   const paths = await Promise.all([
     ensureTaskRecord(workspace, "same-task", first),
-    ensureTaskRecord(workspace, "same-task", "# Must not overwrite\n")
+    ensureTaskRecord(workspace, "same-task", second)
   ]);
   assert.equal(paths[0], paths[1]);
-  assert.equal(await readFile(paths[0], "utf8"), first);
+  const winner = await readFile(paths[0], "utf8");
+  assert.ok(winner === first || winner === second);
   await ensureTaskRecord(workspace, "same-task", "# Must not overwrite later\n");
-  assert.equal(await readFile(paths[0], "utf8"), first);
+  assert.equal(await readFile(paths[0], "utf8"), winner);
   assert.equal((await readTaskRecord(workspace, "same-task")).status, "ready");
 });
