@@ -338,8 +338,8 @@ test("Lead corrects an existing contact's lasting responsibility and the index r
   file=join(knowledge.contactsEntriesDir,"alice-fixture.md");
   await writeFile(file,"# Alice Fixture\n\n> "+old+"\n");
   await knowledge.refreshIndexes();
-  const {guidance,hooks,additionalDirectories}=knowledge.session("work");
-  const result=await runRole({...f,role:"work",guidance,hooks,resources:{additionalDirectories}},
+  const {guidance,hooks,additionalDirectories}=knowledge.session("lead");
+  const result=await runRole({...f,role:"lead",guidance,hooks,resources:{additionalDirectories}},
     {objective:"Use the existing verified contact",message:"Alice Fixture now owns database requests for the team, not just this task."});
   assert.equal(result.text,"Updated the existing contact.");
   assert.ok((await knowledge.readContactsIndex()).includes(updated));
@@ -419,10 +419,9 @@ test("a scoped outward review uses one native verdict without spawning specialis
   assert.equal(f.requests.length,1);
 });
 
-test("a verified Lead round updates existing memory and a separate native session applies it", { timeout: 30000 }, async (t) => {
+test("a verified Lead updates existing memory natively and a separate Lead applies it", { timeout: 30000 }, async (t) => {
   const old="Use display labels for comparison.";
   const current="Use the immutable key for comparison.";
-  const entry="comparison-method.md";
   let evidencePath:string, memoryPath:string;
   const f=await fixture(t,request=>{
     const all=JSON.stringify(request.messages);
@@ -435,49 +434,31 @@ test("a verified Lead round updates existing memory and a separate native sessio
     assert.ok(JSON.stringify(request.system).includes("Do not delay work or its reply"));
     if(!all.includes("toolu_read_verified_sample")) return {type:"tool_use",id:"toolu_read_verified_sample",name:"Read",input:{file_path:evidencePath}};
     assert.ok(all.includes("two records share the display label"));
-    return {type:"text",text:"The verified sample has duplicate display labels.\n<round-memory>"+
-      JSON.stringify({entry,replace:old,text:current,receiptId:"toolu_read_verified_sample"})+"</round-memory>"};
+    if(!all.includes("toolu_read_old_rule")) return {type:"tool_use",id:"toolu_read_old_rule",name:"Read",input:{file_path:memoryPath}};
+    if(!all.includes("toolu_update_rule")) {
+      assert.ok(all.includes(old));
+      return {type:"tool_use",id:"toolu_update_rule",name:"Edit",input:{file_path:memoryPath,old_string:old,new_string:current}};
+    }
+    return {type:"text",text:"The verified sample has duplicate display labels. The durable rule now uses the immutable key."};
   });
   const {openKnowledge}=await import("../src/knowledge/index.ts");
-  const {CCApplication}=await import("../src/application.ts");
-  const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
-  const {TaskLedger}=await import("../src/ledger/index.ts");
   const {runRole}=await import("../src/role-runner.ts");
   const knowledge=await openKnowledge(f.dataDir);
-  memoryPath=join(knowledge.memoryEntriesDir,entry);
+  memoryPath=join(knowledge.memoryEntriesDir,"comparison-method.md");
   evidencePath=join(f.workspace,"verified-sample.txt");
   await writeFile(evidencePath,"Verified comparison: two records share the display label. Their immutable keys differ.");
-  await writeFile(memoryPath,"> Comparison method for known duplicate labels.\n\nSummary: "+old+"\n\n**Why:** Use a verified comparison key.\n\n**How to apply:** Check a matching sample.\n");
-  const fixtureResult=(sessionId:string,output?:unknown)=>({sessionId,text:"",output,durationMs:1,usage:{inputTokens:0,outputTokens:0}});
-  const written=Promise.withResolvers<void>();
-  const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
-  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){
-    return {id:intent.id,state:"sent",channel:intent.channel,conversationId:intent.conversationId,messageId:"msg-"+intent.id};
-  }}]});
-  const app=new CCApplication({...f,channels,ledger,stageRouterMemory:async changes=>{
-    await knowledge.stageRouterMemory(changes);
-    written.resolve();
-  },resources:async role=>{
-    const {guidance,hooks,additionalDirectories}=knowledge.session(role);
-    return {sdk:{additionalDirectories:[...additionalDirectories,f.workspace]},indexes:[guidance],hooks};
-  },run:async(options,turn,observe,publisher,onResult)=>{
-    if(options.replyReview) return fixtureResult("fixture-reply-review",{accepted:true,text:turn.message,reason:"The draft can be sent."});
-    if(options.role==="router") return fixtureResult("fixture-router",{action:"work",title:"Check the comparison",instruction:"Compare the sample."});
-    if((options.role === "review" || options.role === "goal-review")) return fixtureResult("fixture-review",{accepted:true,finalApproved:false,reason:"Sample checked; wait for export."});
-    if(options.readOnlyProgress) return fixtureResult("fixture-disposition",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the planned export",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
-    return runRole(options,turn,observe,publisher,onResult);
-  }});
-  try {
-    channels.receive({channel:"fixture",conversationId:"room",messageId:"learn",senderId:"operator",text:"Check the comparison",kind:"message",revision:"1",occurredAt:Date.now()});
-    await app.poll();await app.waitForWork();
-    await written.promise;
-    assert.ok(ledger.tasks()[0]?.followUp);
-    assert.ok(!(ledger.tasks()[0]?.work?.result??"").includes("<round-memory>"));
-    assert.match(await readFile(knowledge.memoryIndexPath,"utf8"),/comparison-method/);
-    const next=await runRole({...f,role:"work",resources:{additionalDirectories:[knowledge.memoryDir]}},
-      {objective:"Use the relevant remembered comparison rule",message:"Check a different comparison"});
-    assert.equal(next.text,"I will match by immutable key.");
-  } finally {await app.close();ledger.close();store.close();}
+  await writeFile(memoryPath,"# Comparison method\n\n> Comparison method for known duplicate labels.\n\nSummary: "+old+"\n\n**Why:** Use a verified comparison key.\n\n**How to apply:** Check a matching sample.\n");
+  await knowledge.refreshIndexes();
+  const {guidance,hooks,additionalDirectories}=knowledge.session("lead");
+  const leadOptions={...f,role:"lead" as const,guidance,hooks,resources:{additionalDirectories:[...additionalDirectories,f.workspace]}};
+  const learned=await runRole(leadOptions,{objective:"Compare evidence and correct the existing durable rule",message:"Compare the verified sample."});
+  assert.match(learned.text,/durable rule now uses the immutable key/);
+  assert.match(await readFile(memoryPath,"utf8"),/Use the immutable key/);
+  assert.doesNotMatch(await readFile(memoryPath,"utf8"),/Use display labels/);
+  assert.match(await readFile(knowledge.memoryIndexPath,"utf8"),/comparison-method/);
+  const next=await runRole(leadOptions,{objective:"Use the relevant remembered comparison rule",message:"Check a different comparison"});
+  assert.notEqual(next.sessionId,learned.sessionId);
+  assert.equal(next.text,"I will match by immutable key.");
 });
 
 for(const followUpSocket of [false,true]) test("Lead sizes its team on demand, reuses a member and grows beyond two; follow-up socket="+followUpSocket, {timeout:60000}, async t => {
