@@ -786,6 +786,22 @@ export class CCApplication {
           continue;
         }
         const operation = operationOf(entry);
+        // The running Lead may read an early assistance answer directly from
+        // channel history, then complete before Router admits that same input.
+        // Record the already consumed source without starting another round.
+        const quote = quoteOf(entry);
+        const answeredTask = quote && entry.message.kind === "message" && !entry.message.own
+          ? this.ledger.taskForAssistanceReply(quote, entry.message.senderId) : undefined;
+        const finalReceipt = answeredTask?.phase === "delivered" && answeredTask.delivery
+          ? this.channels.store.receipt(answeredTask.delivery.receiptId) : undefined;
+        const source = sourceOf(entry);
+        if (answeredTask?.delivery && finalReceipt?.state === "sent" && finalReceipt.messageId &&
+            inConversation(finalReceipt, source) && finalReceipt.originalReplyTo === source.messageId &&
+            entry.storedAt <= Date.parse(answeredTask.delivery.at)) {
+          this.ledger.record(answeredTask.id, {id:operation+":answered-source",kind:"add-source",source});
+          this.channels.acknowledge([entry.sequence]);
+          continue;
+        }
         const assistance = this.ledger.receipt(operation + ":assistance");
         const attempted = assistance && this.channels.store.receipt(assistance.id);
         const priorAssistance = assistance && attempted && this.#observeAssistance(assistance, attempted);
