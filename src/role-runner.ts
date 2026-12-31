@@ -11,6 +11,7 @@ import type { InterruptionReason, WorkMemoryEvidence, WorkPermissionDenial, Work
 import { formatTurn, peerThinkingContext } from "./turn.ts";
 import type { Turn } from "./turn.ts";
 import { nativePeerBodies, nativePeerMembers } from "./native-peer.ts";
+import { parseSettlement } from "./ledger/settlement.ts";
 
 export type TeamModelOption = Pick<SessionOptions,"env"|"model"|"effort"> & {
   id:string; provider:string; label:string; description?:string; input:("text"|"image")[]|null; contextWindow:number|null; reasoningEfforts:string[]|null;
@@ -573,8 +574,12 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         }
         if (event.num_turns === 0 && !event.result && event.structured_output === undefined &&
           (options.resume || event.origin?.kind === "task-notification")) continue;
-        options.onLeadWaiting?.(!!(assigned.size || turn.dependencies.size || turn.nativeWakePending?.size));
-        if (turn.dependencies.size || turn.nativeWakePending?.size) continue;
+        // An explicit final Lead decision owns the task; outstanding internal
+        // assignments must not postpone it or wake the completed turn again.
+        const decision = options.role === "lead" ? parseSettlement(event.structured_output)?.decision.kind : undefined;
+        const terminal = decision === "close" || decision === "quiet_close" || decision === "complete";
+        options.onLeadWaiting?.(!terminal && !!(assigned.size || turn.dependencies.size || turn.nativeWakePending?.size));
+        if (!terminal && (turn.dependencies.size || turn.nativeWakePending?.size)) continue;
         const deniedTools = new Map<string, number>();
         for (const tool of turn.permissionDenials?.values() ?? []) deniedTools.set(tool, (deniedTools.get(tool) ?? 0) + 1);
         completedTurn = true;
@@ -588,7 +593,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           usage: { inputTokens: event.usage.input_tokens, outputTokens: event.usage.output_tokens },
           ...(contextUsage && { contextUsage })
         };
-        if (assigned.size) {
+        if (!terminal && assigned.size) {
           turn.memberResult=result;
           continue;
         }

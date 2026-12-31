@@ -1281,6 +1281,37 @@ test("native Team one-way facts wake an idle member repeatedly without requiring
   } finally {observed.resolve();leadResult.resolve();await runner.close();}
 });
 
+test("explicit Lead close does not wait for an unfinished Team assignment", {timeout:45000}, async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const {settlementSchema}=await import("../src/ledger/settlement.ts");
+  const lead="cc-team-close-"+process.pid;
+  const assigned=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  t.after(()=>release.resolve());
+  let lateSent=false;
+  const f=await fixture(t,body=>{
+    const sys=JSON.stringify(body.system),history=JSON.stringify(body.messages);
+    if(sys.includes("independent team member")){
+      assigned.resolve();
+      if(!history.includes("toolu_late_peer")) return {type:"tool_use",id:"toolu_late_peer",name:"SendMessage",input:{to:lead,message:"Late evidence",summary:"Late result"},wait:release.promise.then(()=>{lateSent=true;})};
+      return {type:"text",text:"Done"};
+    }
+    const prefix=sys.match(/cc-member-[a-f0-9-]+-/)![0];
+    if(!history.includes("toolu_assign_late")) return {type:"tool_use",id:"toolu_assign_late",name:"SendMessage",input:{to:prefix+"late",message:"Return a later result",summary:"Assign independent task"}};
+    return {type:"tool_use",id:"toolu_owner_close",name:"StructuredOutput",input:{decision:{kind:"close",reason:"Stop now; later evidence is not required."}},wait:assigned.promise};
+  });
+  const runner=openRoleRunner({...f,role:"lead",teamLead:true,sessionName:lead,outputFormat:{type:"json_schema",schema:settlementSchema}});
+  let timeout:ReturnType<typeof setTimeout>|undefined;
+  try{
+    const result=await Promise.race([runner.run({objective:"Close the task without waiting",message:"Close immediately after assigning the independent check."}),new Promise<never>((_,reject)=>{timeout=setTimeout(()=>reject(new Error("Lead close waited for an unfinished member: "+JSON.stringify(f.requests.map(r=>({system:JSON.stringify(r.system).includes("independent team member")?"member":"lead",last:JSON.stringify(r.messages.at(-1)).slice(-320)}))))),25000);})]);
+    assert.equal((result.output as {decision:{kind:string}}).decision.kind,"close");
+    assert.equal(lateSent,false,"The Lead decision must return before the member sends its result");
+  }finally{
+    clearTimeout(timeout);
+    release.resolve();
+    await runner.close();
+  }
+});
+
 test("a failed native Team peer send does not leave an assignment waiting", {timeout:45000}, async t=>{
   const {openRoleRunner}=await import("../src/role-runner.ts");
   const lead="cc-team-failed-peer-"+process.pid;

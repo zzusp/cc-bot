@@ -18,7 +18,7 @@ import type { DueNotice, EstimateDue, FollowUp, Receipt, RecordedReceipt, Source
 import { deliveryFulfillsRequest, goalReviewed, goalReviewFor, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, finishRoleRun, openRoleRunner, runRole } from "./role-runner.ts";
 import { RouterShadowCoordinator } from "./router-shadow.ts";
-import { nativePeerBodies, nativePeerMembers } from "./native-peer.ts";
+import { nativePeerBodies } from "./native-peer.ts";
 import { observeSdkEvents } from "./console/index.ts";
 import { windowCategories } from "./console/context-window.ts";
 import { createSdkFailureDiagnostics } from "./console/failures.ts";
@@ -493,7 +493,7 @@ const workGuide = [
   "Ground your decisions in what is available in this session: configured tools and skills, task history, authorized evidence, and teammates. Use the runtime index only when you need to locate information. A limit of one tool or route does not establish that other authorized routes are unavailable; verify before declaring a blocker.",
   "If a route does not work, treat that route as failed rather than treating the objective as blocked: use the error and current evidence to choose another permitted route, source, installer, mirror, local cache or host capability, and continue from the original goal. For installation or configuration work, one failed download or package source is not by itself a blocker; first try the other available ways to obtain and verify the same artifact, and verify whether the target host or user environment is reachable. If the task requires persistence across process, Pod or image updates, inspect existing software first and use the configured persistent tool volume and its environment manifest; never treat a package installed only in the container writable layer or the current process PATH as a durable result. Reuse what is already verified. When only someone else can remove the blocker, ask the person who can act for the smallest missing input and retain responsibility for continuing. Never make the current Lead, Work Thread or Router itself the assignee of a wait; a self-wait is not an external dependency. Continue the work or record the real missing external owner.",
   "Use the channel's latest message lifecycle when reasoning: a participant recall removes the earlier text from current facts, and a participant edit makes the latest revision authoritative. Do not carry recalled or superseded content into the task. For a Bot correction, locate the original through the recorded delivery receipt and channel history even when the reply quote no longer resolves; after a confirmed self-recall, keep the old receipt marked recalled before deciding whether to resend.",
-  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly via mcp__channel_gateway__send. Create a Track todo first and finish it only when ChannelGateway returns the actual successful result and message ID. Goal Review only returns an independent finding; it does not decide whether the task stops, waits, closes or continues. When you need Goal Review, use native SendMessage to the Goal Review session and receive its direct JSON finding in the same collaboration context. After receiving that finding, decide the next action yourself. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
+  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly via mcp__channel_gateway__send. Create a Track todo first and finish it only when ChannelGateway returns the actual successful result and message ID. Goal Review only returns an independent finding; it does not decide whether the task stops, waits, closes or continues. When you need Goal Review, use native SendMessage to the Goal Review session and receive its independent finding in natural language in the same collaboration context. After receiving that finding, decide the next action yourself. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
   "For a query, record scope, response status and useful fields as private evidence. Put only the facts that answer the requester in the outward result. An environment probe is not proof of execution. Distinguish an empty result from an unattempted check. Do not ask the requester to run a command you can run.",
   "Apply relevant memory and record the observed evidence. Keep independently verified lessons during execution, including before task completion.",
   scopedSamples, diagnosisGuide, messageQualityGuide, approvalEvidenceGuide, workArtifactGuide, roundContinuityGuide
@@ -4213,11 +4213,9 @@ export class CCApplication {
         currentFacts:["The stop check did not pass. Apply the settlement requirements and supply what is missing; do not repeat any send.",
           "Current external commitments and internal check: "+JSON.stringify({expectedAt:task.expectedAt,checkInAt:task.checkInAt}),
           s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
-          ...(currentGoalReview ? ["Goal Review verdict for this exact Work round: "+JSON.stringify({accepted:currentGoalReview.accepted,finalApproved:currentGoalReview.finalApproved,reason:currentGoalReview.reason}),
-            ...(currentGoalReview.accepted && currentGoalReview.finalApproved===false
-              ? ["Goal Review accepted the evidence as useful but did not approve completion. Do not return complete or close for this result; continue the missing evidence, record a genuine dependency, or state the remaining gap truthfully."] : [])] : []),
+          ...(currentGoalReview ? ["Previous independent Goal Review finding: "+JSON.stringify({accepted:currentGoalReview.accepted,finalApproved:currentGoalReview.finalApproved,reason:currentGoalReview.reason})] : []),
           ...(claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
-            "The ledger has no confirmed, independently approved final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
+            "The ledger has no confirmed final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
           ] : []),
           ...(s.checkedFollowUp ? ["Checked follow-up: "+JSON.stringify(s.checkedFollowUp)] : []),
           "Recorded assistance receipts for this task (only these IDs may be used as person receiptId): " + JSON.stringify(assistanceReceipts),
@@ -6178,37 +6176,6 @@ export class CCApplication {
               {...scope,id:input.passivePeer.reference+":accepted",at:peerPromptAt,state:"completed"});
             this.#event(kind+".input.received",reportLeadInput?"Application observed the native Lead inquiry":"Application observed the SDK review handoff",role,input.taskId,undefined,
               {...scope,id:input.passivePeer.reference+":received",state:"completed"});
-          }
-        }
-        // Goal Review is a native Team protocol. Persist only the direct JSON
-        // finding received by Lead; the peer/session context identifies which
-        // current Work result it belongs to. Never parse routing prefixes or
-        // infer wait/close/interruption here.
-        if (role === "lead" && input.taskId && !input.relay && !input.threadSend &&
-            event.type === "user" && event.origin?.kind === "peer") {
-          for (const member of nativePeerMembers(event.origin)) {
-            const body = member.body?.trim();
-            if (!body) continue;
-            let verdict: {accepted?:unknown; finalApproved?:unknown; goalStatus?:unknown; reason?:unknown};
-            try { verdict = JSON.parse(body) as typeof verdict; } catch { continue; }
-            if (typeof verdict.accepted !== "boolean" || typeof verdict.finalApproved !== "boolean") continue;
-            const current = this.ledger.task(input.taskId);
-            const workEventId = current?.work?.eventId;
-            if (!current || current.phase !== "running" || !workEventId) continue;
-            const sessionId = member.from ?? member.name ?? event.session_id ?? "goal-review-peer";
-            const existing = goalReviewFor(current, workEventId);
-            if (existing) continue;
-            this.ledger.record(input.taskId, { kind: "link-session", role: "goal-review", sessionId });
-            this.ledger.record(input.taskId, {
-              kind: "review", role: "goal-review", sessionId,
-              workEventId, requirementEventId: current.requirementEventId,
-              accepted: verdict.accepted, finalApproved: verdict.finalApproved,
-              reason: typeof verdict.reason === "string"
-                ? verdict.reason
-                : typeof verdict.goalStatus === "string" ? verdict.goalStatus : undefined
-            });
-            this.#event("goal-review.verdict", "Lead received the native Goal Review verdict", "goal-review", input.taskId, undefined,
-              { ...scope, state: verdict.accepted && verdict.finalApproved ? "completed" : "failed", id: workEventId + ":verdict" });
           }
         }
         operations?.observe(event);
