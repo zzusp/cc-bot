@@ -515,46 +515,7 @@ test("Router retracts its own quote and resends only after confirmed recall", as
 
 // Current native SDK equivalent: sdk-native-progress-facts-contract.test.ts.
 
-test("Lead uses linked request history to report the concrete blocker once without re-reviewing reply text", async t => {
-  const taskId = "contextual-patrol-blocker";
-  const source = {channel:"fixture",conversationId:"test-room",messageId:"patrol-original"};
-  const update = {...source,messageId:"patrol-update"};
-  const draft = "The portal accepted your confirmation, but the client has no usable session.";
-  let notices=0, replyReviews=0;
-  const f=await fixture(t,async (options,turn)=>{
-    if ((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The recorded blocker is conclusive for this attempt."});
-    assert.equal(options.role,"work");
-    assert.equal(options.resume,"task-lead");
-    assert.equal(turn.objective,"Continue the original task.");
-    assert.doesNotMatch(options.guidance??"",/this is the original ledger breakpoint reminder/i);
-    assert.match(turn.history?.join(" ")??"",/Verify the connection.*I approved it in the portal/);
-    assert.ok(turn.evidence?.includes("Latest Work findings: The client reported no usable session."));
-    assert.ok(turn.evidence?.includes("Observed interruption: The original client stopped."));
-    notices++;
-    return result("task-lead","",{action:"close",instruction:"No usable client session",blockedSummary:{blocker:draft,ask:""}});
-  },undefined,undefined,undefined,async (options,turn)=>{
-    assert.equal(options.role,"review");
-    assert.equal(turn.message,draft);
-    replyReviews++;
-    return result("reply-review","",{accepted:true,text:draft,reason:"Specific and supported by the recorded facts."});
-  });
-  for (const m of [message(source.messageId,"Verify the connection"),message(update.messageId,"I approved it in the portal")]) {
-    f.channels.receive(m);
-    f.channels.acknowledge([f.channels.nextBatch(1)[0]!.sequence]);
-  }
-  f.ledger.createTask({id:taskId,title:"Connection",source});
-  f.ledger.record(taskId,{kind:"add-source",source:update,requirement:true});
-  f.ledger.record(taskId,{kind:"start"});
-  f.ledger.record(taskId,{kind:"work-complete",sessionId:"task-lead",result:"The client reported no usable session."});
-  f.ledger.record(taskId,{kind:"interrupted",reason:"disconnected",detail:"The original client stopped."});
-  await f.app.patrol("2030-01-01T00:00:00Z");
-  await f.app.patrol("2030-01-01T00:01:00Z");
-  assert.equal(notices,1);
-  assert.equal(replyReviews,0);
-  assert.deepEqual(f.sent.map(m=>[m.replyTo,m.text]),[[source.messageId,draft]]);
-  assert.equal(f.ledger.task(taskId)?.phase,"closed");
-  assert.equal(f.ledger.task(taskId)?.delivery,undefined);
-});
+// Current native SDK equivalent: sdk-native-blocker-closure-contract.test.ts.
 
 // Native Lead memory maintenance (including a nonblocking verified memory write
 // and missing evidence) is exercised by sdk-native-lead-memory-contract and sdk-inquiries.
@@ -1255,38 +1216,7 @@ test("new task gives an explicit or rough estimate, or a distinct progress check
 // Current native original Lead equivalent: sdk-native-idle-estimate-contract.test.ts.
 
 
-test("a Lead blocking on verified authorized account access sends a concrete request, not its Control transcript", async t => {
-  const noisy = "CLI help succeeded on isolated source, PATH configuration checked, installers checked, startup flags and session history recorded.";
-  let lookedUp = false;
-  const f = await fixture(t, async ({role,readOnlyProgress},turn) => {
-    if ((role === "review" || role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No operator can be identified from authorized data; this attempt can end with the blocker."});
-    if (role === "router") return result("router","",{action:"work",title:"Check CLI access",instruction:"Verify that the CLI is usable"});
-    if (role === "work" && !readOnlyProgress) return result("lead",noisy);
-    if ((role === "review" || role === "goal-review")) return result("review","",{accepted:true,finalApproved:false,reason:"Verification is blocked"});
-    if (role === "control") {
-      lookedUp = true;
-      return result("control",noisy + " The authorized account operator is not identified.");
-    }
-    if (!lookedUp) return result("lead","",{action:"control",instruction:"Check who can authorize the account"});
-    assert.match(turn.objective,/the smallest input they can supply/u);
-    return result("lead","",{action:"close",instruction:"Authorization incomplete",blockedReport:noisy,
-      blockedSummary:{blocker:"The CLI starts, but authorization is incomplete.",
-        ask:"Please identify the operator who can authorize the Bot's account.",
-        nextStep:"Once authorized, I can verify read access."}});
-  });
-  f.channels.receive(message("access-source","Check CLI access"));
-  await f.app.poll();
-  await f.app.waitForWork();
-  assert.equal(lookedUp,true);
-  const reports=f.sent.filter(x=>x.id.endsWith(":blocked-report"));
-  assert.equal(reports.length,1);
-  assert.equal(reports[0]!.replyTo,"access-source");
-  assert.equal(reports[0]!.text,["The CLI starts, but authorization is incomplete.",
-    "Please identify the operator who can authorize the Bot's account.",
-    "Once authorized, I can verify read access."].join("\n"));
-  assert.equal(f.ledger.tasks()[0]?.phase,"closed");
-  assert.match(f.ledger.tasks()[0]?.work?.result ?? "",/startup flags/u);
-});
+// Current native SDK equivalent: sdk-native-blocker-closure-contract.test.ts.
 
 for (const viaControl of [false, true]) test("a clarified task goal renames the original card without replacing its Lead, control=" + viaControl, async t => {
   const oldTitle = "这是你的工作", newTitle = "排查编辑器发布日志";
@@ -1330,105 +1260,16 @@ for (const viaControl of [false, true]) test("a clarified task goal renames the 
 });
 
 
-for (const suppliedPublicText of [true, false]) test("final contact update keeps internal verification evidence out of the outward reply, publicText=" + suppliedPublicText, async t => {
-  const clean = "已和测试联系人确认，资料已更新：\n• 称呼：测试联系人\n• 职责：负责发布。";
-  const internal = clean + "\n\n核对证据：\n• /opt/cc-bot/data/knowledge/contacts/index.md:8\n• 来源钉钉消息 msgFixtureMint==";
-  const f = await fixture(t, async (options, turn) => {
-    if ((options.role === "review" || options.role === "goal-review")) {
-      assert.match(options.guidance ?? "", /task goal completion/);
-      assert.ok(turn.evidence?.some(x=>x.includes("index.md:8")));
-      return result("contact-review", "", {accepted:true, finalApproved:true,reason:"Verified internally.",
-        ...(suppliedPublicText ? {requesterReply:clean} : {})});
-    }
-    if (options.role === "work") return result("contact-lead",clean+"\n<review-evidence>"+internal+"</review-evidence>");
-    return result("router","",{action:"work",title:"核对测试联系人资料",instruction:"核对并更新已有资料"});
-  });
-  f.channels.receive(message("contact-request","和测试联系人确认，更新资料"));
-  await f.app.poll();
-  await f.app.waitForWork();
-  const task = f.ledger.tasks()[0]!;
-  assert.equal(task.phase,"delivered");
-  assert.equal(task.work?.result,clean);
-  assert.ok(task.work?.reviewEvidence?.includes("index.md:8"));
-  assert.equal(task.review?.requesterReply,undefined);
-  const final = f.sent.filter(x=>x.text===clean);
-  assert.equal(final.length,1);
-  assert.equal(final[0]?.replyTo,"contact-request");
-  assert.ok(f.sent.every(x=>!x.text.includes("/opt/")&&!x.text.includes("msgFixtureMint")));
-});
+// Current native SDK equivalent: sdk-native-private-evidence-contract.test.ts.
 
 
-test("Lead selects verification scope and keeps its direct check out of the outward result", async t => {
-  const calls: string[] = [];
-  const final = "已更新并回读确认。";
-  const f = await fixture(t, async (options, turn) => {
-    calls.push(options.role);
-    if (options.role==="goal-review") return result("goal-review","",{accepted:true,goalStatus:"complete",finalApproved:true,reason:"Fixture evidence satisfies the current goal."});
-    assert.match(options.guidance ?? "", /part of an ongoing conversation, not a standalone work report/);
-    assert.match(options.guidance ?? "", /names, background and full task descriptions only when they help the recipient understand or act/);
-    if (options.role === "router") return result("router","",{action:"work",title:"更新测试条目",instruction:"Update the requested item."});
-    assert.equal(options.role,"work");
-    assert.match(options.guidance ?? "",/own the task.*verified outcome/);
-    assert.equal(options.teamLead,true);
-    assert.ok(options.thinkMember,"the Lead may consult its optional Think member");
-    assert.match(options.guidance ?? "",/configured tools and skills, task history, authorized evidence, and teammates/);
-    assert.match(options.guidance ?? "",/choose another permitted route or advance independent work\. Reuse what is already verified/);
-    assert.match(options.guidance ?? "",/Verify the result yourself first/);
-    assert.match(options.guidance ?? "",/When further progress is blocked and the current stage has reached a material conclusion, proactively notify the task responsible person/);
-    assert.match(options.guidance ?? "",/A request to the person who can resolve the blocker is separate from this update. Asking for help while the investigation is still in progress is not itself a stage conclusion. Do not repeat an unchanged update/);
-    return result("lead",final + "\n<lead-verified>Fixture value was saved and returned on readback.</lead-verified>");
-  });
-  f.channels.receive(message("request","更新测试条目"));
-  await f.app.poll(); await f.app.waitForWork();
-  const task=f.ledger.tasks()[0]!;
-  assert.deepEqual(calls,["router","work","goal-review"]);
-  assert.equal(task.phase,"delivered");
-  assert.equal(task.work?.result,final);
-  assert.equal(task.review?.verifiedBy,"lead");
-  assert.equal(task.sessions.review,undefined);
-  assert.equal(task.review?.reason,"Fixture value was saved and returned on readback.");
-  assert.ok(f.ledger.events(task.id).some(x=>x.kind==="lead-verified"));
-  assert.equal(f.sent.filter(x=>x.text===final).length,1);
-  assert.ok(f.sent.every(x=>!x.text.includes("Fixture value")&&!x.text.includes("lead-verified")));
-});
+// Current native SDK equivalent: sdk-native-private-evidence-contract.test.ts.
 
-test("ledger patrol reuses a recorded Lead verification without restarting work or content review", async t => {
-  const f=await fixture(t,async({role})=>{assert.equal(role,"goal-review","Stored verification needs Goal Review but must not execute Work again");return result("goal-review","",{accepted:true,goalStatus:"complete",finalApproved:true,reason:"Fixture evidence satisfies the current goal."});});
-  const source=message("historical","Record a fixture update");
-  const task=f.ledger.createTask({id:"saved-verified",title:"已核验的条目更新",source});
-  const at="2020-01-01T00:00:00.000Z";
-  f.ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"lead",at});
-  f.ledger.record(task.id,{kind:"start",at});
-  f.ledger.record(task.id,{kind:"work-complete",id:"existing-final",sessionId:"lead",result:"已更新。",leadVerification:"Readback returned the expected value.",at});
-  assert.equal(f.app.auditUntrackedTasks("2020-01-01T00:05:00.000Z"),1);
-  assert.ok(await f.app.patrol("2020-01-01T00:05:01.000Z"));
-  assert.equal(f.ledger.task(task.id)?.phase,"delivered");
-  assert.equal(f.ledger.task(task.id)?.review?.verifiedBy,"lead");
-  assert.equal(await f.app.patrol("2020-01-01T00:05:02.000Z"),undefined);
-  assert.deepEqual(f.sent.map(x=>x.text),["已更新。"]);
-});
+// Current native SDK equivalent: sdk-native-lead-legacy-recovery.test.ts.
 
 // Current native original Lead equivalent: sdk-native-idle-estimate-contract.test.ts.
 
-test("multi-line evidence is available to Goal Review but is not sent to the requester", async t => {
-  const privateEvidence = "Source: fixture log query, 10:00–10:05 UTC\nResponse status: success\nRedacted response: one matching record.";
-  const final = "Contact confirmed and updated.";
-  const f = await fixture(t, async ({role}, turn) => {
-    if (role === "router") return result("router","",{action:"work",title:"Update contact",instruction:"Update verified contact."});
-    if (role === "work") return result("lead",final + "\n<review-evidence>\n" + privateEvidence + "\n</review-evidence>");
-    assert.equal(role,"goal-review");
-    assert.ok(turn.evidence?.some(x => x.includes(privateEvidence)));
-    return result("review","",{accepted:true,finalApproved:true,reason:"Checked the actual readback."});
-  });
-  f.channels.receive(message("update-verified-contact","Update the verified contact"));
-  await f.app.poll(); await f.app.waitForWork();
-  const task=f.ledger.tasks()[0]!;
-  assert.equal(task.phase,"delivered");
-  assert.equal(task.work?.reviewEvidence,privateEvidence);
-  assert.equal(task.work?.result,final);
-  assert.equal(f.sent.filter(x=>x.text===final).length,1);
-  assert.ok(f.sent.every(x=>!x.text.includes(privateEvidence)));
-});
+// Current native SDK equivalent: sdk-native-private-evidence-contract.test.ts.
 
 // Current native SDK equivalent: sdk-native-early-assistance-contract.test.ts.
 
@@ -1912,64 +1753,10 @@ test("two review rejections on unchanged requirements turn into a Lead dispositi
 
 // Current native SDK equivalent: sdk-native-progress-facts-contract.test.ts.
 
-test("an unfinished operation can send its approved blocker without claiming final delivery",async t=>{
-  let executions=0, decisions=0;
-  const report = "The client answers, but its output does not identify the signed-in account.";
-  const f=await fixture(t,async(o,turn)=>{
-    if ((o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No account identity can be observed in this attempt; end with the recorded blocker."});
-    if(o.role==="router")return result("router","",{action:"work",title:"Verify login",instruction:"Verify current account",operationGoal:"verified"});
-    if((o.role === "review" || o.role === "goal-review"))return result("review","",{accepted:true,finalApproved:false,reason:"Only an authenticated endpoint was checked."});
-    if(o.readOnlyProgress) {
-      if (++decisions === 1) return result("lead","",{action:"reply",text:report});
-      assert.ok(turn.currentFacts?.some(fact=>fact.includes("already reached")));
-      const schema = (o.outputFormat as {schema?: {required?: string[]; properties?: Record<string,unknown>}})?.schema;
-      assert.ok(schema?.required?.includes("instruction"));
-      assert.equal(schema?.properties?.text,undefined);
-      return result("lead","",{action:"close",instruction:"Account identity was not observable."});
-    }
-    executions++;
-    return result("lead","The endpoint responded; account identity unavailable.");
-  },undefined,undefined,undefined,async(_,turn)=>result("reply-review","",{accepted:true,text:turn.message,reason:"Truthful interim reply."}));
-  f.channels.receive(message("nonfinal-reply","Verify the current login."));
-  await f.app.poll();await f.app.waitForWork();
-  const task=f.ledger.tasks()[0]!;
-  assert.equal(task.phase,"running");
-  assert.equal(task.delivery,undefined);
-  assert.equal(task.review?.finalApproved,false);
-  assert.equal(f.sent.filter(r=>r.text===report).length,1);
-  assert.equal(task.interruption?.reason,"review-decision-missing");
-  await f.app.patrol(new Date(Date.now()+60_000).toISOString());
-  assert.equal(f.ledger.task(task.id)?.phase,"closed");
-  assert.equal(f.ledger.task(task.id)?.closure?.reason,"Account identity was not observable.");
-  assert.equal(f.sent.filter(r=>r.text===report).length,1);
-  assert.equal(executions,1);
-});
+// Current native SDK equivalent: sdk-native-blocker-closure-contract.test.ts.
 
 
-test("recovery settles a repeated blocker without rerunning the unchanged operation", async t=>{
-  let runs=0,decisions=0;
-  const f=await fixture(t,async(o,turn)=>{
-    if ((o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No other meaningful check can run; the reported blocker closes this attempt."});
-    if(o.role==="router")return result("router","",{action:"work",title:"Check result",operationGoal:"verified"});
-    if((o.role === "review" || o.role === "goal-review"))return result("review","",{accepted:true,finalApproved:false,reason:"No new evidence."});
-    if(!o.readOnlyProgress){runs++;return result("lead","No new evidence.");}
-    switch(++decisions){
-      case 1: case 3:return result("lead","",{action:"reply",text:"No new evidence."});
-      case 2:return result("lead","",{action:"work",instruction:"Check the existing device state without repeating the operation."});
-      default:{
-        const schema=(o.outputFormat as {schema?:{properties?:{action?:{enum?:string[]}}}})?.schema;
-        assert.ok(!schema?.properties?.action?.enum?.includes("work"));
-        return result("lead","",{action:"close",instruction:"Reported the unchanged blocker; no other check can run now."});
-      }
-    }
-  },undefined,undefined,undefined,async(_,turn)=>result("reply-review","",{accepted:true,text:turn.message,reason:"Truthful."}));
-  f.channels.receive(message("recovery-loop","Check the operation."));
-  await f.app.poll(); await f.app.waitForWork();
-  await f.app.patrol(new Date(Date.now()+60_000).toISOString()); await f.app.waitForWork();
-  await f.app.patrol(new Date(Date.now()+120_000).toISOString()); await f.app.waitForWork();
-  assert.equal(runs,2);
-  assert.equal(f.ledger.tasks()[0]?.phase,"closed");
-});
+// Current native SDK equivalent: sdk-native-blocker-closure-contract.test.ts.
 
 // The current native independent Goal Review returns an incomplete finding; the Lead retains its independently verified memory (sdk-native-lead-memory-contract).
 
