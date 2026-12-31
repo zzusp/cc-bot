@@ -5145,7 +5145,17 @@ export class CCApplication {
     // Goal Review approval is evidence only. Never synthesize a reply or close
     // from it; the Lead must provide the final delivery or lifecycle decision.
     const latestSettlement = this.ledger.task(task.id)?.settlement;
-    if (latestSettlement?.roundId === work.eventId && latestSettlement.decision) return;
+    if (latestSettlement?.roundId === work.eventId && latestSettlement.decision) {
+      // A Lead may have returned `complete` before Goal Review finished. Do
+      // not leave that open settlement waiting for the periodic Ledger notice:
+      // resume the same Lead immediately so it can send the recorded result
+      // route and obtain the real channel receipt, or close a self-contained
+      // result without an outward destination.
+      if (latestSettlement.decision.kind === "complete" || latestSettlement.decision.kind === "close" ||
+          latestSettlement.decision.kind === "quiet_close")
+        await this.#settleLead(task.id, work.eventId);
+      return;
+    }
     const approvedDelivery: Decision | undefined = undefined;
     const saved = judged.reviewDisposition;
     const sameDisposition = saved?.workEventId === work.eventId && saved.reviewId === reviewId;
