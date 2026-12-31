@@ -2579,7 +2579,7 @@ export class CCApplication {
     // handoff so it creates/continues the task instead of leaving the inbox
     // source unacknowledged.
     if ((decision as { action: string }).action === "lead") {
-      const selected = decision.taskId && this.ledger.task(decision.taskId);
+      const selected = decision.taskId ? this.ledger.task(decision.taskId) : undefined;
       decision = selected?.followUp
         ? { ...decision, action: "task_message" }
         : { ...decision, action: "work", instruction: decision.instruction ?? entry.message.text };
