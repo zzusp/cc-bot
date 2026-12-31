@@ -108,3 +108,59 @@ for(const outcome of ["verified-checkpoint","verified","unbound-proof","not-veri
   }finally{await app.close();store.close();ledger.close();}
 });
 
+
+for(const [privateAvailable,ownerVerified] of [[false,true],[true,false],[true,true]] as const)test("native cross-channel account confirmation uses the configured verified private route: "+privateAvailable+"/"+ownerVerified,{timeout:60000},async t=>{
+  const verifiedPrivate=privateAvailable&&ownerVerified;
+  const taskId="cross-channel-operation",source={channel:"web",conversationId:"primary",messageId:"web-original"},start="Use the existing synthetic account operation through its official confirmation.";
+  const originalSeed="Seed the existing synthetic Lead; do not initiate any provider operation.";
+  const auth={verificationUrl:"https://example.test/confirm?fixture=2",userCode:"SYNTHETIC-CROSS",expiresAt:new Date(Date.now()+600000).toISOString(),presentation:"originating-client"};
+  const operation={stage:"started",nextOwner:"requester",nextStep:"Confirm the original client.",receiptId:"toolu_cross_auth",authorization:auth};
+  const candidate="Please confirm this synthetic official provider request.";
+  let starts=0,reviews=0;
+  const sent:{room:string;channel:string;text:string;id:string;replyTo?:string}[]=[];
+  const f=await fixture(t,request=>{
+    const last=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
+    const schema=request.tools?.find((tool:any)=>tool.name==="StructuredOutput")?.input_schema;
+    const d=(id:string,input:object)=>({type:"tool_use",name:"StructuredOutput",id,input});
+    if(last.includes(originalSeed))return {type:"text",text:"Ready."};
+    if(schema?.properties?.authorizationHandoffApproved){reviews++;assert.ok(!last.includes(auth.userCode)&&!last.includes(auth.verificationUrl));return d("toolu_cross_review",{accepted:true,authorizationHandoffApproved:true,finalApproved:false,reason:"The intended configured private route is authorized."});}
+    if(schema?.properties?.goalStatus)throw Error("Ordinary continuation has no automatic Goal Review");
+    const pub=preparedRouterSend(request,"toolu_cross_publish");if(pub)return pub;
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      assert.match(all,/Seed the existing synthetic Lead/);
+      assert.match(all,/ding-current/);
+      if(last.includes("Structured output provided successfully")&&!last.includes("<cross-session-message"))return {type:"text",text:"Recorded."};
+      if(last.includes("toolu_cross_send")){
+        const json=collect(request.messages.at(-1)).find(x=>x.startsWith('{"state":'));assert.ok(json,last);const receipt=JSON.parse(json);assert.equal(receipt.state,"sent");return d("toolu_cross_wait",{decision:{kind:"blocked",reason:"Waiting for official confirmation."},update:{action:"follow_up",plan:{kind:"person",assignee:"owner",receiptId:receipt.receiptId,nextStep:operation.nextStep,checkAt:auth.expiresAt}}});
+      }
+      if(last.includes(operation.receiptId))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_cross_send",input:{packet:JSON.stringify({text:candidate,route:"assist",final:false,operation,disposition:{action:"assist",assistance:{text:candidate,nextStep:operation.nextStep,checkAt:auth.expiresAt,...(verifiedPrivate&&{replyTo:"ding-request"})}}})}};
+      assert.equal(starts++,0);return {type:"tool_use",name:"Bash",id:operation.receiptId,input:{command:"printf '%s\\n' 'Open "+auth.verificationUrl+" and confirm "+auth.userCode+"'",description:"Print a synthetic provider confirmation"}};
+    }
+    if(last.includes("<message>"+start+"</message>"))return d("toolu_cross_route",{action:"lead",taskId,instruction:start,operationGoal:"verified"});
+    return d("toolu_cross_ignore",{action:"ignore"});
+  });
+  const {startSession}=await import("../src/runtime.ts");
+  let original:string|undefined;
+  for await(const e of startSession({...f,role:"lead",input:originalSeed,maxTurns:2}))if(e.type==="result"&&e.subtype==="success")original=e.session_id;
+  assert.ok(original);
+  const store=new ChannelStore(":memory:"),ledger=new TaskLedger(":memory:"); 
+  const adapter=(id:string)=>({id,privateRecipient(actor:string){if(id==="web"&&actor==="console-operator")return {channel:id,conversationId:"primary",recipientId:actor};if(id==="dingtalk"&&privateAvailable&&actor==="ding-self")return {channel:id,conversationId:"ding-current",recipientId:actor};},async send(i:any){sent.push({room:i.conversationId,channel:id,text:i.text,id:i.id,replyTo:i.replyTo});return {id:i.id,conversationId:i.conversationId,channel:id,state:"sent" as const,messageId:"cross-receipt-"+sent.length};}});
+  const channels=new ChannelGateway({store,adapters:[adapter("web"),adapter("dingtalk")]});
+  const app=new CCApplication({...f,env:{...f.env,CC_DINGTALK_SELF_ID:"ding-self"},channels,ledger});
+  try{
+    const old=new Date(Date.now()-30000).toISOString();
+    store.receive({...source,senderId:"console-operator",text:"Use my synthetic account",kind:"message",revision:"1",occurredAt:Date.parse(old)},Date.parse(old),true);
+    ledger.createTask({id:taskId,title:"Official synthetic operation",source,at:old});ledger.record(taskId,{kind:"link-session",role:"lead",sessionId:original,at:old});
+    assert.ok(app.setAssistanceFallbackChannel(verifiedPrivate?"dingtalk":"web",verifiedPrivate?"ding-current":"primary",true));
+    channels.receive({channel:"dingtalk",conversationId:"ding-current",messageId:"ding-request",senderId:"ding-self",...(ownerVerified&&{fromChannelAccount:true,verifiedInbound:true}),text:start,kind:"message",revision:"1",occurredAt:Date.now()});
+    await app.poll();await app.waitForWork();
+    const done=ledger.task(taskId)!;assert.equal(ledger.tasks().length,1);assert.equal(done.sessions.lead,original);
+    assert.equal(done.followUp?.plan.kind,"person",JSON.stringify({done,sent,events:app.snapshot().events.filter(e=>e.state==="failed")}));
+    assert.equal(starts,1);assert.equal(reviews,1);assert.equal(sent.length,1);
+    assert.equal(sent[0]!.channel,verifiedPrivate?"dingtalk":"web");assert.equal(sent[0]!.room,verifiedPrivate?"ding-current":"primary");assert.ok(sent[0]!.text.includes(auth.userCode));
+    if(verifiedPrivate)assert.equal(sent[0]!.replyTo,"ding-request");
+    assert.equal(done.delivery,undefined);assert.equal(ledger.receipt(done.followUp!.plan.receiptId!)?.outcome,"sent");
+  }finally{await app.close();store.close();ledger.close();}
+});
+
+

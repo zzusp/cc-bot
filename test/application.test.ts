@@ -133,87 +133,8 @@ async function fixture(t: import("node:test").TestContext, run: ApplicationOptio
   return { app, channels, ledger, sent };
 }
 
-for (const scenario of ["private", "unreachable", "expired"] as const) {
-  test("Bot operation assistance uses the configured fallback: " + scenario, { timeout: 3000 }, async t => {
-    const code = "TEST-ONLY";
-    const start = "Use my account and send the official user confirmation.";
-    const privateRoute: ChannelAdapter["privateRecipient"] = actor =>
-      scenario !== "unreachable" && actor === "operator"
-        ? {channel:"fixture",conversationId:"operator-dm",recipientId:actor} : undefined;
-    const f = await fixture(t, async (options, turn) => {
-    if ((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No valid private authorization route or live challenge remains."});
-      if (options.role === "router" && turn.message === start) return result("router","",{
-        action:"work",title:"Verify authorized access",instruction:start
-      });
-      if ((options.role === "review" || options.role === "goal-review")) return result("review","",{accepted:true,reason:"The operation still needs confirmation.",finalApproved:false});
-      if (options.role !== "work") return result("router","",{action:"ignore"});
-      if (!turn.objective.includes("interim verdict")) return result("lead", "Official client issued a user-facing confirmation.");
-      if (scenario === "expired") return result("lead","",{action:"close",instruction:"This confirmation expired before it could be requested."});
-      return result("lead","",{
-        action:"assist",assistance:{
-          // Bot operation: Lead uses the configured fallback rather than assigning an unrelated person.
-          text:"Go to https://example.test/authorize and enter " + code + ".",
-          nextStep:"Verify the provider result.",expectedReply:"Whether you approved on the official page.",
-          checkAt:new Date(Date.now()+(scenario === "expired" ? -60000 : 300000)).toISOString()
-        }
-      });
-    },undefined,undefined,undefined,undefined,privateRoute);
-    if (scenario !== "unreachable") f.app.setAssistanceFallbackChannel("fixture","operator-dm",true);
-    f.channels.receive(message("owner-request",start));
-    await f.app.poll();
-    await f.app.waitForWork();
-    const task = f.ledger.tasks()[0]!;
-    assert.ok(!f.sent.some(m => m.conversationId !== "operator-dm" && m.text.includes(code)));
-    if (scenario === "private") {
-      assert.equal(f.sent.filter(m => m.text.includes(code)).length,1);
-      assert.equal(task.followUp?.plan.kind,"person");
-      assert.notEqual(task.phase,"delivered");
-    } else {
-      assert.equal(f.sent.filter(m => m.text.includes(code)).length,0);
-      assert.equal(task.followUp,undefined);
-      assert.equal(task.phase,scenario === "expired" ? "closed" : "running");
-    }
-  });
-}
-
-// Official confirmation continuation, evidence and expiry scenarios now exercise
-// the real native Lead + ChannelGateway in sdk-native-lead-authorization-contract.test.ts.
-for (const [privateAvailable, ownerVerified] of [[false,true],[true,false],[true,true]]) test("a Web task continued from DingTalk sends one challenge on the verified route, without cross-channel status: "+privateAvailable+"/"+ownerVerified, async t => {
-  const verifiedPrivate=privateAvailable&&ownerVerified;
-  const taskId="cross-channel-login", start="Use official sign-in for the existing task";
-  const auth={verificationUrl:"https://example.test/confirm/?client=cli",userCode:"FIXTURE-A1",expiresAt:new Date(Date.now()+600000).toISOString(),presentation:"originating-client"};
-  const f=await fixture(t,async (o,turn,observe)=>{
-    if(o.role==="router")return result("router","",turn.message===start?{action:"work",taskId,instruction:start,operationGoal:"verified"}:{action:"ignore"});
-    if((o.role === "review" || o.role === "goal-review"))return result("review","",{accepted:true,finalApproved:false,reason:"Official client waiting for user",authorizationHandoffApproved: o.reviewScope === "outward"});
-    assert.equal(o.resume,"existing-lead");
-    assert.match(o.guidance??"",/Decide what to communicate/);
-    assert.ok(turn.currentFacts?.some(x=>x.includes("Conversation facts")&&x.includes("ding-current")));
-    observe?.({type:"assistant",message:{content:[{type:"tool_use",id:"login",name:"Bash"}]}} as SDKMessage);
-    observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:"login",content:"Open "+auth.verificationUrl+" confirmation code "+auth.userCode}]}} as SDKMessage);
-    return result("existing-lead","Official challenge received.\n<reply-route>ding-current</reply-route>\n<operation-checkpoint>"+JSON.stringify({stage:"started",nextOwner:"requester",nextStep:"Confirm in the official client.",receiptId:"login",authorization:auth})+"</operation-checkpoint>");
-  },undefined,undefined,undefined,async(_options,turn)=>{
-    assert.doesNotMatch(turn.currentFacts?.join(" ")??"", /Confirmed channel delivery receipt/);
-    return result("review","",{accepted:true,text:turn.message,reason:"Recorded facts support the reply"});
-  }, actor=>actor==="console-operator"?{channel:"web",conversationId:"primary",recipientId:actor}
-    : actor==="ding-self"&&privateAvailable?{channel:"dingtalk",conversationId:"ding-current",recipientId:actor}:undefined,true,
-    {env:{CC_DINGTALK_SELF_ID:"ding-self"}},true);
-  f.app.setAssistanceFallbackChannel(verifiedPrivate?"dingtalk":"web",verifiedPrivate?"ding-current":"primary",true);
-  const origin={...message("web-original","Use my account"),channel:"web",conversationId:"primary",senderId:"console-operator"};
-  f.channels.receive(origin);
-  await f.app.poll();
-  f.ledger.createTask({id:taskId,title:"Official sign-in",source:{channel:"web",conversationId:"primary",messageId:"web-original"}});
-  f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"existing-lead"});
-  f.channels.receive({...message("ding-request",start),channel:"dingtalk",conversationId:"ding-current",senderId:"ding-self",...(ownerVerified&&{fromChannelAccount:true,verifiedInbound:true})});
-  await f.app.poll();await f.app.waitForWork();
-  assert.equal(f.ledger.tasks().length,1);
-  assert.equal(f.ledger.task(taskId)?.followUp?.plan.kind,"person");
-  const current=f.sent.filter(x=>x.conversationId==="ding-current");
-  assert.equal(f.sent.length,1);
-  assert.equal(current.length,verifiedPrivate?1:0);
-  if(verifiedPrivate) assert.equal(current[0]?.replyTo,"ding-request");
-  assert.deepEqual(f.sent.filter(x=>x.text.includes(auth.userCode)).map(x=>x.conversationId),[verifiedPrivate?"ding-current":"primary"]);
-  assert.ok(!f.ledger.task(taskId)?.work?.result.includes("reply-route"));
-});
+// Fallback/expiry coverage lives in sdk-lead-contract.test.ts and native
+// confirmation/actual cross-channel delivery in sdk-native-lead-authorization-contract.test.ts.
 
 test("a short input on an explicitly selected operation reaches its original Lead, not Router", async t=>{
   let routerCalls=0;

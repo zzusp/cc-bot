@@ -86,9 +86,9 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
 });
 
 // End-to-end native review/dispatch: the code is synthetic, the channel is isolated.
-for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as const) test("native account confirmation uses the reviewed dispatch: "+scenario, {timeout:60000}, async t=>{
+for (const scenario of ["confirmed","unavailable-route","unmatched-provider","expired"] as const) test("native account confirmation uses the reviewed dispatch: "+scenario, {timeout:60000}, async t=>{
   const url="https://example.test/confirm?fixture=1", code="SYNTHETIC-CHECK";
-  const expiresAt=new Date(Date.now()+300000).toISOString();
+  const expiresAt=new Date(Date.now()+(scenario==="expired"?-60000:300000)).toISOString();
   const operation={stage:"started",nextOwner:"requester",nextStep:"Verify the existing attempt.",receiptId:"toolu_private_fixture",
     authorization:{verificationUrl:url,userCode:code,expiresAt,presentation:"originating-client"}};
   const candidate="Please confirm the existing fixture operation at the official provider.";
@@ -125,8 +125,12 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
         seenReceipt=receipt.receiptId;
         return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_wait",input:{decision:{kind:"blocked",reason:"Waiting for the requester to confirm the existing attempt."},update:{action:"follow_up",plan:{kind:"person",assignee:"owner",receiptId:receipt.receiptId,nextStep:"Verify the existing attempt.",checkAt:expiresAt}}}};
       }
+      if(last.includes(operation.receiptId)&&scenario==="expired"){
+        assert.match(last,new RegExp(expiresAt.replaceAll(".","\\.")));observedState="not-sent";
+        return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_expired",input:{decision:{kind:"close",reason:"The observed synthetic challenge has already expired."}}};
+      }
       if(last.includes(operation.receiptId))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_auth_dispatch",input:{packet:JSON.stringify({text:candidate,route:"assist",final:false,operation,disposition:{action:"assist",assistance:{text:candidate,nextStep:operation.nextStep,checkAt:expiresAt}}})}};
-      return {type:"tool_use",name:"Bash",id:operation.receiptId,input:{command:"printf '%s\\n' 'Open "+url+" and confirm "+(scenario==="unmatched-provider"?"OTHER-FIXTURE":code)+"'",description:"Run isolated fixture"}};
+      return {type:"tool_use",name:"Bash",id:operation.receiptId,input:{command:"printf '%s\\n' 'Open "+url+" and confirm "+(scenario==="unmatched-provider"?"OTHER-FIXTURE":code)+"; expires at "+expiresAt+"'",description:"Run isolated fixture"}};
     }
     if(last.includes("lead-dispatch:"))assert.ok(!last.includes(code)&&!last.includes(url),"provider fields never enter the Router packet");
     if(last.includes("<cross-session-message")||last.includes("toolu_auth_assign")||last.includes("Structured output provided successfully"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_idle",input:{action:"ignore"}};
@@ -153,6 +157,7 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
       assert.equal(observedState,"not-sent");
       assert.equal(actual.length,0);
       assert.equal(ledger.tasks()[0]?.followUp,undefined);
+      if(scenario==="expired")assert.equal(ledger.tasks()[0]?.phase,"closed");
       return;
     }
     assert.equal(actual.length,1);
