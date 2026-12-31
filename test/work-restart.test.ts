@@ -1,77 +1,58 @@
-import { withReplyReview } from "./fixtures/reply-review.ts";
+import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
+import { existsSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { startService } from "../src/service.ts";
 import { TaskLedger } from "../src/ledger/index.ts";
+import { ChannelStore } from "../src/channels/store.ts";
 
 const crashWorker = `
   import { join } from "node:path";
+  import { appendFileSync } from "node:fs";
   import { startService } from "./src/service.ts";
-  const [stage, dataDir] = process.argv.slice(1);
+  const [stage, dataDir, workspace, model] = process.argv.slice(1);
   const checkpoint = async () => {
     console.log("checkpoint");
     await new Promise(() => {});
   };
-  const result = (sessionId, text = "", output) => ({ sessionId, text, output, durationMs: 0 });
-  const service = await startService({ dataDir, workspace:join(dataDir,"workspace"), adapters:[{
+  const service = await startService({ dataDir, workspace, model, env:process.env, adapters:[{
     id:"fixture", async send(intent) {
-      if (intent.id.endsWith(":ack")) return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"early-ack"};
-      await checkpoint();
-    }
-  }], run: async (options, turn, observe) => {
-    if (options.replyReview) return result("crash-reply-review", "", {accepted:true,text:turn.message,reason:"Fixture approved"});
-    if (options.role === "router") {
-      if (turn.objective.startsWith("The attached work")) {
-        if (stage === "reviewed") await checkpoint();
-        return result("router", "", { action:"reply", text:"Saved result" });
-      }
-      return result("router", "", {action:"work", title:"Original task", instruction:"Verify exact condition"});
-    }
-    if (options.role === "work") {
-      observe?.({type:"system",subtype:"init",session_id:"sdk-original-work"});
-      if (stage === "running") await checkpoint();
-      return result("sdk-original-work", stage.startsWith("delivery-") ? "Saved result" : "Saved Work result");
-    }
-    if (stage === "returned") await checkpoint();
-    return result("before-exit-review", "", {accepted:true, ...(stage.startsWith("delivery-") && {finalApproved:true}), reason:"Verified"});
-  }});
+      appendFileSync(join(dataDir,"provider-calls.txt"),intent.text+"\\n");
+      if (stage === "delivery-started" || stage === "delivery-receipt-before-resume") return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"pending",providerId:"accepted-before-crash"};
+      return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:stage==="decision-before-persist"?"confirmed-before-crash":"unexpected-before-restart"};
+    }, async status(receipt) { if(stage === "delivery-started" || stage === "delivery-receipt-before-resume") await checkpoint();return receipt; }
+  }]});
   if (stage === "delivery-not-started") {
     const send = service.channels.send.bind(service.channels);
-    service.channels.send = async intent => intent.id.endsWith(":ack") ? send(intent) : checkpoint();
+    service.channels.send = async intent => intent.text === "Verified result 42" ? checkpoint() : send(intent);
+  }
+  if(stage === "decision-before-persist"){
+    const record=service.ledger.record.bind(service.ledger);
+    service.ledger.record=(taskId,event)=>{
+      if(event.kind==="work-complete"){
+        console.log("checkpoint");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);
+      }
+      return record(taskId,event);
+    };
   }
   service.channels.receive({channel:"fixture",conversationId:"room",messageId:"original",senderId:"user",
-    text:"Start",kind:"message",revision:"1",occurredAt:Date.now()});
+    text:"Calculate and send the result",kind:"message",revision:"1",occurredAt:Date.now()});
 `;
 
-async function waitUntil(check: () => boolean, message: string) {
-  // Runner startup can exceed 5s under CI load; exit as soon as the real checkpoint arrives.
-  const deadline = performance.now() + 15_000;
+async function waitUntil(check: () => boolean, message: string, waitMs=30000) {
+  const deadline = performance.now() + waitMs;
   while (performance.now() < deadline) {
     if (check()) return;
     await sleep(50);
   }
   assert.fail(message);
-}
-
-async function exitAt(stage: string, dataDir: string) {
-  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", crashWorker, stage, dataDir]);
-  const exit = once(child, "exit");
-  let observed = "";
-  child.stdout.on("data", chunk => observed += chunk);
-  child.stderr.on("data", chunk => observed += chunk);
-  try {
-    await waitUntil(() => observed.includes("checkpoint") || child.exitCode !== null, "Host never reached its checkpoint");
-    assert.match(observed, /checkpoint/);
-  } finally {
-    child.kill("SIGKILL");
-    await exit;
-  }
 }
 
 test("service restart does not turn an open settlement into unknown-effect", async t => {
@@ -97,90 +78,99 @@ test("service restart does not turn an open settlement into unknown-effect", asy
   }
 });
 
-for (const stage of ["running", "returned", "reviewed", "delivery-not-started", "delivery-started"]) {
-  test(`Host restart preserves ${stage} Work without repeating completed or uncertain effects`, async t => {
-    const dataDir = await mkdtemp(join(tmpdir(), "cc-work-restart-"));
-    t.after(() => rm(dataDir, { recursive:true,force:true }));
-    await exitAt(stage, dataDir);
-    const before = new TaskLedger(join(dataDir, "tasks.sqlite"));
-    const [original] = before.tasks();
-    assert.equal(original.sessions.work, "sdk-original-work");
-    assert.equal(original.phase, "running");
-    assert.equal(original.review?.accepted, ["reviewed", "delivery-not-started", "delivery-started"].includes(stage) ? true : undefined);
-    if (stage === "delivery-not-started" || stage === "delivery-started")
-      assert.equal(original.review?.finalApproved, true);
-    before.close();
-
-    const calls: string[] = [];
-    let resume: string | undefined;
-    let sends = 0;
-    const sentTexts:string[] = [];
-    const service = await startService({ dataDir, workspace:join(dataDir,"workspace"), adapters:[{
-      id:"fixture", async send(intent) {
-        sends++;
-        sentTexts.push(intent.text);
-        return { id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"unexpected-send" };
+for (const stage of ["running", "returned", "reviewed", "delivery-not-started", "delivery-started", "delivery-receipt-before-resume", "decision-before-persist"] as const) {
+  test(`Host restart preserves ${stage} Lead without repeating completed or uncertain effects`, {timeout:90000}, async t => {
+    let afterCrash=false, calculationCalls=0, reviews=0, confirmations=0, resumed=false;
+    const reached=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+    const final="Verified result 42", finding="The signed evidence confirms 42.";
+    let marker="";
+    const f=await fixture(t,(req,i)=>{
+      const system=JSON.stringify(req.system),all=JSON.stringify(req.messages),last=JSON.stringify(req.messages.at(-1));
+      const publication=preparedRouterSend(req,"toolu_restart_pub_"+i);if(publication)return publication;
+      if(last.includes("toolu_restart_pub_")&&!last.includes("<turn>"))return {type:"tool_use",id:"toolu_restart_idle_"+i,name:"StructuredOutput",input:{action:"ignore"}};
+      if(last.includes("Structured output provided successfully")&&!last.includes("<turn>"))return {type:"text",text:"Recorded."};
+      if(system.includes("independent team member")) {
+        assert.equal(stage,"reviewed");assert.ok(!afterCrash,"Do not redo the original independent check");
+        if(all.includes("toolu_restart_finding"))return {type:"text",text:"Finding returned"};
+        const to=system.match(/assigned only to (cc-[a-z0-9-]+)/)?.[1];assert.ok(to);reviews++;
+        return {type:"tool_use",id:"toolu_restart_finding",name:"SendMessage",input:{to,message:finding,summary:"Independent verification"}};
       }
-    }], run:withReplyReview(async (options, turn) => {
-      const result = (sessionId: string, text = "", output?: unknown) => ({sessionId,text,output,durationMs:0});
-      if (options.role === "work" && options.readOnlyProgress) {
-        assert.equal(stage, "running");
-        assert.equal(options.resume, "sdk-original-work");
-        assert.equal(JSON.parse(turn.message).reason, "unknown-effect");
-        assert.equal(turn.task, original.id);
-        calls.push("lead-patrol");
-        return result("sdk-original-work", "", {action:"ignore"});
+      if(req.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")) {
+        const send=(id:string)=>({type:"tool_use",id,name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:final,route:"room",replyTo:"original",disposition:{action:"reply"},final:true})}});
+        if(!all.includes("toolu_restart_calculate")) {
+          assert.ok(!afterCrash,"Do not repeat completed calculation");calculationCalls++;
+          const script="require('node:fs').appendFileSync("+JSON.stringify(marker)+",'42\\n');console.log(42)";
+          return {type:"tool_use",id:"toolu_restart_calculate",name:"Bash",input:{command:"node -e "+JSON.stringify(script),description:"Perform original durable calculation"}};
+        }
+        if(afterCrash){
+          resumed=true;
+          if(stage==="reviewed")assert.match(all,/The signed evidence confirms 42/);
+          if(!all.includes("toolu_restart_recovered"))return send("toolu_restart_recovered");
+          assert.match(all,stage==="decision-before-persist"?/confirmed-before-crash/:/confirmed-after-restart/);return {type:"tool_use",id:"toolu_restart_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:final}}};
+        }
+        if(stage==="running") {reached.resolve();return {type:"text",text:"Host was interrupted before result",wait:release.promise};}
+        if(stage==="reviewed"){
+          if(!all.includes("toolu_restart_review")) {
+            const prefix=system.match(/cc-member-[a-f0-9-]+-/)![0];return {type:"tool_use",id:"toolu_restart_review",name:"SendMessage",input:{to:prefix+"goal-review",message:"Independently verify the calculation 42",summary:"Check evidence"}};
+          }
+          if(!all.includes(finding))return {type:"text",text:"Continue the check while original review returns"};
+          reached.resolve();return {type:"text",text:"Host was interrupted after review",wait:release.promise};
+        }
+        if(stage==="returned"){
+          if(!all.includes("toolu_restart_premature"))return {type:"tool_use",id:"toolu_restart_premature",name:"StructuredOutput",input:{decision:{kind:"complete",reason:final}}};
+          reached.resolve();return {type:"text",text:"Host was interrupted after saving result",wait:release.promise};
+        }
+        if(stage==="decision-before-persist"&&all.includes("toolu_restart_final")){assert.match(last,/confirmed-before-crash/);return {type:"tool_use",id:"toolu_restart_initial_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:final}}};}
+        return send("toolu_restart_final");
       }
-      if (options.role === "work") {
-        calls.push("work");
-        resume = options.resume;
-        assert.match(turn.evidence?.join("\n") ?? "", /unknown-effect/);
-        return result("sdk-original-work", "Resumed from verified state");
-      }
-      if ((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The fixture internal result is fully verified."});
-      if ((options.role === "review" || options.role === "goal-review")) {
-        calls.push("review");
-        assert.equal(turn.message, "Start");
-        assert.ok(!turn.evidence?.some(e=>e.includes("Assigned Work instruction:")));
-        return result("after-restart-review", "", {accepted:true,reason:"Verified internal result, pending ending decision"});
-      }
-      if (turn.objective.startsWith("The attached work")) {
-        calls.push("deliver");
-        return result("router", "", stage === "delivery-not-started"
-          ? {action:"reply",text:"One verified result"} : {action:"close",instruction:"Internal result verified"});
-      }
-      if (turn.message === "Continue original") {
-        return result("router", "", {action:"work",taskId:original.id,instruction:"Inspect prior effects before next step"});
-      }
-      return result("router", "", {action:"ignore"});
-    })});
-    try {
-      if (stage === "running") {
-        assert.equal(service.ledger.task(original.id)?.interruption?.reason, "unknown-effect");
-        await waitUntil(() => calls.includes("lead-patrol"), "The original Lead did not inspect the restart notice");
-        assert.deepEqual(calls, ["lead-patrol"]);
-        assert.equal(sends, 0);
-        service.channels.receive({channel:"fixture",conversationId:"room",messageId:"next",replyTo:"original",
-          senderId:"user",text:"Continue original",kind:"message",revision:"1",occurredAt:Date.now()});
-      }
-      if (stage === "delivery-started") {
-        await service.app.reconcileDeliveries();
-        await service.app.waitForWork();
-        assert.deepEqual(calls, []);
-        assert.equal(service.ledger.task(original.id)?.phase, "running");
-        assert.equal(service.ledger.receipt(original.work!.eventId + ":delivery")?.outcome, "unknown");
-      } else {
-        const phase = stage === "delivery-not-started" ? "delivered" : "closed";
-        await waitUntil(() => service.ledger.task(original.id)?.phase === phase, "The task stalled after host restart");
-        assert.deepEqual(calls, stage === "running" ? ["lead-patrol","work","review","deliver"]
-          : stage === "returned" ? ["review","deliver"] : stage === "delivery-not-started" ? [] : ["deliver"]);
-        assert.equal(service.ledger.task(original.id)?.sessions.work, "sdk-original-work");
-        assert.equal(resume, stage === "running" ? "sdk-original-work" : undefined);
-      }
-      assert.equal(sends, stage === "delivery-not-started" ? 1 : 0);
-      if (stage === "delivery-not-started") assert.deepEqual(sentTexts, ["Saved result"]);
-    } finally {
-      await service.close();
+      if(system.includes("You are Goal Review")||system.includes("You are the independent Thread reviewer"))assert.fail("No automatic Review decisions");
+      return {type:"tool_use",id:"toolu_restart_route_"+i,name:"StructuredOutput",input:{action:"lead",title:"Original task",instruction:"Calculate once and send the final result",resultDelivery:"text"}};
+    });
+    marker=join(f.dataDir,"calculation.txt");
+    const child=spawn(process.execPath,["--disable-warning=ExperimentalWarning","--input-type=module","-e",crashWorker,stage,f.dataDir,f.workspace,f.model],{env:f.env});
+    const exit=once(child,"exit");let observed="";
+    child.stdout.on("data",x=>observed+=x);child.stderr.on("data",x=>observed+=x);
+    try{
+      if(stage.startsWith("delivery-")||stage==="decision-before-persist")await waitUntil(()=>observed.includes("checkpoint")||child.exitCode!==null,"Host never reached adapter checkpoint");
+      else await Promise.race([reached.promise,exit.then(()=>assert.fail("Host exited before model checkpoint: "+observed)),sleep(30000).then(()=>assert.fail("Host never reached model checkpoint: "+observed))]);
+      if(stage.startsWith("delivery-")||stage==="decision-before-persist")assert.match(observed,/checkpoint/);
+      assert.ok(existsSync(marker));assert.equal(readFileSync(marker,"utf8").trim(),"42");
+    }finally{afterCrash=true;child.kill("SIGKILL");await exit;release.resolve();}
+    const before=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+    const original=before.tasks()[0]!;assert.ok(original?.sessions.lead);assert.equal(original.phase,"running");
+    const originalRound=original.settlement?.roundId;assert.ok(originalRound);
+    if(stage==="returned")assert.equal(original.work?.result,final);
+    if(stage==="decision-before-persist"){assert.equal(original.settlement?.decision?.kind,"complete");assert.equal(original.work,undefined);assert.equal(before.receipt(originalRound+":delivery")?.outcome,"sent");}
+    if(stage.startsWith("delivery-")){
+      const intent=before.receipt(originalRound+":delivery");assert.equal(intent?.outcome,"unknown");
+      const stored=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+      try {const receipt=stored.receipt(originalRound+":delivery");
+        if(stage==="delivery-not-started")assert.equal(receipt,undefined,"ledger intent is durable, channel reservation did not occur");
+        else {assert.equal(receipt?.state,"pending");assert.equal(receipt?.providerId,"accepted-before-crash");}
+      }finally{stored.close();}
     }
+    before.close();
+    const sent:string[]=[];
+    const adapter:import("../src/channels/types.ts").ChannelAdapter={id:"fixture",async send(intent){sent.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"confirmed-after-restart"};},async status(r){confirmations++;assert.equal(r.providerId,"accepted-before-crash");return {...r,state:"sent",messageId:"confirmed-after-restart"};}};
+    if(stage==="delivery-receipt-before-resume"){
+      const {ChannelGateway}=await import("../src/channels/index.ts");const {CCApplication}=await import("../src/application.ts");
+      const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+      const app=new CCApplication({...f,ledger,channels:new ChannelGateway({store,adapters:[adapter]})});
+      try{await app.reconcileDeliveries();assert.equal(ledger.receipt(originalRound+":delivery")?.outcome,"sent");assert.equal(ledger.task(original.id)?.phase,"running");assert.ok(!ledger.task(original.id)?.settlement?.decision);}
+      finally{await app.close();store.close();ledger.close();}
+    }
+    const service=await startService({...f,adapters:[adapter]});
+    try{
+      try{await waitUntil(()=>service.ledger.task(original.id)?.phase==="delivered","Task did not deliver after host restart",30000);}catch(error){assert.fail(JSON.stringify({task:service.ledger.task(original.id),sent,calculationCalls,resumed,confirmations,prior:original,receipt:service.channels.store.receipt(originalRound+":delivery"),requests:f.requests.slice(-6).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,900))}));}
+      await service.app.waitForWork();const done=service.ledger.task(original.id)!;
+      assert.equal(done.sessions.lead,original.sessions.lead);assert.equal(done.settlement?.decision?.kind,"complete");
+      assert.equal(service.ledger.events(original.id).filter(e=>e.kind==="start").length,1);
+      assert.equal(service.ledger.events(original.id).filter(e=>e.kind==="work-complete").length,1);
+      assert.equal(done.interruption,undefined);assert.equal(calculationCalls,1);assert.equal((await readFile(marker,"utf8")).trim(),"42");
+      assert.equal(reviews,stage==="reviewed"?1:0);
+      const previous=existsSync(join(f.dataDir,"provider-calls.txt"))?(await readFile(join(f.dataDir,"provider-calls.txt"),"utf8")).trim().split("\n"):[];
+      assert.deepEqual([...previous,...sent],[final]);assert.equal(service.ledger.receipt(done.delivery!.receiptId)?.messageId,stage==="decision-before-persist"?"confirmed-before-crash":"confirmed-after-restart");
+      assert.ok(resumed||stage==="decision-before-persist","the original Lead returns its decision after restart unless already recorded");if(stage==="delivery-started"||stage==="delivery-receipt-before-resume")assert.ok(confirmations>0);
+    } finally {await service.close();}
   });
 }

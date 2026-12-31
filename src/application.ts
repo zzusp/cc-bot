@@ -4374,20 +4374,23 @@ export class CCApplication {
           this.#inFlight.has(task.id)) continue;
       const alreadySent = this.ledger.finalReceiptsForWork(s.roundId)
         .find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(task, receipt));
-      if (alreadySent) {
-        // The channel receipt is authoritative even after a process restart.
-        // Close directly instead of replaying the Lead settlement turn.
-        this.ledger.finishGoalReviewedDelivery(task.id, s.roundId, alreadySent.id);
+      if (alreadySent && s.decision?.kind === "complete" &&
+          this.ledger.finishGoalReviewedDelivery(task.id, s.roundId, alreadySent.id)) {
+        // The recorded decision and confirmed receipt already fulfill the task.
         continue;
       }
-      if (!this.#options.run && !s.decision && !s.pending && task.sessions.lead &&
+      // A provider may confirm before the interrupted Lead returned its result.
+      // Keep that receipt, and let the original Lead resume and decide without resending.
+      const terminalDecision = s.decision && ["complete","close","quiet_close"].includes(s.decision.kind);
+      if (!this.#options.run && (!s.decision || terminalDecision) && !s.pending && task.sessions.lead &&
           task.work?.eventId !== s.roundId) {
-        // The process stopped while the original Lead was still executing.
-        // Continue the actual task with its native tools and channel gateway,
-        // not a read-only settlement check or a second assignment.
+        // The process stopped before persisting the Lead result, possibly after
+        // its terminal decision and final channel receipt were already recorded.
+        // Resume the same session and round rather than rerun or claim a new task.
         void this.#startWork(task, "Continue the interrupted original task from its existing session and saved facts.",
           undefined, undefined, "execution-recovery:"+s.roundId, undefined, undefined, [], undefined, undefined,
-          ["The previous execution was interrupted before it returned a decision. Continue the unfinished objective using the original Lead, task workspace and actual recorded receipts. Do not repeat confirmed outbound effects."],
+          [terminalDecision ? "The previous execution recorded its final decision but stopped before saving the result: " + JSON.stringify(s.decision) + ". Recover that result from the original session; do not repeat the completed work or a confirmed send." :
+            "The previous execution was interrupted before it returned a decision. Continue the unfinished objective using the original Lead, task workspace and actual recorded receipts. Do not repeat confirmed outbound effects."],
           undefined, undefined, s.roundId);
         continue;
       }
@@ -4597,7 +4600,9 @@ export class CCApplication {
         : this.ledger.task(task.id) ?? ("phase" in task ? task : undefined);
       if (!current) return;
       if (recoverRound && (current.phase !== "running" || current.settlement?.roundId !== recoverRound ||
-          current.settlement.state !== "open" || current.followUp || current.interruption || current.settlement.decision)) return;
+          current.settlement.state !== "open" || current.followUp || current.interruption ||
+          (current.settlement.decision && (current.work?.eventId === recoverRound ||
+            !["complete","close","quiet_close"].includes(current.settlement.decision.kind))))) return;
       if (!due && !recoverRound) {
         if (current.phase === "closed" && current.closure?.eventId !== task.closure?.eventId) return;
         if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
@@ -4687,7 +4692,10 @@ export class CCApplication {
               const target=this.#leadDestination(latest,route);
               if (target && this.channels.isReceiveOnly(target.source.channel)) return;
               if (!target) throw new RoleRunError("unavailable-reply-destination");
-              if (!this.ledger.receipt(operation) && !this.channels.store.receipt(operation)) {
+              // The ledger records intent before ChannelGateway reserves the operation.
+              // If the host stopped between those writes, no provider send began.
+              const recordedIntent = this.ledger.receipt(operation);
+              if (!this.channels.store.receipt(operation) && (!recordedIntent || recordedIntent.outcome === "unknown")) {
                 const file=approval.artifact && await this.#artifact(task.id,approval.artifact);
                 if (!file && (approval.artifact || approval.final && latest.resultDelivery?.kind === "artifact")) throw new RoleRunError("approved-artifact-unavailable");
                 const replyTo=approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
