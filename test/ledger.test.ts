@@ -763,4 +763,9 @@ test("direct final receipt survives legacy result anchor advancing to its own ou
   assert.equal(ledger.task("echo-anchor")?.phase,"delivered");
   assert.equal(ledger.task("echo-anchor")?.delivery?.receiptId,"round:delivery");
   assert.equal(ledger.task("echo-anchor")?.review,undefined);
+  ledger.record("echo-anchor",{kind:"resume",id:"inbox-recovery:echo-anchor"});
+  assert.equal(ledger.task("echo-anchor")?.phase,"queued");
+  ledger.record("echo-anchor",{kind:"delivered",receiptId:"round:delivery"});
+  assert.equal(ledger.task("echo-anchor")?.phase,"delivered");
+  assert.equal(ledger.task("echo-anchor")?.settlement?.decision?.kind,"complete");
 });

@@ -1273,7 +1273,11 @@ export class TaskLedger {
         return;
       case "delivered": {
         const receipt = this.#sentReceipt(task, event.receiptId, "reply");
-        if (!task.work || task.phase !== "running" || task.candidateEventId !== task.work.eventId) {
+        // Compatibility: a legacy inbox recovery could reopen a delivered task
+        // without starting any new work. Restore only its exact recorded receipt.
+        const legacyRecovery = task.phase === "queued" && this.events(task.id).at(-1)?.id === "inbox-recovery:" + task.id &&
+          this.events(task.id).some(prior=>prior.kind === "delivered" && prior.receiptId === event.receiptId || prior.kind === "settlement" && prior.value.roundId === receipt.workEventId && prior.value.decision?.kind === "complete");
+        if (!task.work || !legacyRecovery && (task.phase !== "running" || task.candidateEventId !== task.work.eventId)) {
           throw new Error("There is no work result ready for delivery");
         }
         if (!receipt.final || !receipt.workEventId) throw new Error("No confirmed delivery for this work result");
@@ -1282,6 +1286,10 @@ export class TaskLedger {
         // Its explicit workEventId, not the later persistence timestamp, identifies the round.
         if (receipt.workEventId !== task.work.eventId) {
           throw new Error("Receipt belongs to an earlier work result");
+        }
+        if (legacyRecovery) {
+          const prior = this.events(task.id).findLast(item=>item.kind === "settlement" && item.value.roundId === receipt.workEventId && item.value.decision?.kind === "complete");
+          if (prior?.kind === "settlement") task.settlement={...prior.value,state:"passed",claimed:undefined,rejection:undefined};
         }
         delete task.candidateEventId;
         task.phase = "delivered";

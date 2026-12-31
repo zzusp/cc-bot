@@ -1170,11 +1170,25 @@ export class CCApplication {
     // transcript while the Router never committed the handoff; that must be
     // visible to the same recovery loop, not left as a red inbox row forever.
     for (const taskId of this.channels.store.failedTaskIds()) {
-      const task = this.ledger.task(taskId);
+      let task = this.ledger.task(taskId);
       if (!task) continue;
-      if (task.phase === "closed" || task.phase === "delivered")
-        this.ledger.record(taskId, { id: "inbox-recovery:" + taskId, kind: "resume" });
+      // A previous version reopened already delivered tasks merely because an
+      // inbound handoff had failed. Restore the recorded delivery, not the work.
+      if (task.phase === "queued" && this.ledger.events(taskId).at(-1)?.id === "inbox-recovery:" + taskId) {
+        const prior = this.ledger.events(taskId).findLast(event => event.kind === "delivered");
+        const confirmed = task.work && this.ledger.finalReceiptsForWork(task.work.eventId).find(receipt=>receipt.outcome === "sent" && deliveryFulfillsRequest(task!,receipt));
+        if (prior?.kind === "delivered" && confirmed?.id === prior.receiptId) task = this.ledger.record(taskId,{kind:"delivered",receiptId:prior.receiptId});
+        else if (confirmed && this.ledger.events(taskId).some(event=>event.kind === "settlement" && event.value.roundId === confirmed.workEventId && event.value.decision?.kind === "complete")) task=this.ledger.record(taskId,{kind:"delivered",receiptId:confirmed.id});
+      }
       const count = this.channels.store.requeueFailedForTask(taskId);
+      // A confirmed reply already answers this exact source. Never resume its
+      // terminal task just to clear the stale failed inbox marker.
+      if (task.phase === "delivered" && task.delivery) {
+        const receipt = this.ledger.receipt(task.delivery.receiptId);
+        const source = receipt?.source;
+        const entry = source && this.channels.store.message(source.channel,source.conversationId,source.messageId,true);
+        if (entry) this.channels.acknowledge([entry.sequence]);
+      }
       if (count) this.#event("inbox.recovery", "Requeued failed inbound messages for the original task", "router", taskId,
         undefined, { state: "completed", traceId: "inbox-recovery:" + taskId });
     }
