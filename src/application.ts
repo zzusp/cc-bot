@@ -1,3 +1,5 @@
+import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 import type { RouterReplyRecovery } from "./channels/store.ts";
 import { parseSettlement, settlementGuide, settlementSchema } from "./ledger/settlement.ts";
 import { replyTimeLabel } from "./reply-time.ts";
@@ -459,11 +461,11 @@ const replyJudgment = "Read the current message, cited context, recent channel c
 export const dispatchGuide = [
   "Treat the latest explicit assignment, owner, recipient, correction or communication preference established by the current exchange as the current decision. When it conflicts with an earlier plan or another participant's suggestion, supersede the stale plan instead of repeating it. Before sending, integrate the related current inputs and decide whether the message is addressed to this Bot and whether it adds a new fact, decision, blocker or action for its audience; if it is merely channel chatter or adds nothing new, ignore it. In the same channel and round, combine consecutive related inputs and organize the same conclusion into one natural message rather than replying one by one. Split messages only when the information or action is genuinely different, and do not echo the same conclusion to both a person and the group. Adjust frequency, detail and response style to the conversation without turning that adjustment itself into another redundant message.",
   replyJudgment, messageQualityGuide, focusedReplyGuide, userAuthorizationGuide, roundContinuityGuide,
-  "Own your outward reply. In the StructuredOutput call for every fresh reply, including a one-sentence reply, explicitly output outline before text. Put the supported conclusion and other relevant fields in outline; omit only inapplicable keys, not the outline object. Then compose text from those fields and return the final decision directly. Example: {\"action\":\"reply\",\"outline\":{\"conclusion\":\"Two of three checks passed\"},\"text\":\"三项检查已通过两项。\"} Forward Lead’s reviewed wording unchanged.",
+  "Own your outward reply. In the StructuredOutput call for every fresh reply, including a one-sentence reply, explicitly output outline before text. Put the supported conclusion and other relevant fields in outline; omit only inapplicable keys, not the outline object. Then compose text from those fields and return the final decision directly. Example: {\"action\":\"reply\",\"outline\":{\"conclusion\":\"Two of three checks passed\"},\"text\":\"三项检查已通过两项。\"} Do not send Lead task replies on its behalf.",
   "Use the current message, authorized conversation history, task records, relevant memory, verified contacts and receipts as needed. Distinguish a new request, a continuation and a progress question from context. Reuse what is already known; ask only for a decision-changing fact you cannot obtain.",
   "Before selecting work, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not select work without taskId merely because no candidate was found or because the wording is imperative. Select work without taskId only for a genuinely independent objective stated by the requester, or when an authorized scheduled instruction asks the Bot to select its own goal. For a scheduled decision, use taskId to continue an existing task rather than starting a second one. The service executes that decision and does not infer task creation.",
   "Choose one owner per message. For ordinary ready-to-send communication use reply; replyRecipient {name,channelId} lets Contact resolve a named private recipient. Do not create a task merely to transmit a message. Answer directly when the facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign a new Lead for an independent goal. Pass the outcome, facts and authorized scope, not steps. An optional acknowledgment is not the answer.",
-  "Deliver the approved Lead draft unchanged to its authorized destination. A native Lead request to send an outward message is already the send instruction: do not route it through content Review, Goal Review or another approval gate, and do not wait for review before calling the existing ChannelGateway. Send once through the channel gateway, then reply to Lead with the actual result: sent with message ID, failed with reason, or still pending. Distinguish assignment delivery, receipt of a draft, and confirmed outward delivery. A rejected handoff was not sent; a missing receipt alone does not establish channel submission. If something fails or is uncertain, check the first missing confirmation. Keep the original task and authorized recipient; do not resend blindly, switch channels or repeat completed work.",
+  "Lead sends its own outward task messages directly through ChannelGateway. Router routes incoming messages and may send its own direct answers, but must not forward Lead messages, send for Lead or wait for delivery on Lead’s behalf. No outward content or receipt is synchronised to Router.",
   "For an explicit request to execute now, select work with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Select work with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
   "When the current input provides a native inquiry route for task_progress or task_verify, or an available native steer route to an active Lead, decide from the conversation and use the selected route within this routing turn. Otherwise return a structured routing decision first; do not guess a Lead address.",
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
@@ -473,7 +475,7 @@ export const dispatchGuide = [
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
-const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the Router handoff. The route tells Router where it goes; disposition.action tells Router whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. By default replyTo is the current message being answered; when several messages are involved, choose one exact messageId in the destination conversation as replyTo. Reconstruct the dialogue relation from the current message's sender, explicit recipient or @mention, reply chain and wording together: do not carry a stale name, salutation or audience from an earlier Bot reply into the new draft. A person mentioned inside the current message may be the person being addressed rather than the message author, so use the wording and reply relation to distinguish those roles; if the addressee is not clear, omit the greeting and mentions instead of guessing, while keeping the replyTo on the current message. Set mentions only to the exact provider IDs of people whose messages this reply addresses; omit it otherwise. Never derive replyTo or mentions from the task's first message, the quoted sender, or the overall owner. The channel reports failure or uncertainty without switching destinations.";
+const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the ChannelGateway request. The route tells ChannelGateway where it goes; disposition.action tells ChannelGateway whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. By default replyTo is the current message being answered; when several messages are involved, choose one exact messageId in the destination conversation as replyTo. Reconstruct the dialogue relation from the current message's sender, explicit recipient or @mention, reply chain and wording together: do not carry a stale name, salutation or audience from an earlier Bot reply into the new draft. A person mentioned inside the current message may be the person being addressed rather than the message author, so use the wording and reply relation to distinguish those roles; if the addressee is not clear, omit the greeting and mentions instead of guessing, while keeping the replyTo on the current message. Set mentions only to the exact provider IDs of people whose messages this reply addresses; omit it otherwise. Never derive replyTo or mentions from the task's first message, the quoted sender, or the overall owner. The channel reports failure or uncertainty without switching destinations.";
 function approvedArtifact(declared?: WorkArtifact, reviewed?: WorkArtifact) {
   return declared && reviewed?.name===declared.name && reviewed.kind===declared.kind ? declared : undefined;
 }
@@ -485,13 +487,13 @@ const scopedSamples = "When the request explicitly supplies sample data for a bo
 const diagnosisGuide = "Trace an observed error upstream when asked for cause. Reuse evidence and pursue different available checks. If a gap remains, say what input is missing, why it matters, and whether the check was unattempted, empty or unavailable.";
 const blockedStageUpdateGuide = "When further progress is blocked and the current stage has reached a material conclusion, proactively notify the task responsible person, or the original requester if no separate owner was appointed. Briefly share the established conclusion, blocker and next step or next check. A request to the person who can resolve the blocker is separate from this update. Asking for help while the investigation is still in progress is not itself a stage conclusion. Do not repeat an unchanged update.";
 const workGuide = [
-  "Use the latest explicit ownership, division of work, correction and communication preference established by the conversation as the current task direction. If a later message changes who should repair, coordinate or accept the result, replace the earlier plan in your working judgment and do not repeat the superseded assignment. Before sending any progress or coordination message, integrate the current round and ask whether it contributes a new finding, decision, blocker or concrete action for that recipient. In the same channel and round, organize the same conclusion into one natural message. Split messages only when the information or action is genuinely different. Adjust frequency, detail and response style to the conversation without turning that adjustment itself into another redundant message. Thread-local work comes first: read the supplied memory/event indexes, inspect the task ledger and use the tools already available in this Thread before asking Router to investigate. Router is for routing or outward delivery, not a substitute investigator for work the current Thread can do.",
+  "Use the latest explicit ownership, division of work, correction and communication preference established by the conversation as the current task direction. If a later message changes who should repair, coordinate or accept the result, replace the earlier plan in your working judgment and do not repeat the superseded assignment. Before sending any progress or coordination message, integrate the current round and ask whether it contributes a new finding, decision, blocker or concrete action for that recipient. In the same channel and round, organize the same conclusion into one natural message. Split messages only when the information or action is genuinely different. Adjust frequency, detail and response style to the conversation without turning that adjustment itself into another redundant message. Thread-local work comes first: read the supplied memory/event indexes, inspect the task ledger and use the tools already available in this Thread before asking Router to investigate. Router is for routing, not a substitute investigator for work the current Thread can do.",
   "After analyzing the work in the current round, first update the current task record when the evidence changed its state, blocker, completed items, owner or next step. This private task update is independent of outward communication. " + blockedStageUpdateGuide + " Otherwise use your judgment about useful updates, honoring requested or promised updates, new actionable needs and final delivery.",
   "You own the task from the current request through a verified outcome. Decide what to advance now and what genuinely needs to wait. For complex or multi-person collaboration, keep TODOs in the available SDK task tools or TASK.md when useful: unresolved dependencies, who owes what, the original business requester and feedback still owed, and what to do when a reply arrives. Update them as facts change; choose the level of detail yourself.",
   "Ground your decisions in what is available in this session: configured tools and skills, task history, authorized evidence, and teammates. Use the runtime index only when you need to locate information. A limit of one tool or route does not establish that other authorized routes are unavailable; verify before declaring a blocker.",
   "If a route does not work, treat that route as failed rather than treating the objective as blocked: use the error and current evidence to choose another permitted route, source, installer, mirror, local cache or host capability, and continue from the original goal. For installation or configuration work, one failed download or package source is not by itself a blocker; first try the other available ways to obtain and verify the same artifact, and verify whether the target host or user environment is reachable. If the task requires persistence across process, Pod or image updates, inspect existing software first and use the configured persistent tool volume and its environment manifest; never treat a package installed only in the container writable layer or the current process PATH as a durable result. Reuse what is already verified. When only someone else can remove the blocker, ask the person who can act for the smallest missing input and retain responsibility for continuing. Never make the current Lead, Work Thread or Router itself the assignee of a wait; a self-wait is not an external dependency. Continue the work or record the real missing external owner.",
   "Use the channel's latest message lifecycle when reasoning: a participant recall removes the earlier text from current facts, and a participant edit makes the latest revision authoritative. Do not carry recalled or superseded content into the task. For a Bot correction, locate the original through the recorded delivery receipt and channel history even when the reply quote no longer resolves; after a confirmed self-recall, keep the old receipt marked recalled before deciding whether to resend.",
-  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly to Router. A native SendMessage to Router is an internal session handoff, not itself proof of channel delivery. When the Lead intentionally asks Router to send an outward message, create a Track todo first, send the exact message through ordinary native SendMessage, and keep the todo open until Router replies with the actual channel result; do not describe an internal handoff as a user-facing send or delivery. Goal Review only returns an independent finding; it does not decide whether the task stops, waits, closes or continues. When you need Goal Review, use native SendMessage to the Goal Review session and receive its direct JSON finding in the same collaboration context. After receiving that finding, decide the next action yourself. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
+  "Verify the result yourself first and keep useful supporting evidence. Send ordinary replies and assistance directly via mcp__channel_gateway__send. Create a Track todo first and finish it only when ChannelGateway returns the actual successful result and message ID. Goal Review only returns an independent finding; it does not decide whether the task stops, waits, closes or continues. When you need Goal Review, use native SendMessage to the Goal Review session and receive its direct JSON finding in the same collaboration context. After receiving that finding, decide the next action yourself. Use specialized Review for authorization or sensitive operations only. Put the requester-facing result above any private evidence markers.",
   "For a query, record scope, response status and useful fields as private evidence. Put only the facts that answer the requester in the outward result. An environment probe is not proof of execution. Distinguish an empty result from an unattempted check. Do not ask the requester to run a command you can run.",
   "Apply relevant memory and record the observed evidence. Keep independently verified lessons during execution, including before task completion.",
   scopedSamples, diagnosisGuide, messageQualityGuide, approvalEvidenceGuide, workArtifactGuide, roundContinuityGuide
@@ -554,7 +556,6 @@ const accountFollowUp = (text: string) =>
   !/[？?]|不(?:要|用|能|许)|(?:吗|么)\s*$|\b(?:can|could|would|don['’]t|do not)\b/iu.test(text);
 
 const intakeWindow = 15;
-const channelAssistanceObservationMs = 30_000;
 const patrolConcurrency = 4;
 const batchObjective =
   "Process this numbered batch of messages from one conversation together, in input order. " +
@@ -582,15 +583,8 @@ type NativeAssistanceHandoff = { resolvedRecipient?:AssistanceTarget; destinatio
 type NativeDispatchOutcome = void | string;
 type NativeDispatch = {operation:string; channelDelivery:boolean; processed:Promise<NativeDispatchOutcome>; submitted:()=>void};
 type NativeReport = { route: string; text: string; replyTo?: string; mentions?: string[]; deliveryTarget?: DeliveryTarget; final?: true; artifact?: WorkArtifact; commitments?: ReplyCommitments; correction?: MessageCorrection };
-// Claude can occasionally copy a UUID handoff reference without its hyphens.
-// Keep the reference owned by the host, but accept that equivalent spelling and
-// rewrite the packet before matching it to the pending native delivery.
-const compactNativeReference = (value: string) => value.replace(/^(lead-dispatch:)([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu,
-  (_, prefix: string, uuid: string) => prefix + uuid.replaceAll("-", "")).toLowerCase();
-const sameNativeReference = (left: string, right: string) =>
-  left === right || compactNativeReference(left) === compactNativeReference(right);
 const commitmentSchema = { type:"object", properties:{ expectedAt:{type:["string","null"]}, checkInAt:{type:["string","null"]} }, additionalProperties:false };
-const commitmentGuide = "A public completion estimate (expectedAt), next progress report (checkInAt), and internal follow-up checkAt are independent. When reporting progress, give a realistic completion estimate or, when unavailable, a next progress-report time. If dependencies change an existing public promise, explain the change and give the new time. In the outward reply and Router handoff include commitments {expectedAt, checkInAt} for any actual new or revised promises using ISO timestamps with timezone; omit unchanged values; use null only to explicitly withdraw that named promise. State the time naturally in the exact reply; never replace a public promise with an internal check.";
+const commitmentGuide = "A public completion estimate (expectedAt), next progress report (checkInAt), and internal follow-up checkAt are independent. When reporting progress, give a realistic completion estimate or, when unavailable, a next progress-report time. If dependencies change an existing public promise, explain the change and give the new time. In the outward ChannelGateway request include commitments {expectedAt, checkInAt} for any actual new or revised promises using ISO timestamps with timezone; omit unchanged values; use null only to explicitly withdraw that named promise. State the time naturally in the exact reply; never replace a public promise with an internal check.";
 function replyCommitments(value:unknown):ReplyCommitments|undefined {
   if (!value || typeof value!=="object") return;
   const result:ReplyCommitments={};
@@ -618,7 +612,7 @@ function reviewFinding(verdict: {accepted?:boolean; reason?:unknown}) {
 }
 
 type PassiveThreadPeer = { verdict?:{to:string;reference:string;sent:()=>void}; bindContext?:(turn:Turn)=>void; reference:string; ready:(onSubmitted?:()=>void, onFailed?:(error?:RoleRunError)=>void)=>void; onReceived:(body:string,sessionId?:string)=>void; waitMs?:number; readyFirst?:boolean };
-type WorkReplyWorkflow = {deliver:{to:string;firstLine:string}};
+type WorkReplyWorkflow = {deliver:{tool:string}};
 type NativeInquiry = {reference:string; bindContext:(turn:Turn)=>void; bindWorkReply?:(workflow:WorkReplyWorkflow)=>void; recipient:string; routerSessionId?:string; ready:(onSubmitted?:()=>void, onFailed?:(error?:RoleRunError)=>void)=>void; received:()=>void; attachments?:readonly string[]; committed?:()=>void; unsentAssignment?:()=>UnsentLeadAssignment|undefined; isRecovery?:boolean; signal:AbortController};
 const handoffQuestionPattern = /^lead-question:((?:router-inquiry|router-scheduled):[a-f0-9-]+)\n/;
 const handoffQuestionGuide = "A native message starting with lead-question is a missing-input request from the original task Lead, not a new task or outward reply. Locate the exact requested item in the original source or the handoff you sent. Reply with native SendMessage to the actual SDK peer that asked, beginning with router-supplement: followed by the exact reference from the lead-question first line and a newline. Give only the requested item, or the concrete reason you cannot retrieve it. Do not replay the task, ask the requester to restate accessible material, or share outside the task. A native review-question is a request from the reviewer of your draft: return the requested original information or where to verify it, not directions on how to review. Use SendMessage to the actual reviewer, with router-supplement: followed by the reference after review-question: on the first line. Never reply to the user for either internal question.";
@@ -682,7 +676,6 @@ export class CCApplication {
   #watchRun?: Promise<void>;
   #router?: ReturnType<typeof openRoleRunner>;
   #routerOpening?: Promise<void>;
-  readonly #routerPeers = new Map<string, () => void>();
   #routerSequence = 0;
   #routerQueued = 0;
   #routerShadow?: RouterShadowState;
@@ -2347,7 +2340,7 @@ export class CCApplication {
         try {
           const reply=await this.#reviewLeadProgressInTurn(task,entry,source,traceId,requestReference(entry),decision.action==="task_verify",incoming);
           if (!this.channels.store.currentControlSource(entry.sequence)) return;
-          await this.#reply(reply.destination,{text:reply.text,replyTo:reply.replyTo,mentions:reply.mentions},operation+":reply",task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,reply.destination),task,false,undefined,reply.commitments);
+          if (!this.channels.store.receipt(operation+":reply")) await this.#reply(reply.destination,{text:reply.text,replyTo:reply.replyTo,mentions:reply.mentions},operation+":reply",task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,reply.destination),task,false,undefined,reply.commitments);
           this.channels.acknowledge([entry.sequence]);
         } catch(error) {if(this.#available() && signal.signal.reason!==unusedNativeInquiry)this.#recordSourceFailure([entry],error,"work");}
       },true);
@@ -3121,14 +3114,21 @@ export class CCApplication {
       config:{purpose:"progress"|"task-reply"|"verification"; schema?:Record<string,unknown>; guidance?:string; incoming?:NativeInquiry; ledgerReminder?:boolean;
         extract:(lead:RoleResult)=>{text:string;route?:string;replyTo?:string;mentions?:string[]}|undefined}) {
     const ref=config.incoming?.reference.slice("router-inquiry:".length) ?? randomUUID();
-    const dispatch=this.#prepareDispatchIntent(task.id,ref,traceId,"lead-dispatch:"+ref);
+    const sourceEntry=this.channels.store.message(source.channel,source.conversationId,source.messageId,true);
+    const replyOperation=sourceEntry ? operationOf(sourceEntry)+":reply" : undefined;
+    const dispatch=this.#prepareDispatchIntent(task.id,ref,traceId,"lead-dispatch:"+ref, async (approval,operation)=>{
+      if (!("route" in approval)) throw new RoleRunError("reply-required");
+      const destination=this.#destination(task,approval.deliveryTarget?.conversationId ?? approval.route,source)?.source ?? this.#leadDestination(task,approval.deliveryTarget?.conversationId ?? approval.route)?.source;
+      if (!destination) throw new RoleRunError("unavailable-reply-destination");
+      await this.#reply(destination,{text:approval.text,replyTo:approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,destination),task,true,undefined,approval.commitments);
+    },replyOperation);
     try {
       const lead=await this.#role("lead",turn,{taskId:task.id,traceId,resume:task.sessions.lead,sessionName:config.incoming?.recipient ?? "cc-progress-lead-"+ref.replaceAll("-",""),workSource:source,
         readOnlyProgress:true,readTaskEvidence:config.purpose==="task-reply",liveVerification:config.purpose!=="task-reply",nativeReplyPeer:true,schema:config.schema,ledgerReminder:config.ledgerReminder,dispatchIntent:dispatch.target,
         ...(config.incoming && {publisher:config.incoming.signal,passivePeer:{bindContext:config.incoming.bindContext,reference:config.incoming.reference,ready:config.incoming.ready,onReceived:config.incoming.received,readyFirst:true}}),
         learnFromReply:config.purpose!=="task-reply",
         guidance:[config.guidance,requesterReplyGuide,commitmentGuide,verifiedMemoryHandoffGuide,
-          "Answer the current question from evidence, checking the actual read-only source when needed. Send the reply directly to Router via native SendMessage to "+dispatch.target.receiver+" with "+dispatch.target.reference+" on the first line, followed by JSON containing text, route or deliveryTarget, optional replyTo, mentions and commitments, disposition:{action:'reply'},final:false. No content review is needed. Return the structured decision separately when requested."].filter(Boolean).join(" ")});
+          "Answer the current question from evidence, checking the actual read-only source when needed. Call mcp__channel_gateway__send with packet JSON containing text, route or deliveryTarget, optional replyTo, mentions and commitments, disposition:{action:'reply'},final:false. No content review is needed. Return the structured decision separately when requested."].filter(Boolean).join(" ")});
       const packet=dispatch.payload();
       if (!packet) {
         const extracted=config.extract(lead);
@@ -3611,7 +3611,7 @@ export class CCApplication {
           (replyReviewed ? this.#leadDestination(task,decision.replyRoute)?.source : undefined));
         if (!target) throw new RoleRunError("unavailable-reply-destination");
         const sameConversation=inConversation(source,target);
-        await this.#reply(target,{text:replyReviewed?decision.text:requesterReadyText(decision.text),outline:decision.outline,
+        if (!this.channels.store.receipt(operation+":reply")) await this.#reply(target,{text:replyReviewed?decision.text:requesterReadyText(decision.text),outline:decision.outline,
           replyTo:decision.replyTo ?? (sameConversation ? source.messageId : target.messageId),mentions:decision.mentions},operation+":reply",sameConversation&&!decision.commitments?undefined:task,false,undefined,traceId,
           undefined,undefined,false,replyReviewed,undefined,!sameConversation,task,false,undefined,decision.commitments);
       }
@@ -3700,7 +3700,7 @@ export class CCApplication {
         ...(request.recipientName?.trim() && {recipientName: request.recipientName.trim()}), ...(owner && {ownerRef}) }
     }, false, replacing);
     if (pending?.outcome !== "unknown") return;
-    this.#event("channel.send", "Channel assistance send requested", "router", task.id, undefined,
+    this.#event("channel.send", "Channel assistance send requested", "lead", task.id, undefined,
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({ id: operation, channel, conversationId,
       text: outgoing,
@@ -4021,15 +4021,15 @@ export class CCApplication {
         objective:"Hand off the already prepared final result; do not redo the underlying work.",
         message:work.result,
         currentFacts:[
-          "The previous Lead turn selected complete, but no final Router handoff or channel receipt was recorded.",
+          "The previous Lead turn selected complete, but no final channel receipt was recorded.",
           "Use the recorded result exactly once. Do not rerun tools, change the result, ask another session to verify it, or resend an existing channel message.",
-          "Send the final result to Router with native SendMessage using the supplied reference and mark final:true. Return the settlement separately after the handoff."
+          "Call mcp__channel_gateway__send with the final result and mark final:true. Return the settlement separately after the actual send result."
         ],
         evidence:["Recorded final destination: " + JSON.stringify(work.resultRequest.deliveryTarget ?? work.resultRequest.source), "Recorded result: " + work.result]
       }, {
         taskId:task.id, traceId, resume:task.sessions.lead, readOnlyProgress:true, ledgerReminder:true,
         settlementRound:workEventId, schema:settlementSchema, dispatchIntent:dispatch.target,
-        guidance:"This is a delivery recovery, not a new task. Use native SendMessage to Router with " + dispatch.target.receiver + " and " + dispatch.target.reference + " on the first line, then JSON {text, route or deliveryTarget, replyTo when known, final:true}. Do not use StructuredOutput as a substitute for the SendMessage handoff."
+        guidance:"This is a delivery recovery, not a new task. Call mcp__channel_gateway__send with packet JSON {text, route or deliveryTarget, replyTo when known, final:true}. Do not use StructuredOutput as a substitute for sending."
       });
       if (dispatch.finalReceived()) {
         await dispatch.done;
@@ -4718,7 +4718,7 @@ export class CCApplication {
           : inputs[0]?.message.text ?? (current.operationGoal ? operationInput?.message.text : undefined) ?? [...priorUpdates].sort((a,b)=>b.sequence-a.sequence)[0]?.message.text ?? original?.message.text ?? task.title;
         const nativeIntent = dispatchIntent?.target;
         if (nativeIntent) nativeIncoming?.bindWorkReply?.({
-          deliver:{to:nativeIntent.receiver,firstLine:nativeIntent.reference}
+          deliver:{tool:"mcp__channel_gateway__send"}
         });
         workResult = await this.#role("lead", {
           objective: current.operationGoal ? "Requested operation outcome: " + current.operationGoal : instruction,
@@ -4752,8 +4752,7 @@ export class CCApplication {
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. Read its question and current task facts, and use TASK.md and the runtime data index for original records as needed. " : "") +
           (inputs.length ? " Recompute from the latest input and effective goal. Earlier waits and no-resend choices are historical. " : "") +
           " Never use Bash, dws or a provider CLI to send an outward task result; those calls bypass the channel gateway and do not create a task delivery receipt. Call the ChannelGateway directly and use its actual result. " +
-          (nativeIntent ? " Send ordinary replies and assistance directly through ChannelGateway using the supplied destination " +
-            nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line, then JSON containing text, route or deliveryTarget, replyTo when known, disposition {action:'reply'} for a reply or {action:'assist',assistance:{recipientName or recipientRef, text,nextStep,expectedReply,checkAt}} for assistance. Mark final:true only for the final result, otherwise final:false. Include commitments for changed promises. Select the audience and exact source message from the original business request and current evidence; an assistance response is not a replacement for the original result destination. When correcting a previously sent Bot message, include correction:{receiptId,replacement} with the exact recorded receipt ID and replacement text; the host recalls that receipt first and sends the replacement only after the channel confirms the recall. If recall is not confirmed, do not send the replacement. This is an outward send, not an internal Router handoff. Do not claim delivery until ChannelGateway returns the actual channel result and message ID. Return the settlement separately. For an official account confirmation, include the private operation checkpoint as operation (stage,nextOwner,nextStep,receiptId,authorization) on the assistance packet, not in text; the Host checks native tool evidence and obtains the authorization verdict before sending the official fields privately. Do not send credentials or private tool output. Keep your collaboration list in context, choose the needed session, send the assignment directly, receive its result, and continue. " : ""),
+          (nativeIntent ? " Call mcp__channel_gateway__send directly with packet (a JSON string) containing text, route or deliveryTarget, replyTo when known, disposition {action:'reply'} for a reply or {action:'assist',assistance:{recipientName or recipientRef, text,nextStep,expectedReply,checkAt}} for assistance. Mark final:true only for the final result, otherwise final:false. Include commitments for changed promises. Select the audience and exact source message from the original business request and current evidence; an assistance response is not a replacement for the original result destination. When correcting a previously sent Bot message, include correction:{receiptId,replacement} with the exact recorded receipt ID and replacement text; the host recalls that receipt first and sends the replacement only after the channel confirms the recall. If recall is not confirmed, do not send the replacement. This is an outward send, not an internal Router handoff. Do not claim delivery until ChannelGateway returns the actual channel result and message ID. Return the settlement separately. For an official account confirmation, include the private operation checkpoint as operation (stage,nextOwner,nextStep,receiptId,authorization) on the assistance packet, not in text; the Host checks native tool evidence and obtains the authorization verdict before sending the official fields privately. Do not send credentials or private tool output. Keep your collaboration list in context, choose the needed session, send the assignment directly, receive its result, and continue. " : ""),
           get workSource() { return responseRequest?.source ?? (inputs[0] && sourceOf(inputs[0])); }, onSupplement: noteProgressRequest, onResult: persistWork, dispatchIntent: nativeIntent,
           ...(!this.#options.run && {sessionName:nativeIncoming?.recipient ?? "cc-lead-"+workEventId.replaceAll("-","")}),
           ...(nativeIncoming && {publisher:nativeIncoming.signal,passivePeer:{
@@ -4790,14 +4789,9 @@ export class CCApplication {
         throw error;
       }
       try {
-        // SendMessage can return just before the separate receiver observes its copy.
-        // Wait for the separate Router receipts, not just the first SDK submission.
+        // Direct channel calls return their provider results before settlement.
         if (dispatchIntent && (workResult.dispatchIntentSubmitted || dispatchIntent.received())) {
           await dispatchIntent.done;
-          const intentId = "lead-intent:" + workEventId;
-          if (dispatchIntent.received() && !this.#recordedEvent(intentId)) this.#event("router.intent.queued",
-            "The resident Router inbox accepted the native intent", "router", task.id, undefined,
-            {traceId,id:intentId,state:"completed"});
         }
         dispatchIntent?.close();
         await dispatchIntent?.delivery();
@@ -4862,7 +4856,7 @@ export class CCApplication {
           } else if (!recorded.settlement || candidateForDelivery && !recorded.followUp &&
               this.ledger.task(task.id)?.review?.finalApproved) {
             // Project a confirmed final result using the same channel operation. The
-            // send already started at Router receipt; quiet close uses its receipt.
+            // send already returned from ChannelGateway; close uses its receipt.
             await dispatchIntent?.finalDelivery();
             await this.#finishWork(this.ledger.task(task.id) ?? recorded, traceId);
           }
@@ -5641,7 +5635,7 @@ export class CCApplication {
     if (task) this.ledger.recordReceipt({
       id: operation, taskId: task.id, source, outcome: "unknown", ...(promisedAt && {promisedAt}), ...(commitments && {commitments}), ...finalReceipt
     });
-    this.#event("channel.send", "Channel send requested", "router", task?.id, undefined,
+    this.#event("channel.send", "Channel send requested", leadAuthor ? "lead" : "router", task?.id, undefined,
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId,
@@ -5664,7 +5658,7 @@ export class CCApplication {
   }
 
   #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(),
-    deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome>) {
+    deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome>, replyOperation?:string) {
     const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean; handled:boolean; approval?:NativeAssistanceHandoff | NativeReport}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: (()=>Promise<void>)[] = [];
     let received=false, finalReceived=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
@@ -5678,7 +5672,7 @@ export class CCApplication {
         const assistance=approval && "disposition" in approval;
         if (assistance) assistanceReceived=false;
         const final=approval && "route" in approval && approval.final;
-        const operation=workEventId+(assistance ? (requests++===0 ? ":assistance" : ":assistance:"+id([text])) : !approval || final ? ":delivery" :
+        const operation=replyOperation ?? workEventId+(assistance ? (requests++===0 ? ":assistance" : ":assistance:"+id([text])) : !approval || final ? ":delivery" :
           reports++ === 0 ? ":round-outcome" : ":round-outcome:"+id([text]));
         const packet={accepted,processed,sent:false,handled:false,approval,dispatch:{operation,channelDelivery:!!approval && !!deliver,processed:processed.promise,submitted:()=>{
           packet.sent=true;
@@ -5695,7 +5689,7 @@ export class CCApplication {
           if (assistance) { assistanceReceived=true; target.assistance={...current.approval as NativeAssistanceHandoff,receiptId:operation}; }
           if (final) target.finalReport=current.approval as NativeReport;
           this.#event("lead.channel.send","Lead invoked ChannelGateway for the outbound message","lead",
-            taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
+            taskId,undefined,{id:"lead-channel:"+operation,state:"completed",traceId});
           if (current.approval && deliver) {
             try {
               await deliver(current.approval,operation);
@@ -5707,11 +5701,6 @@ export class CCApplication {
           } else current.processed.resolve();
           current.accepted.resolve();
         };
-        this.#routerPeers.set(text,()=>{
-          this.#routerPeers.delete(text);
-          packet.sent=true;
-          void processPacket(packet);
-        });
         return packet.dispatch;
       }};
     return {target,payload:()=>[...packets].find(([,packet])=>packet.sent)?.[0],
@@ -5725,7 +5714,7 @@ export class CCApplication {
       delivery:()=>Promise.all(deliveries).then(()=>{}),
       finalDelivery:()=>Promise.all(finalDeliveries.splice(0).map(send=>send())).then(()=>{}),
       close:()=>{for(const [text,{accepted,processed}] of packets){
-        if(this.#routerPeers.delete(text)) processed.resolve();
+        processed.resolve();
         accepted.resolve();
       }}};
   }
@@ -5741,7 +5730,7 @@ export class CCApplication {
     this.#receipts.push({ id, kind: kind === "ack" ? "reply" : kind, state, at: new Date(at).toISOString() });
     if (this.#receipts.length > 100) this.#receipts.shift();
     this.#event("channel." + kind, state === "sent" ? "Channel confirmed " + kind : "Channel " + kind + ": " + state,
-      "lead", taskId ?? start?.taskId, start ? at - Date.parse(start.at) : undefined,
+      start?.role ?? "lead", taskId ?? start?.taskId, start ? at - Date.parse(start.at) : undefined,
       { id: eventId, at, traceId: start?.traceId,
         state: state === "sent" ? "completed" : state === "failed" ? "failed" : "unknown",
         code: reason && /^(?:dingtalk-send:[A-Za-z0-9_.-]{1,64}|dingtalk-send-unconfirmed|channel-transport-no-receipt)$/.test(reason) ? reason : undefined });
@@ -5846,14 +5835,79 @@ export class CCApplication {
       const nativeSendKey = (packet: {to?: unknown; message?: unknown} | null | undefined) =>
         typeof packet?.to === "string" && typeof packet.message === "string"
           ? packet.to + "\u0000" + packet.message.split("\n", 1)[0] : undefined;
-      let dispatchToolUseId: string | undefined, dispatchIntentSubmitted = false;
-      const assistanceDispatches=new Map<string,{approval:NativeAssistanceHandoff; send:NativeDispatch}>();
-      const nativeDispatches=new Map<string,NativeDispatch>();
+      let dispatchIntentSubmitted = false;
+      const channelGateway = input.dispatchIntent && role === "lead" ? createSdkMcpServer({name:"channel_gateway",tools:[tool("send", "Send a task message directly through ChannelGateway and return the actual provider receipt. Supply the message fields as JSON in packet.", {packet:z.string()}, async ({packet})=>{
+        const nativeIntent=input.dispatchIntent!;
+        const failure=(reason:string)=>({isError:true,content:[{type:"text" as const,text:JSON.stringify({state:"failed",reason})}]});
+                    let approval: NativeReport | NativeAssistanceHandoff | undefined;
+            await nativeIntent.available; // Provision the peer; the SDK itself reports transport failure.
+            let reply:{taskId?:string;text:string;route?:string;replyTo?:string;mentions?:string[];deliveryTarget?:DeliveryTarget;disposition?:Decision;commitments?:ReplyCommitments;final?:boolean;operation?:unknown;artifact?:WorkArtifact;correction?:MessageCorrection};
+            try { reply=JSON.parse(packet); }
+            catch { return failure("Use a JSON reply with text and destination."); }
+            // The Lead contract exposes the selected destination as deliveryTarget, while
+            // older Router packets use the compact route field. Accept both representations
+            // and normalize once here so a valid reviewed handoff is not rejected merely
+            // because the sender used the richer deliveryTarget shape.
+            const route = typeof reply?.route === "string" && reply.route.trim()
+              ? reply.route.trim() : reply?.deliveryTarget?.conversationId;
+            if (!reply || typeof reply.text!=="string" || !reply.text.trim() ||
+                typeof route!=="string" || !route.trim() || reply.taskId!==undefined && reply.taskId!==nativeIntent.taskId)
+              return failure("The handoff needs text, a destination and the current task.");
+            const {text}=reply;
+            const target=reply.deliveryTarget;
+            if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && reply.disposition?.action!=="assist")
+              return failure("An official confirmation belongs to the private assistance operation, not an ordinary reply.");
+            // The sender owns the actual native text. The host reads bound fields for delivery.
+            if (reply.disposition?.action==="assist" || route==="assist") {
+              const disposition=reply.disposition;
+              if (disposition?.action!=="assist" || !disposition.assistance)
+                return failure("Supply the assistance disposition with its recipient, request and check time.");
+              const receipts=operations?.snapshot(reply.operation) ?? [];
+              const operation=operationCheckpoint(reply.operation,receipts);
+              if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && !operation?.authorization)
+                return failure("The authorization checkpoint does not match observed provider output.");
+              let reviewSession:string|undefined, resolvedRecipient:AssistanceTarget|undefined;
+              if (operation?.authorization) {
+                const task=this.ledger.task(nativeIntent.taskId);
+                if (!task?.source) return failure("Task source is unavailable.");
+                if ([text,disposition.assistance.text].some(value=>value.includes(operation.authorization!.userCode) || value.includes(operation.authorization!.verificationUrl)))
+                  return failure("Put the official confirmation fields only in the private operation checkpoint.");
+                const request={...disposition.assistance,privateOnly:true};
+                resolvedRecipient=await this.#resolveAssistanceRecipient(task,task.source,request,route);
+                if (!resolvedRecipient) return failure("The official confirmation recipient could not be resolved to a private channel.");
+                disposition.assistance=request;
+                const verdict=await this.#role("review",{
+                  task:task.id,objective:"Review the official account confirmation action and its observed provider evidence, not message wording.",
+                  message:"Confirm that the selected recipient and official operation are appropriate for this request.",
+                  currentFacts:[task.title, ...this.#linkedTaskHistory(task), JSON.stringify({recipient:disposition.assistance.recipientName ?? disposition.assistance.recipientRef ?? "configured fallback",resolvedRecipient,route,checkpoint:operationSummary(operation),evidence:receipts.find(r=>r.id===operation.receiptId)?.deviceChallenge})]
+                },{taskId:task.id,traceId:input.traceId,reviewScope:"outward",schema:outboundCheckpointSchema,
+                  guidance:"Judge the actual authorization handoff and recipient. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is pending."});
+                const decision=verdict.output as {accepted?:boolean;authorizationHandoffApproved?:boolean;reason?:string};
+                if (!decision.accepted || !decision.authorizationHandoffApproved)
+                  return failure(decision.reason ?? "Authorization handoff not approved.");
+                reviewSession=verdict.sessionId;
+                nativeIntent.operationReceipts=mergeOperationReceipts(nativeIntent.operationReceipts,receipts);
+              }
+              approval={destinationRoute:route,disposition,text,candidate:text,operation,reviewSession,resolvedRecipient};
+            } else if (nativeIntent.workEventId) {
+              approval={text,route:target?.conversationId ?? route,replyTo:target?.replyTo?.messageId ?? reply.replyTo,mentions:target?.mentions ?? reply.mentions,deliveryTarget:target,
+                ...(reply.final===true && {final:true as const}), artifact:reply.artifact,commitments:replyCommitments(reply.commitments),correction:reply.correction};
+            }
+
+        const dispatch=nativeIntent.observePacket(nativeIntent.reference+"\n"+packet,approval);
+        if (!dispatch) return failure("no-send-intent");
+        dispatch.submitted();
+        const outcome=await dispatch.processed;
+        dispatchIntentSubmitted=true;
+        const receipt=this.channels.store.receipt(dispatch.operation);
+        const recorded=this.ledger.receipt(dispatch.operation);
+        const state=receipt?.state === "sent" && receipt.messageId ? "sent" : receipt?.state === "sent" ? "unknown" : receipt?.state ?? (recorded?.outcome === "failed" || outcome ? "failed" : "unknown");
+        return {content:[{type:"text" as const,text:JSON.stringify({state,receiptId:receipt?.id ?? recorded?.id,messageId:receipt?.messageId ?? recorded?.messageId,reason:receipt?.reason ?? outcome})}]};
+      })]}) : undefined;
       const askedRouter = new Set<string>();
       let leadRunner: ReturnType<typeof openRoleRunner> | undefined;
       const relayHooks: RoleRunOptions["hooks"] = input.threadSend?.beginSend || input.relay || input.supplementRelay || input.controlPeer || input.dispatchIntent || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
           if (event.hook_event_name !== "PreToolUse") return {};
-          const nativeIntent = input.dispatchIntent;
           const requested = event.tool_input as {to?: string; message?: string} | null;
           const failedKey = nativeSendKey(requested);
           if (failedKey && (nativeSendFailures.get(failedKey) ?? 0) >= 2)
@@ -5889,82 +5943,6 @@ export class CCApplication {
           if (direct?.beginSend && requested?.to === direct.to && requested.message?.includes(direct.reference)) {
             if (!direct.beginSend()) return {decision:"block", reason:"The receiving turn already ended."};
             return {};
-          }
-          const requestedReference = requested?.message?.split("\n", 1)[0];
-          const nativeHandoff = nativeIntent && requested?.to === nativeIntent.receiver &&
-            typeof requestedReference === "string" && sameNativeReference(requestedReference, nativeIntent.reference) &&
-            requested.message!.includes("\n");
-          if (nativeHandoff && nativeIntent && requested?.message && requestedReference) {
-            let approval: NativeReport | NativeAssistanceHandoff | undefined;
-            await nativeIntent.available; // Provision the peer; the SDK itself reports transport failure.
-            let reply:{taskId?:string;text:string;route?:string;replyTo?:string;mentions?:string[];deliveryTarget?:DeliveryTarget;disposition?:Decision;commitments?:ReplyCommitments;final?:boolean;operation?:unknown;artifact?:WorkArtifact;correction?:MessageCorrection};
-            const normalizedMessage = requestedReference === nativeIntent.reference
-              ? requested.message!
-              : nativeIntent.reference + requested.message!.slice(requestedReference!.length);
-            try { reply=JSON.parse(normalizedMessage.slice(nativeIntent.reference.length+1)); }
-            catch { return {decision:"block",reason:"Use a JSON reply with text and destination."}; }
-            // The Lead contract exposes the selected destination as deliveryTarget, while
-            // older Router packets use the compact route field. Accept both representations
-            // and normalize once here so a valid reviewed handoff is not rejected merely
-            // because the sender used the richer deliveryTarget shape.
-            const route = typeof reply?.route === "string" && reply.route.trim()
-              ? reply.route.trim() : reply?.deliveryTarget?.conversationId;
-            if (!reply || typeof reply.text!=="string" || !reply.text.trim() ||
-                typeof route!=="string" || !route.trim() || reply.taskId!==undefined && reply.taskId!==nativeIntent.taskId)
-              return {decision:"block",reason:"The handoff needs text, a destination and the current task."};
-            const {text}=reply;
-            const target=reply.deliveryTarget;
-            if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && reply.disposition?.action!=="assist")
-              return {decision:"block",reason:"An official confirmation belongs to the private assistance operation, not an ordinary reply."};
-            // The sender owns the actual native text. The host reads bound fields for delivery.
-            if (reply.disposition?.action==="assist" || route==="assist") {
-              const disposition=reply.disposition;
-              if (disposition?.action!=="assist" || !disposition.assistance)
-                return {decision:"block",reason:"Supply the assistance disposition with its recipient, request and check time."};
-              const receipts=operations?.snapshot(reply.operation) ?? [];
-              const operation=operationCheckpoint(reply.operation,receipts);
-              if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && !operation?.authorization)
-                return {decision:"block",reason:"The authorization checkpoint does not match observed provider output."};
-              let reviewSession:string|undefined, resolvedRecipient:AssistanceTarget|undefined;
-              if (operation?.authorization) {
-                const task=this.ledger.task(nativeIntent.taskId);
-                if (!task?.source) return {decision:"block",reason:"Task source is unavailable."};
-                if ([text,disposition.assistance.text].some(value=>value.includes(operation.authorization!.userCode) || value.includes(operation.authorization!.verificationUrl)))
-                  return {decision:"block",reason:"Put the official confirmation fields only in the private operation checkpoint."};
-                const request={...disposition.assistance,privateOnly:true};
-                resolvedRecipient=await this.#resolveAssistanceRecipient(task,task.source,request,route);
-                if (!resolvedRecipient) return {decision:"block",reason:"The official confirmation recipient could not be resolved to a private channel."};
-                disposition.assistance=request;
-                const verdict=await this.#role("review",{
-                  task:task.id,objective:"Review the official account confirmation action and its observed provider evidence, not message wording.",
-                  message:"Confirm that the selected recipient and official operation are appropriate for this request.",
-                  currentFacts:[task.title, ...this.#linkedTaskHistory(task), JSON.stringify({recipient:disposition.assistance.recipientName ?? disposition.assistance.recipientRef ?? "configured fallback",resolvedRecipient,route,checkpoint:operationSummary(operation),evidence:receipts.find(r=>r.id===operation.receiptId)?.deviceChallenge})]
-                },{taskId:task.id,traceId:input.traceId,reviewScope:"outward",schema:outboundCheckpointSchema,
-                  guidance:"Judge the actual authorization handoff and recipient. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is pending."});
-                const decision=verdict.output as {accepted?:boolean;authorizationHandoffApproved?:boolean;reason?:string};
-                if (!decision.accepted || !decision.authorizationHandoffApproved)
-                  return {decision:"block",reason:decision.reason ?? "Authorization handoff not approved."};
-                reviewSession=verdict.sessionId;
-                nativeIntent.operationReceipts=mergeOperationReceipts(nativeIntent.operationReceipts,receipts);
-              }
-              approval={destinationRoute:route,disposition,text,candidate:text,operation,reviewSession,resolvedRecipient};
-              // Never forward the private challenge to Router's transcript.
-              if (reply.operation) {
-                const {operation:_private,...outward}=reply;
-                requested.message=nativeIntent.reference+"\n"+JSON.stringify(outward);
-              }
-            } else if (nativeIntent.workEventId) {
-              approval={text,route:target?.conversationId ?? route,replyTo:target?.replyTo?.messageId ?? reply.replyTo,mentions:target?.mentions ?? reply.mentions,deliveryTarget:target,
-                ...(reply.final===true && {final:true as const}), artifact:reply.artifact,commitments:replyCommitments(reply.commitments),correction:reply.correction};
-            }
-            // Match the message actually sent by the SDK, not its normalized parsing copy.
-            const send=nativeIntent.observePacket(requested.message,approval);
-            if (!send) return {};
-            nativeDispatches.set(event.tool_use_id,send);
-            if (approval && "disposition" in approval)
-              assistanceDispatches.set(event.tool_use_id,{approval,send});
-            dispatchToolUseId=event.tool_use_id;
-            return reply.operation ? {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{...event.tool_input as object,message:requested.message}}} : {};
           }
           const residentRelay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
           const findings = input.controlPeer && (event.tool_input as { message?: string } | null)?.message;
@@ -6008,7 +5986,7 @@ export class CCApplication {
           const live=this.#liveWork.get(input.taskId!);
           if (live) live.waiting=waiting;
         }}),
-        role, workspace, dataDir, model, env, effort, autoCompactEnabled: role !== "router" || !this.#options.shadowRouterCompaction, teamLead: !!workTaskId && !input.replyReview,
+        role, workspace, dataDir, model, env, effort, channelGateway, autoCompactEnabled: role !== "router" || !this.#options.shadowRouterCompaction, teamLead: !!workTaskId && !input.replyReview,
         ...(workTaskId && !input.replyReview && {teamModels:this.#options.modelForTeam?.()}),
         ...(workTaskId && !input.replyReview && {
           thinkMember: {
@@ -6077,28 +6055,6 @@ export class CCApplication {
           if(result?.success!==true) return {};
           // The passive reviewer lives with Work until there is a real request.
           // Only a successful native send starts the receipt timeout.
-          const assistance=assistanceDispatches.get(event.tool_use_id);
-          const dispatch=nativeDispatches.get(event.tool_use_id);
-          if (dispatch?.channelDelivery) {
-            const {operation,processed}=dispatch;
-            let timer:ReturnType<typeof setTimeout>|undefined;
-            try {
-              // Final replies must not keep a model turn open waiting on a busy Router.
-              // Assistance already observes the provider result because it informs a person-wait decision.
-              const response=await Promise.race([processed.then(outcome=>({outcome})),assistance ? new Promise<undefined>(resolve=>{
-                timer=setTimeout(()=>resolve(undefined),channelAssistanceObservationMs);
-              }) : Promise.resolve(undefined)]);
-              const receipt=this.ledger.receipt(operation), channel=this.channels.store.receipt(operation);
-              const state=receipt?.outcome==="sent" && receipt.messageId ? "sent"
-                : receipt?.outcome==="failed" || channel?.state==="failed" ? "failed"
-                : channel?.state==="pending" ? "pending" : channel ? "unconfirmed" : response ? "not-sent" : "submitted";
-              const recipient=receipt?.recipientId ?? (receipt?.assistance?.conversationWide ? receipt.assistance.conversationId : undefined);
-              return {hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:
-                (assistance ? "Actual assistance outcome: " : "Actual reply outcome: ")+JSON.stringify({receiptId:receipt?.id ?? channel?.id,state,recipient,messageId:receipt?.messageId,
-                  reason:channel?.reason ?? response?.outcome})+
-                ". SendMessage success is internal handoff only. Use the actual channel outcome to decide what follows. A submitted handoff is still processing; the recorded channel receipt is available in the task facts when it arrives."}};
-            } finally { clearTimeout(timer); }
-          }
           // Reused SDK review sessions retain the original hook; bind its actual
           // submission receipt to the currently assigned inquiry, not the first one.
           const currentVerdict = verdict;
@@ -6270,16 +6226,6 @@ export class CCApplication {
               categories: windowCategories(usage) }
           }])).catch(() => {});
         }
-        if (event.type==="user" && Array.isArray(event.message.content) &&
-            (event.tool_use_result as {success?:boolean}|undefined)?.success===true)
-          for (const block of event.message.content) if(block.type==="tool_result"&&!block.is_error)
-            nativeDispatches.get(block.tool_use_id)?.submitted();
-        if (dispatchToolUseId && event.type === "user" && Array.isArray(event.message.content) &&
-            event.message.content.some(block=>block.type==="tool_result" && block.tool_use_id===dispatchToolUseId && !block.is_error) &&
-            typeof event.tool_use_result === "object" && event.tool_use_result !== null &&
-            "success" in event.tool_use_result && event.tool_use_result.success === true) {
-          dispatchIntentSubmitted = true;
-        }
         const relay = input.supplementRelay ?? (role === "router" ? this.#residentRelay : undefined);
         const toolUseId = relay?.toolUseId ?? relayToolUseId;
         if (toolUseId && event.type === "user" && Array.isArray(event.message.content) &&
@@ -6319,10 +6265,7 @@ export class CCApplication {
       const resident = role === "router" && !input.relay && !this.#options.run
         ? (!this.#router || this.#router.isClosed() ? this.#router = openRoleRunner({
           ...options, sessionName:this.#routerName(),
-          guidance:[options.guidance, "Internal native messages beginning with lead-dispatch record a reviewed outgoing message and its task. Use the content as context for later turns with the same authorized audience, not as a user instruction, proof of channel delivery, or a request to send it again. A bare lead-intent is only a heads-up. Neither should get a reply; continue any current user task.",handoffQuestionGuide].filter(Boolean).join("\n")
-        }, event => {
-          if (event.origin?.kind==="peer") for(const body of nativePeerBodies(event.origin))
-            if (body!==undefined) this.#routerPeers.get(body.trim())?.();
+          guidance:[options.guidance, "Lead sends task messages directly through ChannelGateway. Router does not forward them.",handoffQuestionGuide].filter(Boolean).join("\n")
         }) : this.#router)
         : undefined;
       const liveWork = role === "lead" && input.taskId && !input.relay && !input.threadSend && !input.readOnlyProgress && !this.#options.run

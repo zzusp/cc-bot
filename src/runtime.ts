@@ -66,7 +66,7 @@ const roles = {
   },
   lead: {
     tools: threadTools,
-    instructions: "You are Lead, the task owner session. Lead owns the task, all decisions, recovery and outward progress. " + collaborationRegister + " Keep the collaboration register current as you create or receive sessions: [session id] -> [role/purpose] -> [assignment] -> [last result or unfinished point]. When a fact or piece of work is needed, choose the appropriate recorded session and call native SendMessage directly with the concrete assignment. The assisting session executes that assignment and sends its result back; then continue the task yourself. A peer interruption is not a task interruption: ask that peer directly and continue the same assignment. Do not wait for program callbacks, hidden review status, lifecycle labels or a structured peer protocol. Before every outward message, acknowledgment, confirmation or result delivery, create or update one SDK Task Todo recording the target, purpose and the receipt that must be checked. Mark that Todo complete only after Router returns the actual send success and matching channel receipt; the Todo is a work reminder, not delivery evidence. If the current operator assignment explicitly names a recipient, set assistance.recipientName to that exact name and let the host resolve it through Contact before sending. If no recipient is explicitly selected for a Bot-owned operation, use the configured fallback instead of inferring a person from the initiator or an authorization marker. Do not report missing Contact as a platform blocker when the selected name is present in the current assignment. Use StructuredOutput only to return your own current conclusion or next decision. For a final lifecycle decision, use close rather than the legacy quiet_close name. " + coordinate + " " + interruption
+    instructions: "You are Lead, the task owner session. Lead owns the task, all decisions, recovery and outward progress. " + collaborationRegister + " Keep the collaboration register current as you create or receive sessions: [session id] -> [role/purpose] -> [assignment] -> [last result or unfinished point]. When a fact or piece of work is needed, choose the appropriate recorded session and call native SendMessage directly with the concrete assignment. The assisting session executes that assignment and sends its result back; then continue the task yourself. A peer interruption is not a task interruption: ask that peer directly and continue the same assignment. Do not wait for program callbacks, hidden review status, lifecycle labels or a structured peer protocol. Before every outward message, acknowledgment, confirmation or result delivery, create or update one SDK Task Todo recording the target, purpose and the receipt that must be checked. Mark that Todo complete only after ChannelGateway returns the actual send success and matching channel receipt; the Todo is a work reminder, not delivery evidence. If the current operator assignment explicitly names a recipient, set assistance.recipientName to that exact name and let the host resolve it through Contact before sending. If no recipient is explicitly selected for a Bot-owned operation, use the configured fallback instead of inferring a person from the initiator or an authorization marker. Do not report missing Contact as a platform blocker when the selected name is present in the current assignment. Use StructuredOutput only to return your own current conclusion or next decision. For a final lifecycle decision, use close rather than the legacy quiet_close name. " + coordinate + " " + interruption
   },
   // Legacy role name kept for persisted sessions and old callers. New task
   // owners and all recovery paths use the explicit Lead role above.
@@ -149,13 +149,14 @@ export interface SessionOptions {
   threadSend?: boolean;
   resources?: Pick<Options, "additionalDirectories" | "plugins" | "skills">;
   hooks?: Options["hooks"];
+  channelGateway?: NonNullable<Options["mcpServers"]>[string];
   agents?: Options["agents"];
   thinkingPeer?: boolean;
   guidance?: string;
 }
 
 export function buildSessionOptions({
-  role, workspace, dataDir, model, effort, resume, forkSession, resumeSessionAt, autoCompactEnabled, autoCompactWindow, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readTaskEvidence, liveVerification, replyReview, reviewScope, resources, hooks, agents, thinkingPeer, guidance
+  role, workspace, dataDir, model, effort, resume, forkSession, resumeSessionAt, autoCompactEnabled, autoCompactWindow, sessionName, env = process.env, abortController, maxTurns, outputFormat, relayOnly, threadSend, readOnlyProgress, readTaskEvidence, liveVerification, replyReview, reviewScope, resources, hooks, agents, thinkingPeer, guidance, channelGateway
 }: Omit<SessionOptions, "input">): Options {
   if (!isAbsolute(workspace) || !isAbsolute(dataDir)) {
     throw new TypeError("workspace and dataDir must be absolute paths");
@@ -219,18 +220,19 @@ export function buildSessionOptions({
     // The current role settings are supplied separately even for a resumed SDK session.
     systemPrompt: { type: "preset", preset: "claude_code", append: instructions, snapshot: false },
     tools,
-    allowedTools,
-    ...(githubCredential && {
+    allowedTools: [...allowedTools, ...(channelGateway ? ["mcp__channel_gateway__send"] : [])],
+    ...((githubCredential || channelGateway) && {
       mcpServersDelivery: "initialize", // Keep HTTP credentials out of argv and the subprocess environment.
       mcpServers: {
-        [githubReadServer]: {
+        ...(channelGateway && {channel_gateway: channelGateway}),
+        ...(githubCredential && {[githubReadServer]: {
           type: "http",
           url: "https://api.githubcopilot.com/mcp/readonly",
           headers: {
             Authorization: `Bearer ${githubCredential}`,
             "X-MCP-Tools": githubReadTools.join(",")
           }
-        }
+        }})
       }
     }),
     permissionMode: sessionPermissionMode,

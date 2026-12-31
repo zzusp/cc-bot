@@ -19,7 +19,8 @@
     "@larksuiteoapi/node-sdk": "1.78.0",
     "cron-parser": "5.11.0",
     "playwright": "1.65.0",
-    "undici": "8.14.1"
+    "undici": "8.14.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "typescript": "5.9.3",

@@ -19,23 +19,22 @@ test("Lead settlement waits only for a dependency that prevents remaining work",
   assert.match(settlementGuide,/keep the task active/i);
   assert.match(settlementGuide,/never treat a generated draft.*external delivery/i);
   assert.match(settlementGuide,/do not choose close merely to preserve an unresolved delivery gap/i);
-  assert.match(settlementGuide,/create one Track todo before contacting Router/i);
+  assert.match(settlementGuide,/create one Track todo before calling ChannelGateway directly/i);
   assert.match(settlementGuide,/actual channel result/i);
   assert.match(settlementGuide,/successful send and a matching receipt/i);
   assert.match(settlementGuide,/keep the Track todo open/i);
 });
 
-test("outward delivery guidance keeps an unconfirmed Router handoff open", () => {
-  assert.match(settlementGuide,/If that send or receipt is missing, keep the Track todo open/i);
+test("outward delivery guidance keeps an unconfirmed channel send open", () => {
+  assert.match(settlementGuide,/keep the Track todo open/i);
   assert.match(settlementGuide,/keep the task active/i);
   assert.doesNotMatch(settlementGuide,/parse.*recipient|infer.*recipient/i);
 });
 
-test("Router sends Lead outward requests without an approval gate", () => {
-  assert.match(dispatchGuide,/native Lead request to send an outward message is already the send instruction/i);
-  assert.match(dispatchGuide,/do not route it through content Review, Goal Review or another approval gate/i);
-  assert.match(dispatchGuide,/calling the existing ChannelGateway/i);
-  assert.match(dispatchGuide,/sent with message ID, failed with reason, or still pending/i);
+test("Router does not forward Lead outward requests", () => {
+  assert.match(dispatchGuide,/Lead sends its own outward task messages directly through ChannelGateway/i);
+  assert.match(dispatchGuide,/must not forward Lead messages/i);
+  assert.match(settlementGuide,/Call mcp__channel_gateway__send directly/i);
 });
 
 test("Lead may block while choosing a timed follow-up", () => {
