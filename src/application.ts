@@ -1131,6 +1131,7 @@ export class CCApplication {
         const updated = this.ledger.record(task.id, action.action === "close"
           ? { id: eventId, kind: "cancel", reason: action.reason ?? entry.message.text }
           : { id: eventId, kind: "follow-up", plan: action.plan });
+        if (action.action === "close") await this.#liveWork.get(task.id)?.runner.cancel();
         return { outcome: "applied", task: readback(updated) };
       }
       if (action.action === "delivered") {
@@ -2778,6 +2779,7 @@ export class CCApplication {
         closed.push(current.phase === "closed" || current.phase === "delivered" ? current :
           this.ledger.record(item.id, { id: operation + ":close:" + item.id, kind: "cancel",
             reason: decision.instruction ?? text }));
+        await this.#liveWork.get(item.id)?.runner.cancel();
         const pending = workBatch?.get(item.id);
         if (pending && workBatch?.delete(item.id)) {
           this.channels.acknowledge(pending.requests.map(({ entry }) => entry.sequence));

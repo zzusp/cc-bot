@@ -733,6 +733,19 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       closeNow();
       await done;
     },
+    async cancel() {
+      if (!closed) {
+        // A human cancellation stops the actual SDK turn, not just its ledger
+        // status. Interrupt the Lead and its currently running internal peers.
+        await Promise.allSettled([
+          handle.session.interrupt(),
+          ...members.map(member=>member.session.interrupt()),
+          ...advisors.map(member=>member.cancel())
+        ]);
+      }
+      closeNow();
+      await done;
+    },
     appendTranscript(contents: readonly string[]) {
       if (closed || !sessionId) return Promise.resolve(false);
       let last: ReturnType<typeof randomUUID> | undefined;
