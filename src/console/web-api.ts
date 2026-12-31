@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { CCApplication } from "../application.ts";
 import type { ChannelGateway } from "../channels/gateway.ts";
 import type { ChannelStore } from "../channels/store.ts";
-import { FeishuChannel } from "../channels/feishu.ts";
+import { displayMentions, FeishuChannel } from "../channels/feishu.ts";
 import { configureFeishu, feishuVersion } from "./feishu-rooms.ts";
 import { DingTalkConfigError } from "../channels/dingtalk.ts";
 import type { DingTalkSubscriptionConfig } from "../channels/dingtalk-subscriptions.ts";
@@ -37,7 +37,7 @@ const roomKey = (channel: string, conversationId: string) => JSON.stringify([cha
 const webKey = roomKey(webChannel, webRoom);
 
 const writtenBody = (e: InboxEntry) => ({
-  id: e.message.messageId, role: e.message.own ? "assistant" : "user", text: e.message.text,
+  id: e.message.messageId, role: e.message.own ? "assistant" : "user", text: displayMentions(e.message),
   senderName: e.message.senderName, createdAt: new Date(e.message.occurredAt).toISOString(),
   ...(!e.message.own && e.message.channel === webChannel && { requestId: e.message.messageId }),
   ...(e.message.attachments?.some(x => x.name && x.mediaType && x.bytes) && { attachments: e.message.attachments
@@ -387,7 +387,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
     if (get && path === "/router/inbox-summary") {
       const { items, counts, total } = channels.store.consoleInbox(offset, limit, query.get("status"));
       return ok({ counts, total, nextOffset: offset + limit < total ? offset + limit : null,
-        items: items.map(x => ({ id: String(x.sequence), title: x.message.text.slice(0, 200), kind: "message",
+        items: items.map(x => ({ id: String(x.sequence), title: displayMentions(x.message).slice(0, 200), kind: "message",
           status: x.handedOffAt ? "processing" : "waiting", createdAt: new Date(x.receivedAt).toISOString() })) });
     }
     const scheduleOccurrencePath = /^\/schedules\/([^/]+)\/occurrences$/.exec(path);

@@ -3598,3 +3598,30 @@ test("an unbound scheduled decision can advance the existing goal instead of cre
   assert.equal(f.ledger.events(task.id).filter(e=>e.kind==="start").length,1);
   assert.notEqual(f.ledger.schedules().find(s=>s.id===schedule.id)?.revision,schedule.revision);
 });
+
+test("Router and Lead receive the original text and message-scoped mention identities", async t => {
+  const raw = "@_user_1 请和 @_user_2 核对，再告诉 @_user_3 和 @_user_4";
+  const mentionConflicts = ["@_user_4"];
+  const mentionRefs = {
+    "@_user_1": {id:"ou_a", name:"同名"},
+    "@_user_2": {id:"ou_b", name:"同名"},
+    "@_user_3": {id:"ou_a", name:"同名"}
+  };
+  const seen = new Map<string,unknown>();
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "router" || options.role === "work") {
+      const source = [...turn.evidence ?? [], ...turn.citations ?? []].find(line=>line.startsWith("Original channel request: "));
+      if (source) {
+        const facts = JSON.parse(source.slice("Original channel request: ".length));
+        seen.set(options.role, [turn.message, facts.mentionRefs, facts.mentionConflicts]);
+      }
+    }
+    if (options.role === "router") return result("router","",{action:"work",title:"核对信息"});
+    if (options.role === "review") return result("review","",{accepted:true,finalApproved:true,reason:"Verified."});
+    return result("lead","Done.");
+  });
+  f.channels.receive({...message("mentions",raw), mentions:["ou_a","ou_b"],mentionRefs,mentionConflicts});
+  await f.app.poll();
+  await f.app.waitForWork();
+  for (const role of ["router","work"]) assert.deepEqual(seen.get(role),[raw,mentionRefs,mentionConflicts],role);
+});

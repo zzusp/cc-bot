@@ -47,6 +47,51 @@ function contentValue(content: unknown): unknown {
   try { return JSON.parse(content) as unknown; } catch { return content; }
 }
 
+function parseMentions(tags: unknown) {
+  const ids = new Set<string>();
+  const refs: NonNullable<InboundMessage["mentionRefs"]> = {};
+  const ambiguous = new Set<string>();
+  for (const tag of Array.isArray(tags) ? tags : []) {
+    const { id, key, name } = fields(tag), actor = fields(id);
+    const value = text(actor.open_id, actor.user_id, actor.union_id, id);
+    if (!value) continue;
+    ids.add(value);
+    if (typeof key !== "string" || !/^@_user_\d+$/.test(key) || ambiguous.has(key)) continue;
+    if (refs[key] && refs[key].id !== value) {
+      delete refs[key];
+      ambiguous.add(key);
+      continue;
+    }
+    refs[key] = { id: value, name: text(name, refs[key]?.name) };
+  }
+  return {
+    ...(ids.size && { mentions: [...ids] }),
+    ...(Object.keys(refs).length && { mentionRefs: refs }),
+    ...(ambiguous.size && { mentionConflicts: [...ambiguous] })
+  };
+}
+
+const forwardPrefix = "[合并转发 · 引用消息 ";
+
+function renderNames(text: string, refs: InboundMessage["mentionRefs"]) {
+  return refs ? text.replace(/@_user_\d+/g, key => {
+    const name = refs[key]?.name;
+    return name ? "@" + name : key;
+  }) : text;
+}
+
+export function displayMentions(message: InboundMessage): string {
+  if (!message.forwardedChat || !message.text.startsWith(forwardPrefix))
+    return renderNames(message.text, message.mentionRefs);
+  // expandForward writes one JSON object per child. Never use another child's keys.
+  return message.text.split("\n").map(line => {
+    const row = record(contentValue(line));
+    if (!row || typeof row.text !== "string" || (!row.mentionRefs && !row.mentionConflicts)) return line;
+    const text = renderNames(row.text, row.mentionRefs as InboundMessage["mentionRefs"]);
+    return line.slice(0, line.indexOf("{")) + JSON.stringify({sender:row.sender, time:row.time, text});
+  }).join("\n");
+}
+
 function parseContent(body: unknown): { text: string; attachments: Attachment[] } {
   const attachments = new Map<string, Attachment>();
   const parts: string[] = [];
@@ -90,13 +135,16 @@ function expandForward(root: InboundMessage, items: unknown[], chatId: string): 
       const body = parseContent(fields(row.body).content);
       const value = row.deleted ? "[已撤回]" : row.msg_type === "merge_forward" ? "[合并转发]" :
         body.text || "[" + (text(row.msg_type) ?? "消息") + "]";
-      lines.push("  ".repeat(depth) + JSON.stringify({sender: text(fields(row.sender).id), time: text(row.create_time), text:value}));
+      const {mentionRefs, mentionConflicts} = parseMentions(row.deleted ? undefined : row.mentions);
+      lines.push("  ".repeat(depth) + JSON.stringify({
+        sender: text(fields(row.sender).id), time: text(row.create_time), text:value, mentionRefs, mentionConflicts
+      }));
       if (!row.deleted && row.msg_type === "merge_forward") append(child, depth + 1);
     }
   }
   append(root.messageId, 0);
   if (!lines.length) return root;
-  return {...root, forwardedChatCount: lines.length, text: "[合并转发 · 引用消息 " + lines.length + " 条]\n" + lines.join("\n")};
+  return {...root, forwardedChatCount: lines.length, text: forwardPrefix + lines.length + " 条]\n" + lines.join("\n")};
 }
 
 export class FeishuChannel implements ChannelAdapter {
@@ -302,11 +350,6 @@ export class FeishuChannel implements ChannelAdapter {
     };
     const body = parseContent(fields(m.body).content ?? m.content);
     const replyTo = text(m.parent_id);
-    const mentions = (Array.isArray(m.mentions) ? m.mentions : []).flatMap(tag => {
-      const id = fields(fields(tag).id);
-      const value = text(id.open_id, id.user_id, id.union_id, fields(tag).id);
-      return value ? [value] : [];
-    });
     const media = text(m.message_type, m.msg_type);
     if (media === "audio" || media === "media") {
       for (const attachment of body.attachments) {
@@ -323,7 +366,7 @@ export class FeishuChannel implements ChannelAdapter {
       ...(media === "merge_forward" ? {forwardedChat:true as const, forwardedChatCount:0, text:"[合并转发 · 暂未获取明细]"} : {text:body.text}),
       occurredAt: sentAt, ...(replyTo ? { replyTo } : {}),
       ...(body.attachments.length ? { attachments: body.attachments } : {}),
-      ...(mentions.length ? { mentions:[...new Set(mentions)] } : {})
+      ...parseMentions(m.mentions)
     };
   }
 

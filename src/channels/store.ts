@@ -78,6 +78,23 @@ function uncheckedEcho(row: string): string {
   return `${row}.acknowledged = 0 AND ${unverified(row)} AND NOT (${superseded(row)})`;
 }
 
+// Merge evidence only within the same message. A new revision with a changed target is an edit.
+function mergeMentionTargets(prior: InboundMessage, next: InboundMessage) {
+  const sameRevision = prior.revision === next.revision;
+  if (!sameRevision && (next.revision === "original" || !isDeepStrictEqual(new Set(prior.mentions), new Set(next.mentions)))) return;
+  const refs = {...prior.mentionRefs};
+  const conflicts = new Set([...(prior.mentionConflicts ?? []), ...(next.mentionConflicts ?? [])]);
+  for (const [key, ref] of Object.entries(next.mentionRefs ?? {})) {
+    const known = refs[key];
+    if (known && known.id !== ref.id) {
+      if (!sameRevision) return;
+      conflicts.add(key);
+    } else if (!known || (!known.name && ref.name)) refs[key] = ref;
+  }
+  for (const key of conflicts) delete refs[key];
+  return {mentionRefs: refs, mentionConflicts: [...conflicts]};
+}
+
 function entry(row: Row): InboxEntry {
   return {
     sequence: row.sequence,
@@ -178,12 +195,23 @@ export class ChannelStore {
     const { channel, conversationId, messageId, kind } = message;
     // Feishu can mark an unchanged mention as updated in history. Reuse the current
     // revision so normal deduplication keeps the original queue position and handoff.
-    if (kind === "message" && message.revision !== "original" && this.feishu?.matches(channel,conversationId)) {
-      const prior = this.message(channel,conversationId,messageId)?.message;
-      if (prior && prior.revision !== message.revision && prior.senderId === message.senderId &&
-          prior.text === message.text && prior.replyTo === message.replyTo &&
-          isDeepStrictEqual(prior.mentions,message.mentions) && isDeepStrictEqual(prior.attachments,message.attachments))
-        message = {...message,revision:prior.revision};
+    if (kind === "message" && (message.revision !== "original" || message.mentionRefs || message.mentionConflicts)
+        && this.feishu?.matches(channel, conversationId)) {
+      const previous = this.message(channel, conversationId, messageId);
+      const prior = previous?.message;
+      if (prior && prior.senderId === message.senderId && prior.text === message.text && prior.replyTo === message.replyTo &&
+          isDeepStrictEqual(prior.attachments, message.attachments)) {
+        const merged = mergeMentionTargets(prior, message);
+        if (merged) {
+          message = {...message, revision: prior.revision};
+          if (!isDeepStrictEqual(merged.mentionRefs, prior.mentionRefs ?? {}) ||
+              !isDeepStrictEqual(merged.mentionConflicts, prior.mentionConflicts ?? [])) {
+            this.#db.prepare(`UPDATE channel_inbox SET body = json_set(body,
+              '$.mentionRefs', json(?), '$.mentionConflicts', json(?)) WHERE sequence = ?`)
+              .run(JSON.stringify(merged.mentionRefs), JSON.stringify(merged.mentionConflicts), previous.sequence);
+          }
+        }
+      }
     }
     const {revision} = message;
     if (this.feishu?.binding(channel) === conversationId) {
