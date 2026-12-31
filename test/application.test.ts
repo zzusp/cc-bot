@@ -433,56 +433,8 @@ for (const pending of [false,true]) test("quoted continuation sees true Router a
   assert.deepEqual(f.ledger.tasks().map(task => task.id), [originalId]);
 });
 
-test("review failure preserves the task and notifies the original Lead without delivery", async t => {
-  const workRuns: (string | undefined)[] = [];
-  const notices: string[] = [];
-  let reviewRuns = 0;
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "work" && !options.readOnlyProgress) {
-      workRuns.push(options.resume);
-      return result("original-work", "Committed Work result");
-    }
-    if ((options.role === "review" || options.role === "goal-review")) {
-      reviewRuns++;
-      throw new RoleRunError("peer-not-received");
-    }
-    if (turn.message.includes('"kind":"interruption"')) {
-      assert.equal(options.role, "work");
-      assert.equal(options.resume, "original-work");
-      notices.push(turn.message);
-      return result("original-work", "", { action: "ignore" });
-    }
-    if (turn.objective.includes("passed temporary review"))
-      assert.fail("Unreviewed Work must never reach the delivery decision");
-    return result("router", "", { action: "work", title: "Original task", text:"好，我来看看" });
-  });
-  f.channels.receive(message("review-source", "Make the change"));
-  assert.equal(await f.app.poll(), 1);
-  await f.app.waitForWork();
+// Native unreachable Review returns a failed peer result to Lead; verified/partial dispositions are tested in sdk-native-lead-goal-review-contract.
 
-  const [task] = f.ledger.tasks();
-  assert.equal(task?.sessions.work, "original-work");
-  assert.equal(task?.work?.result, "Committed Work result");
-  assert.equal(task?.phase, "running");
-  assert.equal(task?.review, undefined);
-  assert.equal(task?.delivery, undefined);
-  assert.equal(task?.interruption?.reason, "disconnected");
-  assert.match(task?.interruption?.detail ?? "", /Temporary review.*peer-not-received/);
-  assert.ok(f.app.snapshot().events?.some(e => e.kind === "review.error" && (e.role === "review" || e.role === "goal-review")));
-  assert.ok(!f.app.snapshot().events?.some(e => e.kind === "work.error"));
-  assert.equal(f.sent.length, 1);
-  assert.ok(f.sent[0]?.id.endsWith(":ack"));
-
-  const notice = await f.app.patrol();
-  assert.equal(notice?.kind, "interruption");
-  assert.equal(notice?.taskId, task?.id);
-  assert.equal(notices.length, 1);
-  assert.equal(await f.app.poll(), 0);
-  assert.equal(f.ledger.nextDue(), undefined, "The same disconnected review is not polled again without progress");
-  assert.deepEqual(f.ledger.task(task!.id)?.interruption, task?.interruption, "The unresolved review remains visible");
-  assert.deepEqual(workRuns, [undefined]);
-  assert.equal(reviewRuns, 2, "retry only the native handoff; never retry execution");
-});
 
 test("missing old Bot quote is read in its original room, used to find the continuation, and never enqueued", async t => {
   const oldQuote = "Flow classification and metrology basis";
@@ -515,26 +467,8 @@ test("missing old Bot quote is read in its original room, used to find the conti
   assert.equal(f.ledger.tasks().length, 1);
 });
 
-test("approved interim evidence can advance the same Work without waiting for another user command", async t=>{
-  const seen: (string|undefined)[]=[];
-  const f=await fixture(t,async(o,turn)=>{
-    if ((o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"Both requested evidence checks are verified."});
-    if(o.role==="work" && o.readOnlyProgress) return result("work-auto","",{action:"work",instruction:"Now independently verify the remaining evidence"});
-    if(o.role==="work"){seen.push(o.resume);return result("work-auto","result-"+seen.length);}
-    if((o.role === "review" || o.role === "goal-review"))return result("review-auto-"+seen.length,"",{accepted:true,goalStatus:seen.length===1?"partial":"complete",finalApproved:seen.length===2,reason:"Verified evidence"});
-    if(turn.objective.includes("passed temporary review")){
-      assert.ok(turn.currentFacts?.some(fact=>fact.includes("result-"+seen.length)));
-      return result("router-auto","",seen.length===1?{action:"work",instruction:"Now independently verify the remaining evidence"}:{action:"close",instruction:"Both authorized steps verified"});
-    }
-    return result("router-auto","",{action:"work",title:"Proactive continuation",instruction:"Collect first evidence"});
-  });
-  f.channels.receive(message("proactive-task","Do both evidence checks"));
-  await f.app.poll();
-  await f.app.waitForWork();
-  assert.deepEqual(seen,[undefined,"work-auto"]);
-  assert.equal(f.ledger.tasks().length,1);
-  assert.equal(f.ledger.tasks()[0]?.phase,"delivered",JSON.stringify({task:f.ledger.tasks()[0],sent:f.sent}));
-});
+// The native independent finding now advances evidence within the original Lead turn (goal-review contract).
+
 
 test("Router closes the requested import tasks instead of confirming a future check", async t => {
   const request = "导入导出那几项任务先放一放，之后确定了再说";
@@ -2112,40 +2046,8 @@ test("a quoted headless-login question carries the same requester's prior accoun
   assert.ok(f.sent.some(sent => sent.text === answer));
 });
 
-for (const mode of ["correct", "reject", "stale", "substitute"] as const) test("Goal Review judges completion without approving or rewriting reply text: " + mode, async t => {
-  const draft = "The capability check is complete; no login was started.";
-  let seen = 0, outbound = 0, contentReviews = 0;
-  const f = await fixture(t, async (o,turn) => {
-    if (o.role === "router") return result("router","",{action:"work",title:"Verify capability",instruction:turn.message});
-    if (o.role === "goal-review") {
-      assert.match(turn.currentFacts?.join(" ") ?? "", /capability check is complete/);
-      seen++;
-      if (mode === "stale") f.ledger.record(f.ledger.tasks()[0]!.id,{
-        kind:"add-source", source:{...message("new-scope","Changed acceptance criterion")}, requirement:true
-      });
-      return result("goal-review","",{accepted:mode!=="reject",goalStatus:mode==="reject"?"partial":"complete",finalApproved:mode!=="reject",
-        ...(mode==="substitute" && {requesterReply:"Not the Lead result"}),
-        reason:mode==="reject"?"Required evidence is missing.":"The capability check satisfies the goal."});
-    }
-    assert.equal(o.role,"work");
-    return result("lead",draft + "\n<lead-verified>Checked capabilities, no login started.</lead-verified>");
-  }, undefined, send => {
-    if (send.id.endsWith(":delivery")) {
-      assert.equal(seen,1);
-      assert.equal(send.text,draft);
-      outbound++;
-    }
-  }, undefined, async () => {
-    contentReviews++;
-    assert.fail("A content review must not run for task result delivery");
-  });
-  f.channels.receive(message("goal-review-check","Verify whether the capability is available"));
-  await f.app.poll(); await f.app.waitForWork();
-  assert.equal(seen,1);
-  assert.equal(contentReviews,0);
-  assert.equal(outbound,mode==="correct"||mode==="substitute"?1:0);
-  if (mode === "reject") assert.equal(f.ledger.tasks()[0]?.interruption?.reason,"goal-review-rejected");
-});
+// Actual native Goal Review findings (including erroneous judgments and suggested reply text) are exercised in sdk-native-lead-goal-review-contract; a changed requirement arriving during a real Goal Review is exercised in sdk-native-lead-legacy-recovery.
+
 
 for (const action of ["reply","ignore"] as const) test("Router's final action alone determines whether the channel replies: " + action, async t => {
   const final = "Today it is ready.";
@@ -2263,64 +2165,11 @@ test("the original Lead classifies same-task messages across channels before cha
   assert.equal(executions,2);assert.equal(f.ledger.tasks().length,1);
 });
 
-for (const informational of [true,false]) test("Goal Review separates an environment probe from execution and an unfinished action from delivery: "+informational, async t => {
-  const draft = "没开交互终端，所以命令启动不了。请你自己在服务器运行。";
-  const approved = "我只检查了终端，没运行命令。还需要一个你能自己完成确认的入口。";
-  const cast = (event: object) => event as SDKMessage;
-  const f = await fixture(t, async (o,turn,observe) => {
-    if(o.role==="router")return result("router","",{action:"work",title:"通过官方流程准备登录",instruction:"Use the official method"});
-    if(o.role==="goal-review"){
-      const facts=turn.currentFacts?.join("\n")??"";
-      assert.match(facts,/Observed Work tool receipts/);
-      assert.match(facts,/"tool":"Bash","outcome":"tool-returned"/);
-      assert.doesNotMatch(facts,/fixture-secret-probe|fixture-private-output/);
-      return result("goal-review","",{accepted:informational,goalStatus:informational?"complete":"partial",finalApproved:informational,reason:"A probe is not execution evidence."});
-    }
-    assert.equal(o.role,"work");
-    assert.match(o.guidance ?? "", /An environment probe.*is not proof/);
-    assert.match(o.guidance ?? "", /Do not ask the requester to run a command you can run/);
-    observe?.(cast({type:"assistant",message:{content:[{type:"tool_use",id:"probe",name:"Bash",input:{command:"fixture-secret-probe"}}]}}));
-    observe?.(cast({type:"user",message:{content:[{type:"tool_result",tool_use_id:"probe",content:"fixture-private-output",is_error:false}]}}));
-    return result("lead",(informational?approved:draft)+"\n<lead-verified>Only terminal availability was checked.</lead-verified>");
-  },undefined,undefined,undefined,async()=>assert.fail("No content review"))
-  f.channels.receive(message("official-login",informational?"查一下官方登录流程是怎么开始的":"发起官方登录，之后我来确认"));
-  await f.app.poll(); await f.app.waitForWork();
-  assert.deepEqual(f.ledger.tasks()[0]?.work?.toolReceipts,[{id:"probe",tool:"Bash",outcome:"tool-returned"}]);
-  assert.equal(f.sent.some(x=>x.text===approved),informational);
-  assert.ok(!f.sent.some(x=>x.text===draft));
-  if(!informational)assert.equal(f.ledger.tasks()[0]?.interruption?.reason,"goal-review-rejected");
-});
+// Actual native provider evidence and informational vs operation goals are exercised in sdk-native-lead-goal-review-contract.
 
-for(const [state, finalApproved] of [["probe",false],["waiting",false],["verified",true],["probe",true],["waiting",true]] as const)test("model review controls final delivery with optional operation evidence: "+state+"/"+finalApproved,async t=>{
-  const cast=(event:object)=>event as SDKMessage;
-  let outcomeReview=0;
-  const f=await fixture(t,async(o,turn,observe)=>{
-    if(o.role==="router")return result("router","",{action:"work",title:"Connect an external service",instruction:"Complete and verify the connection",operationGoal:"verified"});
-    if((o.role === "review" || o.role === "goal-review")){outcomeReview++;return result("review","",{accepted:true,finalApproved,reason:"Fixture verdict"});}
-    if(o.readOnlyProgress){
-      assert.match((turn.currentFacts??[]).join(" "),/Recorded checkpoint:/);
-      return result("original-lead","",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the named provider confirmation",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
-    }
-    assert.match(turn.objective,/Requested operation outcome: verified/);
-    observe?.(cast({type:"assistant",message:{content:[{type:"tool_use",id:"observed-call",name:"Bash",input:{}}]}}));
-    observe?.(cast({type:"user",message:{content:[{type:"tool_result",tool_use_id:"observed-call",content:"redacted",is_error:false}]}}));
-    const operation=state==="probe"?{stage:"verified",nextOwner:"none",nextStep:"Treated a probe as completion",receiptId:"not-observed"}
-      :state==="waiting"?{stage:"started",nextOwner:"requester",nextStep:"Confirm the provider prompt",receiptId:"observed-call"}
-      :{stage:"verified",nextOwner:"none",nextStep:"Read back the resulting connection",receiptId:"observed-call"};
-    return result("original-lead","Verified connection\n<operation-checkpoint>"+JSON.stringify(operation)+"</operation-checkpoint>\n<lead-verified>Not an independent check.</lead-verified>");
-  });
-  f.channels.receive(message("operation-"+state,"Connect and verify this service."));
-  await f.app.poll();await f.app.waitForWork();
-  const task=f.ledger.tasks()[0]!;
-  assert.equal(task.operationGoal,"verified");
-  assert.equal(outcomeReview,1,"Lead self-check cannot bypass evidence review for an external operation");
-  assert.equal(task.work?.operation?.stage,state==="probe"?undefined:state==="waiting"?"started":"verified");
-  assert.equal(task.phase,finalApproved?"delivered":"running");
-  assert.equal(Boolean(task.followUp),!finalApproved,"interim model decision keeps its tracked next step");
-  assert.equal(task.review?.finalApproved,finalApproved);
-  assert.equal(f.sent.filter(s=>s.text==="Verified connection").length,finalApproved?1:0);
-  assert.ok(!f.sent.some(s=>s.text.includes("operation-checkpoint")));
-});
+
+// Native Goal Review is advisory; Lead alone decides from observed probe, pending or verified provider state (sdk-native-lead-goal-review-contract).
+
 
 test("a fresh native request no longer inherits an expired attempt's wait instruction", async t=>{
   const id="expired-operation", fresh="Start the login";
