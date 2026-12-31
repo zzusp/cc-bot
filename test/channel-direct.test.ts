@@ -69,3 +69,30 @@ test("Router-selected waiting task receives an unquoted cross-conversation reply
     const latest=ledger.task(taskId)!;assert.equal(resumed,true,JSON.stringify({latest,events:app.snapshot().events.filter(e=>e.state==="failed")}));assert.equal(latest.sessions.lead,lead);assert.equal(latest.phase,"delivered");assert.equal(sent.filter(x=>x===final).length,1);assert.equal(ledger.tasks().length,1);
   }finally{await app.close();ledger.close();store.close();}
 });
+
+
+test("Lead close is recorded in the original turn without a ledger patrol", {timeout:90000}, async t=>{
+  const reason="The owner explicitly stopped the task without sending an external message.";
+  const f=await fixture(t,request=>{
+    const last=JSON.stringify(request.messages.at(-1));
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send"))
+      return {type:"tool_use",id:"toolu_close_now",name:"StructuredOutput",input:{decision:{kind:"close",reason}}};
+    const publication=preparedRouterSend(request,"toolu_close_assign");if(publication)return publication;
+    if(last.includes("toolu_close_assign"))return {type:"tool_use",id:"toolu_close_ignore",name:"StructuredOutput",input:{action:"ignore"}};
+    return {type:"tool_use",id:"toolu_close_route",name:"StructuredOutput",input:{action:"lead",title:"Close in the original turn",instruction:"Stop without external delivery",outline:{conclusion:"Closing"},text:"Closing"}};
+  });
+  const store=new ChannelStore(join(f.dataDir,"close-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"close-tasks.sqlite"));
+  const sent:string[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"unexpected"};}}]});
+  const app=new CCApplication({...f,channels,ledger});
+  try{
+    await app.startRouter();
+    channels.receive({channel:"fixture",conversationId:"close-room",messageId:"close-request",senderId:"operator",occurredAt:Date.now(),revision:"1",kind:"message",text:"Stop without external delivery"});
+    await app.poll();await app.waitForWork();
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.phase,"closed");
+    assert.equal(task.closure?.reason,reason);
+    assert.equal(task.settlement?.state,"passed");
+    assert.deepEqual(sent,["Closing"], "Only the Router intake acknowledgment is sent; Lead does not send a result.");
+  }finally{await app.close();ledger.close();store.close();}
+});

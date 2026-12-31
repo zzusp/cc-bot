@@ -4111,7 +4111,7 @@ export class CCApplication {
     this.#event("schedule.continue", "Autonomous work completed; Router will evaluate the same idle-work direction now", "router", task.id, undefined, { state: "completed" });
   }
 
-  async #applyLeadClose(task:Task) {
+  #applyLeadClose(task:Task) {
     const s=task.settlement, decision=s?.decision;
     if (!s || !decision || task.phase!=="running" || task.requirementEventId!==s.requirement || task.followUp && task.followUp.eventId===s.waitEventId) return;
     const final=this.ledger.receipt(s.roundId+":delivery"), report=this.ledger.receipt(s.roundId+":round-outcome");
@@ -4174,7 +4174,7 @@ export class CCApplication {
         task=this.ledger.task(taskId); s=task?.settlement;
         if (!task || !s || s.roundId!==round || s.state!=="open") return;
       }
-      await this.#applyLeadClose(task);
+      this.#applyLeadClose(task);
       const afterClose = this.ledger.task(taskId);
       if (afterClose?.settlement?.decision?.kind === "complete" && afterClose.work?.resultRequest &&
           !this.ledger.finalReceiptsForWork(round).some(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(afterClose, receipt))) {
@@ -4601,6 +4601,12 @@ export class CCApplication {
           resultRequest, responseRequest, operationInputSequence, verificationReceiptId, replySelection:route,
           transcriptEntryId:directFinal && candidate.result.trim()!==workCompletion(result.text,false).result.trim()?undefined:result.transcriptEntryId});
         this.#event("work.recorded", "Work result persisted", "lead", task.id, undefined, {id:"work:" + workEventId, traceId});
+        // The original Lead's admitted close is effective now, not on the next
+        // periodic settlement patrol. Preserve the exact recorded decision.
+        const decision = completed.settlement?.decision;
+        if (verified && !result.supplementInterruption &&
+            (decision?.kind === "close" || decision?.kind === "quiet_close"))
+          this.#applyLeadClose(completed);
         if (verified) this.#saveVerifiedLeadMemory(result,task.id,traceId);
       };
       const receiveOnly=!!current.source && this.channels.isReceiveOnly(current.source.channel);
