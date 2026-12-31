@@ -3276,6 +3276,7 @@ test("Lead execution opens and updates one task record across a later scope chan
     const record=join(o.workspace,"TASK.md");
     if (++runs===1) {
       recordPath=record;
+      assert.match(await readFile(record,"utf8"), /Verify the Editor artifact/);
       await writeFile(record,"# Goal: verify artifact A\nOwner: Alex\nStage: build checked\n");
     } else {
       assert.equal(record,recordPath);

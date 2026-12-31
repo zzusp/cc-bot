@@ -1,7 +1,7 @@
 import type { RouterReplyRecovery } from "./channels/store.ts";
 import { parseSettlement, settlementGuide, settlementSchema } from "./ledger/settlement.ts";
 import { replyTimeLabel } from "./reply-time.ts";
-import { taskRecordName, taskWorkspacePath } from "./task-workspace.ts";
+import { ensureTaskRecord, taskRecordName, taskWorkspacePath } from "./task-workspace.ts";
 import { retainedOperationDeadline } from "./operation-lifetime.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -5677,6 +5677,13 @@ export class CCApplication {
     const abortController = input.publisher ?? this.#options.abortController;
     const workspace = input.taskId && (role === "work" || role === "review" || role === "goal-review") ? this.#taskWorkspace(input.taskId) : this.#options.workspace;
     await mkdir(workspace, { recursive: true });
+    if (input.taskId && (role === "work" || role === "review" || role === "goal-review")) {
+      const task = this.ledger.task(input.taskId);
+      const title = (task?.title ?? turn.task ?? "Task " + input.taskId).replace(/[\r\n]+/gu, " ").trim();
+      const createdAt = task?.createdAt ?? new Date().toISOString();
+      await ensureTaskRecord(this.#options.workspace, input.taskId,
+        `# Task: ${title}\n\n- Task ID: \`${input.taskId}\`\n- Created: ${createdAt}\n\n## Goal\n\n${title}\n\n## Current state\n\nTask workspace initialized before the first execution turn.\n`);
+    }
     if (role === "router" && !input.openResident && !this.#available()) throw new RoleRunError("router-paused");
     this.#activeRoles.set(role, (this.#activeRoles.get(role) ?? 0) + 1);
     const scope = { traceId: input.traceId };

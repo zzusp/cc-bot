@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createWebAPI } from "../src/console/web-api.ts";
-import { taskRecordName, taskWorkspacePath } from "../src/task-workspace.ts";
+import { ensureTaskRecord, readTaskRecord, taskRecordName, taskWorkspacePath } from "../src/task-workspace.ts";
 
 test("task detail record reads only the fixed TASK.md of the selected task", async t => {
   const workspace = await mkdtemp(join(tmpdir(), "cc-task-record-"));
@@ -39,4 +39,20 @@ test("task detail record reads only the fixed TASK.md of the selected task", asy
   await writeFile(await prepare("large"), Buffer.alloc(96 * 1024 + 1, "a"));
   assert.deepEqual((await get("large"))?.value, {status: "too-large"});
   await assert.rejects(async () => get("unknown"), {status: 404});
+});
+
+
+test("task continuity record is initialized once and survives concurrent first turns", async t => {
+  const workspace = await mkdtemp(join(tmpdir(), "cc-task-record-init-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const first = "# First goal\n";
+  const paths = await Promise.all([
+    ensureTaskRecord(workspace, "same-task", first),
+    ensureTaskRecord(workspace, "same-task", "# Must not overwrite\n")
+  ]);
+  assert.equal(paths[0], paths[1]);
+  assert.equal(await readFile(paths[0], "utf8"), first);
+  await ensureTaskRecord(workspace, "same-task", "# Must not overwrite later\n");
+  assert.equal(await readFile(paths[0], "utf8"), first);
+  assert.equal((await readTaskRecord(workspace, "same-task")).status, "ready");
 });
