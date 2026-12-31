@@ -17,6 +17,7 @@ test("Lead settlement waits only for a dependency that prevents remaining work",
   assert.match(settlementGuide,/successful send and a matching receipt/i);
   assert.match(settlementGuide,/not complete or closed/i);
   assert.match(settlementGuide,/never treat a generated draft.*external delivery/i);
+  assert.match(settlementGuide,/do not choose close merely to preserve an unresolved delivery gap/i);
 });
 
 test("Lead may block while choosing a timed follow-up", () => {
