@@ -4018,8 +4018,12 @@ export class CCApplication {
 
   async #applyLeadClose(task:Task) {
     const s=task.settlement;
-    if (s?.decision?.kind!=="close" && s?.decision?.kind!=="quiet_close" || task.phase!=="running" || task.requirementEventId!==s.requirement ||
+    const decision = s?.decision;
+    if (!s || !decision || task.phase!=="running" || task.requirementEventId!==s.requirement ||
         task.interruption || task.followUp && task.followUp.eventId===s.waitEventId) return;
+    const completesWithoutOutwardDelivery = decision.kind === "complete" &&
+      !task.work?.resultRequest && !task.resultDelivery;
+    if (decision.kind!=="close" && decision.kind!=="quiet_close" && !completesWithoutOutwardDelivery) return;
     const final=this.ledger.receipt(s.roundId+":delivery");
     const report=this.ledger.receipt(s.roundId+":round-outcome");
     const receipt=final ?? report;
@@ -4027,13 +4031,13 @@ export class CCApplication {
     // for a final receipt when Work explicitly selected a result route.
     const needsFinal=!!final || !!task.review?.finalApproved && !!task.work?.resultRequest &&
       !this.channels.usesPlatformReplies(task.work.resultRequest.source.channel);
-    if ((!s.decision.waiting && needsFinal && !final) || receipt && receipt.outcome!=="sent") return;
-    const waiting=s.decision.waiting ? s.checkedFollowUp : undefined;
-    if (s.decision.scope === "round") {
+    if ((!decision.waiting && needsFinal && !final) || receipt && receipt.outcome!=="sent") return;
+    const waiting=decision.waiting ? s.checkedFollowUp : undefined;
+    if (decision.scope === "round") {
       // A Lead close is a task decision, not an internal round state.  Keep
       // no round-close marker that can leave the task card running or make
       // recovery depend on another hidden round transition.
-      this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,...(waiting && {waiting})});
+      this.ledger.record(task.id,{kind:"close",reason:decision.reason,...(waiting && {waiting})});
       this.#continueAutonomousSchedule(this.ledger.task(task.id) ?? task);
       return;
     }
@@ -4042,7 +4046,7 @@ export class CCApplication {
       this.#continueAutonomousSchedule(task);
       return;
     }
-    this.ledger.record(task.id,{kind:"close",reason:s.decision.reason,reportReceiptId:receipt?.id,...(waiting && {waiting})});
+    this.ledger.record(task.id,{kind:"close",reason:decision.reason,reportReceiptId:receipt?.id,...(waiting && {waiting})});
     this.#continueAutonomousSchedule(this.ledger.task(task.id) ?? task);
   }
 
