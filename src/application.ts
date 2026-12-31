@@ -4726,6 +4726,16 @@ export class CCApplication {
           const finalHandoff = dispatchIntent?.finalReceived() || this.ledger.finalReceiptsForWork(workEventId).length > 0;
           const candidateForDelivery = !recorded.settlement || !recorded.settlement.rejection &&
             (!settlementDecision || settlementDecision.kind === "complete") && finalHandoff;
+          const completionWithoutOutwardDelivery = settlementDecision?.kind === "complete" &&
+            !recorded.work?.resultRequest && !recorded.resultDelivery;
+          if (completionWithoutOutwardDelivery) {
+            // A self-contained/read-only task has no channel receipt to wait
+            // for. Let the Lead's complete decision close it directly instead
+            // of leaving an ownerless open settlement for the claim/exhaustion
+            // watchdog.
+            await this.#settleLead(task.id, workEventId);
+            return;
+          }
           const goalOnlyResult = candidateForDelivery && !recorded.review && !recorded.work?.operation?.authorization;
           if (goalOnlyResult) {
             // Ordinary results are judged by Goal Review, not text Review. Run that
