@@ -111,7 +111,7 @@ test("explicit cancellation interrupts the live SDK Bash operation before acknow
       return {type:"tool_use",id:"toolu_cancel_stale",name:"StructuredOutput",input:{decision:{kind:"complete",reason:"The old operation returned."}}};
     }
     const publication=preparedRouterSend(request,"toolu_cancel_assign");if(publication)return publication;
-    if(last.includes("cancel this test")&&taskId)return {type:"tool_use",id:"toolu_cancel_route",name:"StructuredOutput",input:{action:"close",taskId,instruction:"Stop the explicitly cancelled task",outline:{conclusion:"Stopped"},text:"Stopped"}};
+    if(last.includes("cancel this test")&&taskId){assert.match(JSON.stringify(request.system),/For an explicit cancellation, return StructuredOutput action close/); return {type:"tool_use",id:"toolu_cancel_route",name:"StructuredOutput",input:{action:"close",taskId,instruction:"Stop the explicitly cancelled task",outline:{conclusion:"Stopped"},text:"Stopped"}};}
     if(last.includes("toolu_cancel_assign"))return {type:"tool_use",id:"toolu_cancel_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     return {type:"tool_use",id:"toolu_start_cancel",name:"StructuredOutput",input:{action:"lead",title:"Cancellable task",instruction:"Run the cancellable operation",outline:{conclusion:"Starting"},text:"Starting"}};
   });
