@@ -122,18 +122,18 @@ test("compaction guidance follows the active role, including read-only Lead turn
   assert.match(router, /source conversation, message and audience/);
   assert.doesNotMatch(router, /active peer addresses/);
   for (const mode of [{}, {readOnlyProgress: true}, {readOnlyProgress: true, liveVerification: true}]) {
-    const lead = prompt({ ...common, role: "work", ...mode });
+    const lead = prompt({ ...common, role: "lead", ...mode });
     assert.match(lead, /receipt IDs from pending checks and unknown effects/);
     assert.match(lead, /active peer addresses/);
     assert.doesNotMatch(lead, /Keep each open task separate/);
   }
   for (const role of ["control", "review"] as const)
     assert.doesNotMatch(prompt({ ...common, role }), /When compacting/);
-  assert.doesNotMatch(prompt({ ...common, role: "work", threadSend: true }), /When compacting/);
+  assert.doesNotMatch(prompt({ ...common, role: "lead", threadSend: true }), /When compacting/);
 });
 
 test("Lead collaboration uses a direct session register instead of lifecycle protocol", () => {
-  const options = buildSessionOptions({ role: "work", workspace: tmpdir(), dataDir: tmpdir(), env: {} });
+  const options = buildSessionOptions({ role: "lead", workspace: tmpdir(), dataDir: tmpdir(), env: {} });
   const prompt = JSON.stringify(options.systemPrompt);
   assert.match(prompt, /simple collaboration register/);
   assert.match(prompt, /native session identifier/);
@@ -148,9 +148,9 @@ test("Goal Review returns a direct finding to Lead without a routing prefix", ()
   const options = buildSessionOptions({ role: "goal-review", workspace: tmpdir(), dataDir: tmpdir(), env: {} });
   const prompt = JSON.stringify(options.systemPrompt);
   assert.match(prompt, /Return your independent finding directly to the assigning Lead/);
-  assert.match(prompt, /This is a message payload, not a StructuredOutput call/);
+  assert.match(prompt, /through native SendMessage in natural language/);
   assert.doesNotMatch(prompt, /goal-review-verdict:/);
-  assert.match(prompt, /Do not add routing prefixes/);
+  assert.match(prompt, /Do not use StructuredOutput, fixed JSON, routing prefixes, work IDs or lifecycle decisions/);
 });
 
 test("read-only verification knows the authenticated GitHub capability without exposing a credential", async t=>{
