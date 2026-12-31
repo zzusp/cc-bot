@@ -4294,6 +4294,20 @@ export class CCApplication {
       const s=task.settlement;
       if (!s || s.state!=="open" || task.phase!=="running" || task.followUp || task.interruption ||
           this.#inFlight.has(task.id)) continue;
+      const resultSource = task.work?.resultRequest?.source;
+      const ordinarySent = resultSource && this.ledger.recentReceiptsInScope(task.id, resultSource)
+        .find(receipt => receipt.outcome === "sent" && receipt.final !== true);
+      const finalSent = this.ledger.finalReceiptsForWork(s.roundId)
+        .some(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(task, receipt));
+      if (!s.decision && task.work?.resultRequest && ordinarySent && !finalSent) {
+        // An ordinary progress message was acknowledged, so continue the same
+        // Lead round and require its separate final message before settlement.
+        this.#trackWork(task.id, async () => {
+          await this.#recoverUnsentFinalDelivery(task, s.roundId,
+            "ordinary-receipt-final-recovery:" + s.roundId);
+        }, true);
+        continue;
+      }
       this.#trackWork(task.id,()=>this.#settleLead(task.id,s.roundId),true);
     }
     if (this.#options.run) return;
