@@ -151,7 +151,7 @@ test("Watch does not reroute repaired checks or invent a missing original task",
   const app = new CCApplication({workspace:dir,dataDir:dir,ledger,channels,run:async options=>{
     roles.push(options.role);
     if(options.role==="watch")return result("watch",{status,conclusion:"Checked",findings:[],actions:[],verification:[]});
-    return result("router",{action:"work",taskId:"missing",title:"Must not create",instruction:"Resume"});
+    return result("router",{action:"lead",taskId:"missing",title:"Must not create",instruction:"Resume"});
   }});
   t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   const due=()=>ledger.saveSchedule({id:"watch-self-check",instruction:"Wake Watch",checkAt:new Date(Date.now()-1000).toISOString(),recurrence:{kind:"interval",minutes:240},taskId:null});

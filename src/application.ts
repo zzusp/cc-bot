@@ -1426,14 +1426,16 @@ export class CCApplication {
         // Unlike an unsolicited native peer turn, this ordinary Router turn has
         // a caller that executes the returned decision and records the outcome.
         const fallback = this.#assistanceFallback();
-        const decision = await this.#askRouter<Decision>({
+        const routed = await this.#askRouter<Decision>({
           event: "watch-check",
-          objective: "Act on this internal Watch report. If the issue requires the original task Lead to continue, choose work with its exact existing taskId and the new evidence/instruction. Do not create a task. For a Bot mechanism incident that needs external help, choose assist with the message for the configured fallback conversation, without a named recipient. If no action is needed, choose ignore. Evaluate the current ledger before reopening an ended task; do not reopen intentionally withdrawn work.",
+          objective: "Act on this internal Watch report. If the issue requires the original task Lead to continue, choose lead with its exact existing taskId and the new evidence/instruction. Do not create a task. For a Bot mechanism incident that needs external help, choose assist with the message for the configured fallback conversation, without a named recipient. If no action is needed, choose ignore. Evaluate the current ledger before reopening an ended task; do not reopen intentionally withdrawn work.",
           message: JSON.stringify(report),
           currentFacts: [...(fallback ? ["Configured assistance fallback: " + JSON.stringify(fallback)] : ["No assistance fallback configured."]),
             ...this.ledger.tasks().filter(task => task.phase !== "closed" && task.phase !== "delivered").map(task => describe(task))]
         }, undefined, {traceId:checkId});
         if (!this.#available()) return;
+        const decision:Decision|undefined = routed && (routed as {action:string}).action === "lead"
+          ? {...routed,action:"work"} : routed;
         let verification: string;
         if (decision?.action === "work") {
           const task = decision.taskId && this.ledger.task(decision.taskId);

@@ -65,11 +65,11 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
     }
     if(sys.includes("You are Router")){
       const decision = last.includes("<event>watch-check</event>") ?
-        {action:"work",taskId,instruction:"Verify the recovered scheduled status source."} :
-        {action:"work",title:"Local original scheduled status goal",instruction:"Observe and wait for scheduled status."};
+        {action:"lead",taskId,instruction:"Verify the recovered scheduled status source."} :
+        {action:"lead",title:"Local original scheduled status goal",instruction:"Observe and wait for scheduled status."};
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_watch_route_"+i,input:decision};
     }
-    if(sys.includes("You are Work")){
+    if(sys.includes("You are Lead")){
       if(all.includes(finding)){
         observedContinuation++;
         assert.match(last,/<cross-session-message/);
@@ -79,7 +79,7 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
         observedOriginal++;
         assert.match(all,/Local original goal/);
       }
-      const plan={kind:"time",trigger:"automatic",condition:"Next signed status publication",assignee:"Lead",nextStep:"Check publication",checkAt:new Date(Date.now()+7200000).toISOString()};
+      const plan={kind:"time",trigger:"automatic",condition:"Next signed status publication",assignee:"status-provider",nextStep:"Check publication",checkAt:new Date(Date.now()+7200000).toISOString()};
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_watch_work_"+i,input:{decision:{kind:"wait",reason:"Await scheduled publication"},update:{action:"follow_up",plan}}};
     }
     return {type:"text",text:"Initialized."};
@@ -101,7 +101,7 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
     assert.equal(ledger.tasks().length,1);
     const before=ledger.tasks()[0]!;
     taskId=before.id;
-    const previousLead=before.sessions.work;
+    const previousLead=before.sessions.lead;
     assert.ok(previousLead);
     assert.ok(observedOriginal);
     assert.ok(before.followUp);
@@ -120,7 +120,7 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
     await watch;await app.waitForPatrol();await app.waitForWork();
     assert.ok(observedContinuation,JSON.stringify(ledger.watchRuns()));
     assert.equal(ledger.tasks().length,1);
-    assert.equal(ledger.task(taskId)?.sessions.work,previousLead);
+    assert.equal(ledger.task(taskId)?.sessions.lead,previousLead);
     assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,2);
     assert.equal(ledger.events(taskId).filter(e=>e.kind==="work-complete"&&e.sessionId===previousLead).length,2);
     assert.match(JSON.stringify(ledger.watchRuns()[0]!.verification),/Original task assignment submitted/);
