@@ -1151,7 +1151,7 @@ test("ledger stops waking the same unresolved interruption without progress: "+v
   const source = { channel:"fixture", conversationId:"test-room", messageId:"original-loop" };
   let checks=0, reviews=0;
   const f = await fixture(t, async (options, turn) => {
-    assert.equal(options.role,"work");
+    assert.equal(options.role,"lead");
     assert.equal(options.resume,"original-loop-lead");
     assert.equal(turn.objective,"Continue the original task.");
     assert.equal(JSON.parse(turn.message).kind,"interruption");
@@ -1164,7 +1164,7 @@ test("ledger stops waking the same unresolved interruption without progress: "+v
   f.channels.receive(message(source.messageId,"Start the operation"));
   f.channels.acknowledge([f.channels.nextBatch(1)[0]!.sequence]);
   f.ledger.createTask({id:taskId,title:"Operation",source});
-  f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"original-loop-lead"});
+  f.ledger.record(taskId,{kind:"link-session",role:"lead",sessionId:"original-loop-lead"});
   f.ledger.record(taskId,{kind:"interrupted",reason:"disconnected",detail:"Original operation disconnected."});
   const before = f.ledger.task(taskId)!;
   await f.app.patrol("2030-01-01T00:00:00Z");
@@ -2248,9 +2248,9 @@ test("Lead result is not blocked by an application-created Goal Review", async t
   const f=await fixture(t,async (options,turn)=>{
     if(options.role==="router"){
       assert.equal(options.agents?.["result-ownership-reviewer"],undefined);
-      return result("router","",{action:"work",title:"Report verified fixture outcome",instruction:"Read back the fixture"});
+      return result("router","",{action:"lead",title:"Report verified fixture outcome",instruction:"Read back the fixture"});
     }
-    if(options.role==="work"){
+    if(options.role==="lead"){
       assert.equal(options.agents?.["result-ownership-reviewer"],undefined);
       executions++;
       return result("lead","Two publish attempts failed validation because the same required field was missing.\n<review-evidence>Two fixture records match; the publish validation rejected the same missing field.</review-evidence>");
@@ -3064,7 +3064,7 @@ test("verified Lead learning survives rejection without a reviewer writing memor
 test("a live breakpoint recovery updates detail and lists without clearing the ledger", async t => {
   const id="recovering-badge", active=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
   const f=await fixture(t,async options=>{
-    assert.equal(options.role,"work");
+    assert.equal(options.role,"lead");
     active.resolve();
     await release.promise;
     return result("recovering-lead","No new evidence.");
@@ -3072,7 +3072,7 @@ test("a live breakpoint recovery updates detail and lists without clearing the l
   const source={channel:"fixture",conversationId:"test-room",messageId:"badge-source"};
   f.ledger.createTask({id,title:"Recover the original fixture",source});
   f.ledger.record(id,{kind:"start"});
-  f.ledger.record(id,{kind:"link-session",role:"work",sessionId:"recovering-lead"});
+  f.ledger.record(id,{kind:"link-session",role:"lead",sessionId:"recovering-lead"});
   const interrupted=f.ledger.record(id,{kind:"interrupted",reason:"disconnected",detail:"The original effect needs verification."});
   const {api}=createWebAPI({
     app:f.app,channels:f.channels,ledger:f.ledger,history:{leadExecutionMilliseconds:()=>null},
@@ -3084,7 +3084,7 @@ test("a live breakpoint recovery updates detail and lists without clearing the l
   assert.equal((await detail()).state,"interrupted");
   const running=f.app.patrol("2030-01-01T00:00:00Z");
   try {
-    await active.promise;
+    await Promise.race([active.promise,running.then(()=>assert.fail("Original Lead did not enter recovery"))]);
     const live=await detail();
     assert.equal(live.state,"running");
     assert.equal(live.lifecycleStage,"recovering");
