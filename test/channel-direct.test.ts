@@ -24,8 +24,8 @@ test("Lead's direct ChannelGateway tool returns the provider receipt without Rou
     return {type:"tool_use",id:"toolu_direct_route",name:"StructuredOutput",input:{action:"lead",title:"Direct channel check",instruction:"Perform the direct channel check",outline:{conclusion:"Checking now"},text:"Checking now"}};
   });
   const store=new ChannelStore(join(f.dataDir,"direct-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"direct-tasks.sqlite"));
-  const sent:string[]=[];
-  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:intent.text===ordinary?"provider-1":intent.text===final?"provider-2":"provider-ack"};}}]});
+  const sent:string[]=[]; let statusCalls=0;
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,...(intent.text===ordinary?{state:"pending" as const,providerId:"pending-1"}:{state:"sent" as const,messageId:intent.text===final?"provider-2":"provider-ack"})};},async status(receipt){statusCalls++;return {...receipt,state:"sent",messageId:"provider-1"};}}]});
   const app=new CCApplication({...f,channels,ledger});
   try{
     await app.startRouter();
@@ -34,6 +34,7 @@ test("Lead's direct ChannelGateway tool returns the provider receipt without Rou
     assert.equal(observed,true,JSON.stringify({sent,tasks:ledger.tasks(),events:app.snapshot().events.filter(e=>e.state==="failed")}));
     assert.deepEqual(sent.filter(x=>[ordinary,final].includes(x)),[ordinary,final]);
     assert.ok(ledger.tasks()[0]?.work);
+    assert.ok(statusCalls>=1,"accepted provider operation was checked directly before Lead settlement");
     assert.ok(!app.snapshot().events.some(e=>e.kind==="router.delivery.received" || e.kind==="router.intent.queued"));
   }finally{await app.close();ledger.close();store.close();}
 });

@@ -5899,8 +5899,20 @@ export class CCApplication {
         dispatch.submitted();
         const outcome=await dispatch.processed;
         dispatchIntentSubmitted=true;
-        const receipt=this.channels.store.receipt(dispatch.operation);
+        // A provider may return an accepted operation before its message ID exists.
+        // Query that same operation through ChannelGateway; never send it again.
+        let receipt=this.channels.store.receipt(dispatch.operation);
+        const deadline=Date.now()+15_000;
+        while (receipt && (receipt.state === "pending" || receipt.state === "unknown") && receipt.providerId && Date.now()<deadline) {
+          receipt=await this.channels.refresh(dispatch.operation,AbortSignal.timeout(Math.max(1,deadline-Date.now())));
+          if (!receipt || !["pending","unknown"].includes(receipt.state)) break;
+          await new Promise(resolve=>setTimeout(resolve,500));
+        }
         const recorded=this.ledger.receipt(dispatch.operation);
+        if (receipt && recorded?.outcome === "unknown") {
+          if (recorded.purpose === "assistance") this.#observeAssistance(recorded,receipt);
+          else await this.#observeReply(recorded,receipt);
+        }
         const state=receipt?.state === "sent" && receipt.messageId ? "sent" : receipt?.state === "sent" ? "unknown" : receipt?.state ?? (recorded?.outcome === "failed" || outcome ? "failed" : "unknown");
         return {content:[{type:"text" as const,text:JSON.stringify({state,receiptId:receipt?.id ?? recorded?.id,messageId:receipt?.messageId ?? recorded?.messageId,reason:receipt?.reason ?? outcome})}]};
       })]}) : undefined;
