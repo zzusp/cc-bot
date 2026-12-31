@@ -1218,46 +1218,7 @@ test("new task gives an explicit or rough estimate, or a distinct progress check
 
 // Current native SDK equivalent: sdk-native-blocker-closure-contract.test.ts.
 
-for (const viaControl of [false, true]) test("a clarified task goal renames the original card without replacing its Lead, control=" + viaControl, async t => {
-  const oldTitle = "这是你的工作", newTitle = "排查编辑器发布日志";
-  const id = "existing-task";
-  const workRuns: Array<string | undefined> = [];
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "control") return result("control", "", { taskId:id, evidence:"The quoted work is the existing task." });
-    if ((options.role === "review" || options.role === "goal-review")) return result("review", "", { accepted:true });
-    if (turn.objective.includes("passed temporary review")) return result(options.role, "", { action:"reply",text:"Report ready." });
-    if (options.role === "work") {
-      workRuns.push(options.resume);
-      return result("original-lead", "The scoped logs were checked.");
-    }
-    if (turn.message === "具体是排查编辑器发布日志") {
-      assert.match(options.guidance ?? "", /continues the same task; change updatedTitle only when the goal changes/);
-      return result("router", "", viaControl
-        ? { action:"control", taskId:id, controlAction:"work", updatedTitle:"  " + newTitle + "  ", instruction:"Check only relevant logs." }
-        : { action:"work", taskId:id, updatedTitle:"  " + newTitle + "  ", instruction:"Check only relevant logs." });
-    }
-    return result("router", "", {action:"reply",taskId:id,text:"收到，保留原任务。",updatedTitle:"不应因为普通回复改名"});
-  });
-  const original = message("original",oldTitle);
-  f.channels.receive(original);
-  f.channels.acknowledge(f.channels.nextBatch(5).map(row=>row.sequence));
-  f.ledger.createTask({id,title:oldTitle,source:original});
-  f.ledger.record(id,{kind:"link-session",role:"work",sessionId:"original-lead"});
-  f.channels.receive(message("clarified","具体是排查编辑器发布日志","original"));
-  await f.app.poll();
-  await f.app.waitForControl();
-  await f.app.waitForWork();
-  assert.equal(f.ledger.task(id)?.title,newTitle);
-  assert.equal(f.ledger.task(id)?.sessions.work,"original-lead");
-  assert.equal(f.ledger.tasks().length,1);
-  assert.deepEqual(workRuns,["original-lead"]);
-  assert.equal(f.app.snapshot().tasks.find(task=>task.id===id)?.title,newTitle);
-  assert.equal(f.ledger.events(id).filter(event=>event.kind==="add-source" && event.updatedTitle===newTitle).length,1);
-  f.channels.receive(message("evidence","补一条证据","clarified"));
-  await f.app.poll();
-  await f.app.waitForControl();
-  assert.equal(f.ledger.task(id)?.title,newTitle,"an ordinary reply must not rename the task");
-});
+// Current native SDK equivalent: sdk-native-clarified-title-contract.test.ts.
 
 
 // Current native SDK equivalent: sdk-native-private-evidence-contract.test.ts.
