@@ -1,4 +1,6 @@
 import { withReplyReview } from "./fixtures/reply-review.ts";
+import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
+import { startSession } from "../src/runtime.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -48,7 +50,7 @@ test("Router asks before Work, records only confirmed assistance and associates 
     if (turn.event === "ledger-notice") {
       routeRecoveryCalls++;
     }
-    if (role === "work" && turn.message === "Ask on the failed task") {
+    if (role === "lead" && turn.message === "Ask on the failed task") {
       return decision({ action: "assist", assistance: { ...assistance, text: "Known failure" } });
     }
     assert.equal(role, "router");
@@ -138,44 +140,40 @@ test("Router asks before Work, records only confirmed assistance and associates 
   assert.equal(service.ledger.events(task.id).filter(event => event.kind === "follow-up").length, 1);
 });
 
-test("a reviewed blocker without a named contact reports to the original request and closes", async t => {
-  const dir = await mkdtemp(join(tmpdir(),"cc-unassigned-assistance-"));
-  const ledger = new TaskLedger(join(dir,"tasks.sqlite"));
-  const store = new ChannelStore(join(dir,"channels.sqlite"));
-  const sends: SendIntent[] = [];
-  const channels = new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){
-    // An independent acceptance may finish before or after the short Work turn.
-    if (!intent.id.endsWith(":ack")) {
-      const task = ledger.tasks()[0];
-      assert.equal(task?.phase,"running","the blocker report is sent before recording closure");
-    }
-    sends.push(intent);
-    return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"blocked-receipt"};
-  }}]});
-  t.after(async()=>{store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+test("the original Lead reports a blocker without a named contact before closing", {timeout:90000}, async t => {
   const report = "已核对历史记录。剩余问题需要外部协助，目前没有能确认的联系人，故障本身尚未解决。";
-  const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,guidance},turn)=>{
-    if(role==="work")return {...decision(undefined),sessionId:"work",text:"Read-only checks done; cannot identify the helper."};
-    if((role === "review" || role === "goal-review"))return {...decision(turn.objective==="Independently review whether the task ending matches the effective goal"?{accepted:true,finalApproved:true,reason:"No verified helper or evidence source is available; end this blocked attempt without claiming completion."}:{accepted:true,reason:"Verified partial findings"}),sessionId:"review"};
-    assert.match(guidance??"",/When no suitable or usable communication route remains, address the configured fallback conversation directly/);
-    if (turn.objective.includes("passed temporary review")) {
-      assert.match(turn.objective,/choose close with blockedSummary/);
-      return decision({action:"close",blockedReport:report,instruction:"No confirmed external contact"});
+  const reason="No confirmed external contact";
+  let observed=false;
+  const f=await fixture(t,request=>{
+    const all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      if(!all.includes("toolu_report_blocker"))return {type:"tool_use",id:"toolu_report_blocker",name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:report,route:source.conversationId,replyTo:"original-blocked",final:false,disposition:{action:"reply"}})}};
+      assert.match(last,/blocked-receipt/);observed=true;
+      return {type:"tool_use",id:"toolu_close_blocker",name:"StructuredOutput",input:{decision:{kind:"close",reason}}};
     }
-    return decision({action:"work",title:"Blocked fixture",instruction:"Check available sources"});
-  })});
-  channels.receive(incoming("original-blocked","Check the issue"));
-  await app.poll();
-  await app.waitForWork();
-  const reports=sends.filter(intent=>!intent.id.endsWith(":ack"));
-  assert.deepEqual(reports.map(x=>[x.conversationId,x.replyTo,x.text]),[[source.conversationId,"original-blocked",report]]);
-  const task = ledger.tasks()[0];
-  assert.equal(task?.phase,"closed");
-  assert.equal(task?.closure?.reason,"No confirmed external contact");
-  assert.equal(task?.followUp,undefined);
-  assert.equal(task?.delivery,undefined);
-  assert.equal(ledger.receipt(reports[0]!.id)?.outcome,"sent");
-  assert.equal(await app.patrol(date(35)),undefined);
+    const publication=preparedRouterSend(request,"toolu_assign_blocker");if(publication)return publication;
+    if(last.includes("toolu_assign_blocker"))return {type:"tool_use",id:"toolu_ignore_blocker",name:"StructuredOutput",input:{action:"ignore"}};
+    return {type:"tool_use",id:"toolu_route_blocker",name:"StructuredOutput",input:{action:"lead",title:"Blocked fixture",instruction:"Check available sources and report any remaining blocker",outline:{conclusion:"Checking"},text:"Checking"}};
+  });
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const sends:SendIntent[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){
+    if(intent.text===report)assert.equal(ledger.tasks()[0]?.phase,"running","report before recording closure");
+    sends.push(intent);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:intent.text===report?"blocked-receipt":"ack"};
+  }}]});
+  const app=new CCApplication({...f,channels,ledger});
+  try{
+    await app.startRouter();channels.receive(incoming("original-blocked","Check the issue"));
+    await app.poll();await app.waitForWork();
+    assert.ok(observed);
+    const reports=sends.filter(intent=>intent.text===report);
+    assert.deepEqual(reports.map(x=>[x.conversationId,x.replyTo,x.text]),[[source.conversationId,"original-blocked",report]]);
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.phase,"closed");assert.equal(task.closure?.reason,reason);
+    assert.equal(task.followUp,undefined);assert.equal(task.delivery,undefined);
+    assert.equal(ledger.receipt(reports[0]!.id)?.outcome,"sent");
+    assert.equal(await app.patrol(date(35)),undefined);
+  }finally{await app.close();store.close();ledger.close();}
 });
 
 for (const mode of ["report", "text", "continue", "silent"] as const) test("assistance deadline: " + mode, async t => {
@@ -220,7 +218,7 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
   const responsibility={...source,messageId:"database-responsibility"};
   channels.receive({...incoming(responsibility.messageId,"For this task Alice owns database questions.",source.conversationId),senderId:"requester"});
   ledger.record(task.id,{kind:"add-source",source:responsibility,requirement:true});
-  ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"original-work"});
+  ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:"original-work"});
   ledger.recordReceipt({id:"assist-old",taskId:task.id,source,outcome:"sent",purpose:"assistance",messageId:"assistance-message",recipientId:"helper",at:date(4),
     assistance:{channel:"fixture",conversationId:crossRef.conversationId,nextStep:"Confirm fixture result",checkAt:deadline,requestedAt:date(3),recipientName:"示例同事",requestText:"核对迁移前的角色，以及当前报表权限。",blockingReason:"只读入口登录未完成，取不到记录。",ownerRef}});
   let checked=0;
@@ -228,7 +226,7 @@ for (const mode of ["report", "text", "continue", "silent"] as const) test("assi
   let leadCalls=0;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume,readOnlyProgress},turn)=>{
     if((role === "review" || role === "goal-review"))return {...decision({accepted:true,finalApproved:turn.objective==="Independently review whether the task ending matches the effective goal",reason:"The recorded response window ended; the fixture has no further action in this attempt."}),sessionId:"review"};
-    assert.equal(role,"work");
+    assert.equal(role,"lead");
     assert.equal(resume,"original-work");
     assert.equal(turn.objective,"Continue the original task.");
     assert.equal(JSON.parse(turn.message).kind,"follow-up");
@@ -302,7 +300,7 @@ for (const found of [false,true,"provider-rejected","transport-disconnected"] as
     resources:async()=>({indexes:[found?"Directory: Alice is reachable; Bob generally owns databases.":"Directory: Bob's profile does not cover this database."]}),
     run:withReplyReview(async(options,turn)=>{
       if((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return decision({accepted:true,finalApproved:true,reason:"No reachable migration owner; end this attempt with the reported gap."});
-      assert.equal(options.role,"work");assert.equal(options.resume,"original-lead");assert.equal(historyCalls,0);
+      assert.equal(options.role,"lead");assert.equal(options.resume,"original-lead");assert.equal(historyCalls,0);
       assert.match(JSON.stringify(turn.history),/Alice owns the migration database for this task/);
       assert.match(options.guidance??"",/Directory:/);
       return decision(found?{action:"assist",assistance:{recipientName:"Alice",text:"Can you confirm the missing migration timestamp?",nextStep:"Compare the migration timestamp",checkAt:"2090-01-01T00:00:00Z"}}
@@ -315,7 +313,7 @@ for (const found of [false,true,"provider-rejected","transport-disconnected"] as
   const task=ledger.createTask({id:"assigned-db",title:"Check migration",source});
   ledger.record(task.id,{kind:"add-source",source:ownerRef});
   ledger.record(task.id,{kind:"add-source",source:assignmentRef,requirement:true});
-  ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"original-lead"});
+  ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:"original-lead"});
   ledger.recordReceipt({id:"previous-wait",taskId:task.id,source,outcome:"sent",purpose:"assistance",messageId:"old-help",recipientId:"different-helper",
     assistance:{channel:"fixture",conversationId:"old-room",nextStep:"Get the missing timestamp",checkAt:deadline,requestedAt:date(1)}});
   assert.equal((await app.patrol(deadline))?.taskId,task.id);
@@ -342,53 +340,49 @@ for (const found of [false,true,"provider-rejected","transport-disconnected"] as
   }
 });
 
-test("patrol preserves the predecessor wake for a plan recorded before the ID was retired", async t => {
-  const dir = await mkdtemp(join(tmpdir(), "cc-follow-up-"));
-  const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
-  const store = new ChannelStore(join(dir, "channels.sqlite"));
-  const channels = new ChannelGateway({ store, adapters: [] });
-  t.after(async () => { store.close(); ledger.close(); await rm(dir, { recursive: true, force: true }); });
-  ledger.createTask({ id: "prereq", title: "Approve release" });
-  ledger.createTask({ id: "dependent", title: "Verify release" });
-  ledger.createTask({ id: "timed", title: "Record on schedule" });
-  ledger.record("dependent", { kind: "link-session", role: "work", sessionId: "original-work" });
-  const plan = { kind: "prerequisite", taskId: "prereq", assignee: "router",
-    nextStep: "Verify against the prerequisite outcome", checkAt: date(20) } as const;
-  ledger.record("dependent", { kind: "follow-up", plan, at: date(0) });
-  ledger.record("timed", { kind: "follow-up", plan: { kind: "time", assignee: "router",
-    nextStep: "Check the scheduled delivery", checkAt: date(6) }, at: date(0) });
-  let resumed: string | undefined;
-  let observed = 0;
-  const app = new CCApplication({ dataDir: dir, workspace: dir, channels, ledger, run: withReplyReview(async ({ role, resume, readOnlyProgress }, turn) => {
-    if (role === "work" && !readOnlyProgress) {
-      resumed = resume;
-      return { sessionId: "original-work", text: "Verified result", durationMs: 1 };
+test("patrol preserves the predecessor wake for a plan recorded before the ID was retired", {timeout:90000}, async t => {
+  let observed=0,continued=false;
+  const f=await fixture(t,request=>{
+    const schema=request.tools?.find((tool:any)=>tool.name==="StructuredOutput")?.input_schema;
+    const action=schema?.properties?.action?.enum;
+    const last=JSON.stringify(request.messages.at(-1));
+    if(action?.includes("work") && action?.includes("follow_up")){
+      observed++;
+      if(last.includes("timed"))return {type:"tool_use",id:"toolu_timed_noop",name:"StructuredOutput",input:{action:"ignore"}};
+      assert.match(last,/prereq/);assert.match(last,/Verified prerequisite/);assert.match(last,/closed/);
+      return {type:"tool_use",id:"toolu_predecessor_resume",name:"StructuredOutput",input:{action:"work",instruction:"Continue from the confirmed prerequisite"}};
     }
-    if ((role === "review" || role === "goal-review")) return { ...decision({ accepted: true, finalApproved:true, reason: "The prerequisite and dependent result are verified." }), sessionId: "review" };
-    // The notice is the protocol; the wording of the Router objective can change.
-    if (!turn.message.startsWith("{")) return decision({ action: "close" });
-    const notice = JSON.parse(turn.message);
-    observed++;
-    if (notice.taskId === "timed") return decision({ action: "ignore" });
-    assert.equal(role, "work");
-    assert.equal(resume, "original-work");
-    const predecessor = JSON.parse(turn.evidence!.find(line => line.startsWith("Prerequisite: "))!.slice(14));
-    assert.equal(predecessor.id, "prereq");
-    assert.equal(notice.trigger,"prerequisite");
-    assert.equal(predecessor.status, "closed");
-    assert.equal(predecessor.closure.reason, "Verified prerequisite");
-    return decision({ action: "work", instruction: "Continue from the confirmed prerequisite" });
-  }) });
-  assert.deepEqual(ledger.task("dependent")?.followUp?.plan,plan);
-  assert.equal(await app.patrol(date(5)), undefined);
-  ledger.record("prereq", { kind: "close", reason: "Verified prerequisite", at: date(7) });
-  assert.equal((await app.patrol(date(8)))?.taskId, "timed");
-  assert.equal((await app.patrol(date(8)))?.taskId, "dependent");
-  await app.waitForWork();
-  assert.equal(resumed, "original-work");
-  assert.equal(ledger.task("dependent")?.phase, "closed");
-  assert.equal(ledger.nextDue(date(22))?.taskId, "timed", "A no-op must stay pending without starving other tasks");
-  assert.equal(observed, 2);
+    if(schema?.properties?.decision){continued=true;return {type:"tool_use",id:"toolu_predecessor_closed",name:"StructuredOutput",input:{decision:{kind:"close",reason:"The prerequisite and dependent result are verified."}}};
+    }
+    if(action?.includes("ignore")){if(last.includes("timed"))observed++;return {type:"tool_use",id:"toolu_predecessor_ignore",name:"StructuredOutput",input:{action:"ignore"}};}
+    return {type:"text",text:"Original dependent task history"};
+  });
+  let sid:string|undefined;
+  for await(const event of startSession({...f,role:"lead",input:"Save the original dependent task history",maxTurns:2}))if(event.type==="result"&&event.subtype==="success")sid=event.session_id;
+  assert.ok(sid);
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const channels=new ChannelGateway({store,adapters:[]});
+  const app=new CCApplication({...f,channels,ledger});
+  ledger.createTask({id:"prereq",title:"Approve release"});
+  ledger.createTask({id:"dependent",title:"Verify release"});
+  ledger.createTask({id:"timed",title:"Record on schedule"});
+  ledger.record("dependent",{kind:"link-session",role:"lead",sessionId:sid});
+  const plan={kind:"prerequisite",taskId:"prereq",assignee:"router",nextStep:"Verify against the prerequisite outcome",checkAt:date(20)} as const;
+  ledger.record("dependent",{kind:"follow-up",plan,at:date(0)});
+  ledger.record("timed",{kind:"follow-up",plan:{kind:"time",assignee:"router",nextStep:"Check the scheduled delivery",checkAt:date(6)},at:date(0)});
+  try{
+    await app.startRouter();
+    assert.deepEqual(ledger.task("dependent")?.followUp?.plan,plan);
+    assert.equal(await app.patrol(date(5)),undefined);
+    ledger.record("prereq",{kind:"close",reason:"Verified prerequisite",at:date(7)});
+    assert.equal((await app.patrol(date(8)))?.taskId,"timed");
+    assert.equal((await app.patrol(date(8)))?.taskId,"dependent");
+    await app.waitForWork();
+    assert.ok(continued);assert.equal(ledger.task("dependent")?.sessions.lead,sid);
+    assert.equal(ledger.task("dependent")?.phase,"closed");
+    assert.equal(ledger.nextDue(date(22))?.taskId,"timed","A no-op stays pending without starving others");
+    assert.equal(observed,2);
+  }finally{await app.close();store.close();ledger.close();}
 });
 
 for (const assigned of [true, false]) test("assistance audit goes directly to the existing Lead and requires a real result: " + assigned, async t => {
@@ -402,13 +396,13 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
   }}]});
   t.after(async()=>{store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
   ledger.createTask({id:"assistance-audit",title:"Check receipt",source,at:date(0)});
-  if (assigned) ledger.record("assistance-audit", {kind:"link-session", role:"work", sessionId:"the-original-lead"});
+  if (assigned) ledger.record("assistance-audit", {kind:"link-session", role:"lead", sessionId:"the-original-lead"});
   ledger.recordReceipt({id:"unknown-audit-help",taskId:"assistance-audit",source,purpose:"assistance",outcome:"unknown",recipientId:"helper",
     assistance:{channel:source.channel,conversationId:source.conversationId,nextStep:"Read help",checkAt:date(30),requestedAt:date(1)},at:date(1)});
   let pass=0;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume},turn)=>{
     if((role === "review" || role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return decision({accepted:true,finalApproved:true,reason:"No delivery confirmation or available path remains; end this audit as blocked."});
-    assert.equal(role,assigned ? "work" : "router");
+    assert.equal(role,assigned ? "lead" : "router");
     if (assigned) assert.equal(resume,"the-original-lead");
     assert.equal(turn.objective,"Continue the original task.");
     assert.equal(JSON.parse(turn.message).kind,"interruption");
@@ -475,7 +469,7 @@ for (const mode of ["work", "pending", "revise"] as const) test("the original Le
   assert.equal(executions,mode==="work"?1:0);
   assert.equal(sent.length,revise?1:0);
   if(revise) assert.match(sent[0]!.text,/share the observed timestamp/);
-  assert.equal(ledger.task("route-recovery")?.sessions.work,"same-lead");
+  assert.equal(ledger.task("route-recovery")?.sessions.lead,"same-lead");
 });
 
 for (const needsHelp of [true, false]) test("existing task gives the original Lead the named outreach before sending: " + needsHelp, async t => {
@@ -492,7 +486,7 @@ for (const needsHelp of [true, false]) test("existing task gives the original Le
     }
   }] });
   const task = ledger.createTask({ id: "existing", title: "Existing entitlement investigation", source });
-  ledger.record(task.id, {kind:"link-session", role:"work", sessionId:"original-lead"});
+  ledger.record(task.id, {kind:"link-session", role:"lead", sessionId:"original-lead"});
   ledger.record(task.id, {kind:"close", reason:"Missing prior entitlement snapshot"});
   let leadCalls = 0;
   const body = "麻烦核对一下变更前是否有导出权限，回有或没有就好。我用这个判断权限是不是这次变更丢的。";
@@ -503,7 +497,7 @@ for (const needsHelp of [true, false]) test("existing task gives the original Le
       if (turn.message !== request) return decision({action:"ignore"});
       if (role === "router") return decision({action:"assist", taskId:task.id,
         assistance: {...assistance, text:"Router draft asking for a database entry", checkAt: date(30)}});
-      assert.equal(role,"work");
+      assert.equal(role,"lead");
       assert.equal(resume,"original-lead");
       assert.equal(turn.task,task.id);
       assert.match(turn.objective, /answer the current question, not the whole thread/i);
@@ -523,7 +517,7 @@ for (const needsHelp of [true, false]) test("existing task gives the original Le
   assert.equal(leadCalls,1);
   assert.equal(sends.length,1);
   assert.equal(ledger.tasks().length,1);
-  assert.equal(ledger.task(task.id)?.sessions.work,"original-lead");
+  assert.equal(ledger.task(task.id)?.sessions.lead,"original-lead");
   if (needsHelp) {
     assert.deepEqual(sends[0].mentions,["helper"],"a Lead rewrite cannot silently replace the selected recipient");
     assert.equal(sends[0].text,body);
@@ -714,7 +708,7 @@ for (const type of ["chat","chat-room",undefined] as const) test("Feishu Lead re
   store.receive({...incoming(ref.messageId,"Initial request"),channel:"feishu",conversationType:type});
   channels.acknowledge(store.nextBatch(1).map(e=>e.sequence));
   const task = ledger.createTask({id:"existing",title:"Existing investigation",source:ref});
-  ledger.record(task.id,{kind:"link-session",role:"work",sessionId:"original-lead"});
+  ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:"original-lead"});
   ledger.record(task.id,{kind:"close",reason:"Already resolved"});
   let evidence: string | undefined;
   const app = new CCApplication({dataDir:dir,workspace:dir,channels,ledger,
@@ -756,7 +750,7 @@ test("assistance deadline reports to the original task source, not the helper re
   channels.receive({ ...incoming(original.messageId, "Original request", original.conversationId), senderId: "requester" });
   channels.receive({ ...incoming(helper.messageId, "Helper request", helper.conversationId), senderId: "cui-si" });
   const task = ledger.createTask({ id: "original-report-route", title: "Route the blocked report", source: original });
-  ledger.record(task.id, { kind: "link-session", role: "work", sessionId: "original-lead" });
+  ledger.record(task.id, { kind: "link-session", role: "lead", sessionId: "original-lead" });
   ledger.recordReceipt({
     id: "helper-assistance", taskId: task.id, source: original, outcome: "sent", purpose: "assistance",
     messageId: "helper-request", recipientId: "cui-si", at: date(4),
@@ -767,7 +761,7 @@ test("assistance deadline reports to the original task source, not the helper re
   let leadCalls = 0;
   const app = new CCApplication({ dataDir: dir, workspace: dir, channels, ledger, run: withReplyReview(async ({ role, readOnlyProgress }, turn) => {
     if (role === "review" || role === "goal-review") return { ...decision({ accepted: true, finalApproved: turn.objective === "Independently review whether the task ending matches the effective goal", reason: "The helper did not return a result." }), sessionId: "review" };
-    assert.equal(role, "work");
+    assert.equal(role, "lead");
     if (readOnlyProgress) return decision({ action: "control", instruction: "Check the helper conversation." });
     leadCalls++;
     if (leadCalls === 1) return decision({ action: "control", instruction: "Check the helper conversation." });
