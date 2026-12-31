@@ -126,3 +126,40 @@ test("native Watch recovery sends the existing task Lead the new fact without cr
     assert.match(JSON.stringify(ledger.watchRuns()[0]!.verification),/Original task assignment submitted/);
   }finally{release.resolve();await watch?.catch(()=>{});await app.close();store.close();ledger.close();}
 });
+
+
+test("Router-selected recovery starts a Lead when the interrupted schedule never reached one", {timeout:60000}, async t=>{
+  const taskId="interrupted-without-lead", instruction="Continue the original isolated calculation.";
+  let routed=0,executed=0;
+  const f=await fixture(t,(req,i)=>{
+    const sys=JSON.stringify(req.system),last=JSON.stringify(req.messages.at(-1));
+    const pub=preparedRouterSend(req,"toolu_recovery_pub_"+i);
+    if(pub)return pub;
+    if(last.includes("toolu_recovery_pub_")&&!last.includes("<turn>"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_recovery_done_"+i,input:{action:"ignore"}};
+    if(last.includes("Structured output provided successfully")&&!last.includes("<turn>"))return {type:"text",text:"Recorded."};
+    if(sys.includes("You are Router")){
+      routed++;
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_recovery_route_"+i,input:{action:"lead",taskId,instruction}};
+    }
+    if(sys.includes("You are Lead")){
+      assert.match(last,/<cross-session-message/);
+      assert.match(JSON.stringify(req.messages),/Continue the original isolated calculation/);
+      executed++;
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_recovery_result_"+i,input:{decision:{kind:"complete",reason:"Calculated 2 + 3 = 5; no outward delivery required."}}};
+    }
+    return {type:"text",text:"Initialized."};
+  });
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const channels=new ChannelGateway({store,adapters:[]});
+  const app=new CCApplication({...f,ledger,channels});
+  try {
+    ledger.createTask({id:taskId,title:"Isolated scheduled calculation"});
+    ledger.record(taskId,{kind:"start",roundId:"initial-schedule-round"});
+    ledger.record(taskId,{kind:"interrupted",reason:"disconnected",detail:"peer-send-failed"});
+    await app.patrol();await app.waitForPatrol();await app.waitForWork();
+    assert.equal(routed,1);assert.equal(executed,1,"Router assigned a new native Lead to the saved task");
+    assert.equal(ledger.tasks().length,1); const done=ledger.task(taskId)!;
+    assert.ok(done.sessions.lead);assert.equal(done.phase,"closed");assert.equal(done.settlement?.decision?.kind,"complete");assert.equal(done.interruption,undefined);
+    assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,2);
+  }finally{await app.close();store.close();ledger.close();}
+});

@@ -1803,6 +1803,12 @@ export class CCApplication {
         this.#startWork(target, decision.instruction ?? target.title, undefined, undefined, undefined, undefined, undefined, [], notice);
         return notice;
       }
+      if (!this.#options.run && task && notice.kind === "interruption" && !task.sessions.lead && decision.instruction?.trim()) {
+        // Router selected recovery, but the interrupted initial handoff never
+        // established a Lead. Use the same native dispatch as a scheduled start.
+        await this.#dispatchDueLead(notice,task,decision);
+        return notice;
+      }
       if (task && decision.instruction?.trim()) this.#startWork(task, decision.instruction, undefined, undefined, notice.id, undefined, undefined, [],
         notice, undefined, ["Reason for this continuation: " + JSON.stringify(notice),
           ...(dueControlFacts ? ["Control findings for this continuation: " + dueControlFacts] : [])]);
@@ -2536,7 +2542,7 @@ export class CCApplication {
     ]);
     let workReply:WorkReplyWorkflow|undefined, context:Turn|undefined;
     const instruction=decision.instruction?.trim()||task.title;
-    const packet={action:"work",taskId:task.id,scheduleId:notice.id,title:task.title,question:question ?? (notice.kind==="schedule" ? notice.instruction : undefined),
+    const packet={action:"work",taskId:task.id,scheduleId:notice.id,title:task.title,instruction,question:question ?? (notice.kind==="schedule" ? notice.instruction : instruction),
       get workReply(){return workReply;},
       clarification:this.#handoffClarification(reference),
       ...(attachments.length && {attachmentInputs:attachments}),
