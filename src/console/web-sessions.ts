@@ -324,9 +324,9 @@ function nativeRouterInputs(row:NativeRow,secrets:readonly string[], resolveOrig
     ...(hasChannelSource && (originAt ? { originAt } : { originTimeMissing: true })) }];
 }
 
-function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls: Map<string, {name: string; protected: boolean}>, secrets: readonly string[], resolveOrigin?: (value: RouterOrigin) => string): Detail[] {
+function project(row: NativeRow, role: "router" | "lead" | "work" | undefined, toolCalls: Map<string, {name: string; protected: boolean}>, secrets: readonly string[], resolveOrigin?: (value: RouterOrigin) => string): Detail[] {
   const createdAt = row.timestamp;
-  if(role==="work"){const inputs=nativeLeadInputs(row,secrets);if(inputs.length)return inputs;}
+  if(role==="lead"){const inputs=nativeLeadInputs(row,secrets);if(inputs.length)return inputs;}
   if(role==="router"){const inputs=nativeRouterInputs(row,secrets,resolveOrigin);if(inputs.length)return inputs;}
   const originLabel = (value?: RouterOrigin) => role === "router" && resolveOrigin
     ? { originLabel: value ? resolveOrigin(value) : "来源未记录" } : {};
@@ -378,7 +378,7 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
   return content.flatMap((block, number): Detail[] => {
     const id = row.uuid + ":" + number;
     if (row.type === "assistant" && block.type === "text" && typeof block.text === "string") {
-      const text = safeText(role === "work" ? workCompletion(block.text, false).result : block.text);
+      const text = safeText(role === "lead" ? workCompletion(block.text, false).result : block.text);
       return text ? [{ id, role: "assistant", text, createdAt, ...nativeTurn,
         ...(row.message?.stop_reason === "end_turn" && { status: "stop" as const }) }] : [];
     }
@@ -405,7 +405,7 @@ function project(row: NativeRow, role: "router" | "work" | undefined, toolCalls:
 }
 
 export async function nativeSessionPage({ dataDir, sessionId, query, active, role, secrets = [], resolveOrigin }: {
-  dataDir: string; sessionId?: string; query: URLSearchParams; active: boolean; role?: "router" | "work"; secrets?: readonly string[]; resolveOrigin?: (value: RouterOrigin) => string;
+  dataDir: string; sessionId?: string; query: URLSearchParams; active: boolean; role?: "router" | "lead" | "work"; secrets?: readonly string[]; resolveOrigin?: (value: RouterOrigin) => string;
 }) {
   if (!sessionId || !uuid.test(sessionId)) return;
   const pathname = await nativeTranscriptPath(dataDir, sessionId);
@@ -414,7 +414,7 @@ export async function nativeSessionPage({ dataDir, sessionId, query, active, rol
   try {
     const stat = await handle.stat();
     const { size } = stat;
-    const tokenUsage = role === "work" ? await committedNativeUsage(pathname, handle, stat, sessionId) : undefined;
+    const tokenUsage = role === "lead" ? await committedNativeUsage(pathname, handle, stat, sessionId) : undefined;
     const before = point(sessionId, query.get("before"));
     const checkpoint = point(sessionId, query.get("checkpoint"));
     const forward = before === undefined && checkpoint !== undefined && checkpoint <= size;

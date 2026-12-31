@@ -125,7 +125,7 @@ const decisionSchema = {
   type: "object",
   required: ["action"],
   properties: {
-    action: { enum: ["reply", "task_progress", "task_verify", "task_message", "work", "control", "close", "follow_up", "assist", "correct", "ignore"] },
+    action: { enum: ["reply", "task_progress", "task_verify", "task_message", "lead", "control", "close", "follow_up", "assist", "correct", "ignore"] },
     outline: outlineSchema, text: { type: "string", description: "For a direct Router answer or a distinct acknowledgment. Do not draft an answer for a message assigned to a Lead." },
     replyTo: { type: "string", description: "Exact message ID in the destination conversation to quote. Default: current message being answered." },
     mentions: { type: "array", items: { type: "string" }, description: "Exact provider IDs of people to @ in this reply. Omit when no explicit mention is needed; do not derive mentions from the quoted message sender, task owner or recipient." },
@@ -164,7 +164,7 @@ const decisionSchema = {
       description: "For a Control read-only lookup of this channel conversation, supply the requested time window as ISO timestamps with an explicit time zone. 'Today' in a Beijing conversation means midnight in UTC+08:00 to the request time.",
       properties: { from: { type: "string" }, to: { type: "string" } }
     },
-    controlAction: { enum: ["close", "follow_up", "work", "delivered"] },
+    controlAction: { enum: ["close", "follow_up", "lead", "delivered"] },
     controlChecks: { type: "array", items: { enum: ["tasks", "conversation", "receipts"] },
       description: "Use only when separate evidence analyses can run independently and their findings need to be combined. Routine lookup of task, conversation, and receipt records is one Control lookup; omit this field." },
     deliveryTarget: { type:"object", required:["channel","conversationId","conversationKind"], additionalProperties:false,
@@ -348,7 +348,7 @@ const leadAssistanceSchema = {
 
 const reviewDispositionSchema = {
   ...routerSchema,
-  properties: { ...routerSchema.properties, action: { enum: ["reply", "work", "control", "close", "follow_up", "assist"] } }
+  properties: { ...routerSchema.properties, action: { enum: ["reply", "lead", "control", "close", "follow_up", "assist"] } }
 };
 
 const leadMessageKinds = ["supplement", "clarification", "guidance", "request", "change", "status", "other"] as const;
@@ -564,7 +564,7 @@ const batchObjective =
   "Use an earlier message's taskIdIfNew only if its decision actually starts that new task. Produce at most one outward reply for consecutive messages with the same conclusion; reply to a specific source only when the combined input needs a new response. Do not treat planned actions as results or receipts.";
 
 type WorkObservation = { sessionId: string; observedAt: string; excerpt: string };
-type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "work" | "review" | "goal-review" };
+type PeerHandoff = { taskId?: string; sessionId: string; from?: "control" | "lead" | "review" | "goal-review" };
 function mergeOperationReceipts(previous:WorkToolReceipt[]|undefined,current:WorkToolReceipt[]|undefined) {
   if (!previous) return current;
   const receipts=new Map((current ?? []).map(receipt=>[receipt.id,receipt]));
@@ -744,7 +744,7 @@ export class CCApplication {
     // made an idle Lead appear to be running forever. Router-only recoveries
     // still use the patrol reservation because they have no Lead session.
     const task = this.ledger.task(taskId);
-    return task?.sessions.work
+    return task?.sessions.lead
       ? this.#liveExecution.has("work:" + taskId)
       : this.#inFlight.has(taskId) || this.#patrolTasks.has(taskId);
   }
@@ -953,14 +953,14 @@ export class CCApplication {
             return acknowledge();
           }
           const answer = async (revision?: string) => {
-            const response = await this.#role("work", {
+            const response = await this.#role("lead", {
               task: task.id,
               objective: (intent.leadVerify ? liveVerificationGuide : "As the task Lead, answer the current progress question from recorded facts. This is not execution or final delivery. Distinguish a previously observed outcome, the latest attempt and whether a fresh check actually ran.") + " " + progressReplyGuide,
               message: entry.message.text,
               currentFacts: [...this.#progressFacts(task, source), ...(revision ? [revision] : [])],
               history: this.#sourceHistory(entry),
               citations: [reference]
-            }, { resume: task.sessions.work, taskId: task.id, traceId, workSource: source, readOnlyProgress: true, liveVerification:intent.leadVerify, guidance:intent.leadVerify ? verifiedMemoryHandoffGuide : undefined });
+            }, { resume: task.sessions.lead, taskId: task.id, traceId, workSource: source, readOnlyProgress: true, liveVerification:intent.leadVerify, guidance:intent.leadVerify ? verifiedMemoryHandoffGuide : undefined });
             if (intent.leadVerify) this.#saveVerifiedLeadMemory(response,task.id,traceId);
             const text = requesterReadyText(workCompletion(response.text, false).result);
             if (!text) throw new Error("The task Lead returned no progress answer.");
@@ -1189,7 +1189,7 @@ export class CCApplication {
     // has started it. Recover that exact original request, not the outgoing ETA.
     if (this.#options.run && !this.#busy && this.#available()) for (const task of this.ledger.tasks()) {
       const source = task.source;
-      if (!source || !task.operationGoal || task.phase !== "queued" || task.sessions.work ||
+      if (!source || !task.operationGoal || task.phase !== "queued" || task.sessions.lead ||
           task.work || task.followUp || this.#patrolTaskActive(task.id) ||
           (task.interruption && task.interruption.detail !== untrackedQueuedDetail)) continue;
       const entry = this.channels.store.message(source.channel, source.conversationId, source.messageId, true);
@@ -1211,14 +1211,14 @@ export class CCApplication {
       try {
         if (!this.#available()) return;
         const current = this.ledger.task(task.id);
-        if (!current || (!current.sessions.work && !initializeLead)) return;
+        if (!current || (!current.sessions.lead && !initializeLead)) return;
         const schema = { ...reviewDispositionSchema, properties:{...reviewDispositionSchema.properties,
           action:{enum:[savedResultNeedsReview ? "review" : "work", "close", "follow_up", "assist",
             ...(lookupCompleted ? [] : ["control"])]}}};
-        const result=await this.#role("work",{...turn,task:task.id},{
-          taskId:task.id,traceId,resume:current.sessions.work,ledgerReminder:true,readOnlyProgress:!activeLead,readTaskEvidence:true,schema
+        const result=await this.#role("lead",{...turn,task:task.id},{
+          taskId:task.id,traceId,resume:current.sessions.lead,ledgerReminder:true,readOnlyProgress:!activeLead,readTaskEvidence:true,schema
         });
-        if (!this.ledger.task(task.id)?.sessions.work) this.ledger.record(task.id,{kind:"link-session",role:"work",sessionId:result.sessionId});
+        if (!this.ledger.task(task.id)?.sessions.lead) this.ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:result.sessionId});
         const output=result.output;
         decision = savedResultNeedsReview && output && typeof output === "object" && "action" in output && output.action === "review"
           ? {action:"review"} : singleRouterDecision(output);
@@ -1232,7 +1232,7 @@ export class CCApplication {
   async #recoverSavedReview(task: Task, notice: Extract<DueNotice, {kind:"interruption"}>) {
     await this.#trackWork(task.id, async () => {
       let current=this.ledger.currentDueTask(notice), work=current?.work;
-      if (!this.#available() || !current || !work || current.review || !current.sessions.work ||
+      if (!this.#available() || !current || !work || current.review || !current.sessions.lead ||
           current.candidateEventId!==work.eventId || current.followUp) return;
       if (!work.result.trim()) {
         const reviewSession=current.sessions.review;
@@ -1256,7 +1256,7 @@ export class CCApplication {
   #estimatePatrol?: Promise<void>;
 
   #leadForPatrol(task: Task | undefined) {
-    return task?.sessions.work ? task : undefined;
+    return task?.sessions.lead ? task : undefined;
   }
 
   #patrolTaskActive(taskId: string) {
@@ -1317,7 +1317,7 @@ export class CCApplication {
       const reference="ledger-progress:"+estimate.id;
       const reservation=live.runner.reserveSupplement(reference,()=>{
         this.ledger.acknowledgeDue(estimate);
-        this.#event("patrol.progress-notified","Original Lead received its due public commitment","work",estimate.taskId,undefined,{traceId:estimate.id,state:"completed"});
+        this.#event("patrol.progress-notified","Original Lead received its due public commitment","lead",estimate.taskId,undefined,{traceId:estimate.id,state:"completed"});
       });
       if (!reservation?.beginSend()) return;
       const message=reference+"\n"+JSON.stringify({taskId:estimate.taskId,due:estimate.expectedAt,kind:estimate.kind,source:current.promise.source,
@@ -1487,7 +1487,7 @@ export class CCApplication {
       !this.ledger.finalReceiptsForWork(settlement.roundId).some(receipt => receipt.outcome === "unknown") &&
       this.ledger.receipt(settlement.roundId + ":assistance")?.outcome !== "unknown" &&
       this.ledger.receipt(settlement.roundId + ":round-outcome")?.outcome !== "unknown";
-    if (!this.#options.run && task?.sessions.work && notice.kind === "follow-up" &&
+    if (!this.#options.run && task?.sessions.lead && notice.kind === "follow-up" &&
         (settlement?.state === "passed" || idleTimedFollowUp)) {
       await this.#startWork(task,task.title,undefined,undefined,notice.id,undefined,undefined,[],notice,
         undefined,[JSON.stringify(notice)]);
@@ -1654,12 +1654,12 @@ export class CCApplication {
           objective: "Answer the fact question for this already identified task using the recorded evidence. Inspect linked evidence only for a specific missing fact, and report what is still unknown.",
           message: JSON.stringify(notice),
           currentFacts: [JSON.stringify(notice), source ? this.#controlEvidence(current, source, true, false) : describe(current),
-            JSON.stringify({ originalWorkSession: current.sessions.work }),
+            JSON.stringify({ originalWorkSession: current.sessions.lead }),
             ...(prerequisite ? ["Prerequisite: " + describe(prerequisite)] : []),
             ...(original && !original.disposition ? ["Original request text: " + original.message.text] : [])],
           citations: original && !original.disposition ? [requestReference(original)] : source ? [JSON.stringify(source)] : []
         }, { taskId: task.id, traceId: notice.id, resume: owner ? current.sessions.control : undefined,
-          handoff: owner?.sessions.work ? {taskId:task.id,sessionId:owner.sessions.work,from:"work"} : undefined });
+          handoff: owner?.sessions.lead ? {taskId:task.id,sessionId:owner.sessions.lead,from:"lead"} : undefined });
         if (!this.#available()) return notice;
         dueControlFacts = facts.text;
         decision = await ask({
@@ -1810,7 +1810,7 @@ export class CCApplication {
     // ask the model to decide the same event again every minute without any new evidence.
     this.ledger.suspendDue(notice, "no-progress");
     this.#event("patrol.stalled", "No new action or evidence; the breakpoint remains open without repeated model calls",
-      current.sessions.work ? "work" : "router", current.id, undefined, { state:"failed", traceId:notice.id });
+      current.sessions.lead ? "work" : "router", current.id, undefined, { state:"failed", traceId:notice.id });
     if (current.interruption && ["handoff-not-sent","delivery-failed","disconnected"].includes(current.interruption.reason))
       void this.#reportTaskBlockage(current,notice.id);
     return true;
@@ -1819,14 +1819,14 @@ export class CCApplication {
   async #reportEstimate(notice: EstimateDue, at?: string) {
     if (!this.#available()) return;
     const current = this.ledger.currentEstimate(notice);
-    if (!current?.task.sessions.work) return;
+    if (!current?.task.sessions.lead) return;
     const operation = notice.id + ":reply";
     if (this.ledger.finishEstimate(notice) || this.ledger.receipt(operation)) return;
     const {task, promise} = current;
     const source = promise.source;
     let result: RoleResult;
     try {
-      result = await this.#role("work", {
+      result = await this.#role("lead", {
         task:task.id,
         objective:(task.checkInAt === notice.expectedAt ? "A promised progress update is now due and the task is not yet delivered. " : "An externally communicated completion estimate is now due and the task is not yet delivered. ") + "Talk to the requester like a colleague in this conversation, not like a status report. Say what changed since the last message and what you are doing next, with the detail this conversation needs. If there is no change but this check-in was explicitly promised, just say what you are waiting on and what you will do next; do not recycle the earlier report or add a generic line about no reliable completion time. Do not close the task or restart work merely because a public promise is due. " + commitmentGuide + " " + progressReplyGuide,
         event:"ledger-notice",message:JSON.stringify(notice),
@@ -1836,7 +1836,7 @@ export class CCApplication {
     } catch (error) {
       if (!requestStopped(error)) throw error;
       this.ledger.suspendDue(notice, wasRefused(error) ? "refused" : "invalid-request");
-      this.#event("patrol.failed", "Estimate check rejected, not replayed", "work", task.id, undefined, {state:"failed", traceId:notice.id});
+      this.#event("patrol.failed", "Estimate check rejected, not replayed", "lead", task.id, undefined, {state:"failed", traceId:notice.id});
       return;
     }
     const output = result.output as {outline?:ReplyOutline; text?: string; commitments?:ReplyCommitments; expectedAt?:string} | undefined;
@@ -2114,7 +2114,7 @@ export class CCApplication {
       roles: [
         { role: "router", status: this.#busy ? "processing" : this.ledger.modelAvailability() },
         { role: "control", status: this.#activeRoles.get("control") ? "running" : "idle" },
-        { role: "work", status: this.#inFlight.size ? "running" : "idle" },
+        { role: "lead", status: this.#inFlight.size ? "running" : "idle" },
         { role: "review", status: this.#activeRoles.get("review") ? "running" : "idle" }
       ],
       inbox: { queued: this.channels.store.pendingCount(), processing: Number(this.#busy) },
@@ -2147,7 +2147,7 @@ export class CCApplication {
       (resumed && !reply ? " This particular message is back in the inbox without an outbound reply. Previous internal turns, draft text and task closure are not answers. If it asks for a result, get and send that result now; if the record does not establish it, send a native verification inquiry to the original Lead. Do not ignore it as already answered." : "");
   }
 
-  liveExecution(role: "router" | "work", taskId?: string): LiveExecutionState | undefined {
+  liveExecution(role: "router" | "lead", taskId?: string): LiveExecutionState | undefined {
     return this.#liveExecution.get(role === "router" ? role : "work:" + taskId);
   }
 
@@ -2185,7 +2185,7 @@ export class CCApplication {
         b.score - a.score || Number(local.has(b.task.id)) - Number(local.has(a.task.id)) ||
         b.task.updatedAt.localeCompare(a.task.updatedAt)).slice(0, 8).map(({ task }) => task);
     const accountAnchors = new Set(accountHistory.flatMap(item => normalized(item.message.text).match(/[a-z0-9_]{2,}/gu) ?? []));
-    const accountScores = candidatesByTitle.filter(task => task.sessions.work).map(task => ({
+    const accountScores = candidatesByTitle.filter(task => task.sessions.lead).map(task => ({
       task, score: (normalized(task.title).match(/[a-z0-9_]{2,}/gu) ?? []).filter(term => accountAnchors.has(term)).length
     })).sort((a,b) => b.score - a.score);
     const accountContinuation = accountRequest && !assistanceTask
@@ -2355,11 +2355,11 @@ export class CCApplication {
       running=running.catch(error=>{if(this.#available() && signal.signal.reason!==unusedNativeInquiry)this.#recordSourceFailure([entry],error,"work");}).finally(released);
       if (!await this.#waitLeadReady(ready.promise)) return false;
       this.#routerIntakes.set(key,{reference,packet,context,
-        relatedHistory:task?.sessions.work ? this.#sourceHistory(entry) : undefined,accepting:async ()=>{
+        relatedHistory:task?.sessions.lead ? this.#sourceHistory(entry) : undefined,accepting:async ()=>{
         if(submitted || received || finished || this.channels.store.message(source.channel,source.conversationId,source.messageId,true)?.sequence!==entry.sequence)return false;
         sent=true;sendFailed=false;return true;
       },outcome:success=>{if(success){submitted=true;onSubmitted?.();}else sendFailed=true;}});
-      this.#event("lead.ready","Original Lead is ready for native SendMessage","work",task?.id??operation,undefined,{traceId});
+      this.#event("lead.ready","Original Lead is ready for native SendMessage","lead",task?.id??operation,undefined,{traceId});
       try {
         if (publishInTurn) await publishInTurn(recipient,reference);
         else await this.#publishReadyLead(recipient,reference,packet,traceId,()=>sent,task?.id);
@@ -2496,12 +2496,12 @@ export class CCApplication {
     try {
       if (!await this.#waitLeadReady(ready.promise)) return false;
       this.#routerIntakes.set(key,{reference,packet,context,
-        relatedHistory:this.ledger.task(task.id)?.sessions.work ? (continuedEntry?this.#sourceHistory(continuedEntry):[]) : undefined,
+        relatedHistory:this.ledger.task(task.id)?.sessions.lead ? (continuedEntry?this.#sourceHistory(continuedEntry):[]) : undefined,
         accepting:async ()=>{
         if(submitted||received||finished)return false;
         sent=true;sendFailed=false;return true;
       },outcome:success=>{if(success){submitted=true;onSubmitted?.();}else sendFailed=true;}});
-      this.#event("lead.ready","Task Lead is ready for the saved assignment","work",task.id,undefined,{traceId:notice.id});
+      this.#event("lead.ready","Task Lead is ready for the saved assignment","lead",task.id,undefined,{traceId:notice.id});
       try { await this.#publishReadyLead(recipient,reference,packet,notice.id,()=>sent,task.id); }
       finally { senderFinished = true; }
       return submitted||received;
@@ -2606,7 +2606,7 @@ export class CCApplication {
       if (selected) {
         this.channels.store.deferControl(entry.sequence, { taskId: selected.id, leadProgress: decision.action === "task_progress", leadVerify:decision.action === "task_verify",
           candidates: [], instruction: entry.message.text });
-        this.#event(decision.action === "task_verify" ? "lead.verify.handoff" : "lead.progress.handoff", "Inquiry assigned to the original task Lead", "work", selected.id, undefined, { traceId });
+        this.#event(decision.action === "task_verify" ? "lead.verify.handoff" : "lead.progress.handoff", "Inquiry assigned to the original task Lead", "lead", selected.id, undefined, { traceId });
         return false;
       }
       decision = { action: "reply", text: "你是问哪项任务的进度？可以引用原消息。" };
@@ -2665,7 +2665,7 @@ export class CCApplication {
     }
     if (decision.action === "task_message" && task) {
       this.channels.store.deferControl(entry.sequence,{taskId:task.id,leadMessage:true,instruction:entry.message.text,candidates:[]});
-      this.#event("lead.message.handoff","Task message assigned to its original Lead","work",task.id,undefined,{traceId});
+      this.#event("lead.message.handoff","Task message assigned to its original Lead","lead",task.id,undefined,{traceId});
       return false;
     } else if (decision.action === "ignore") {
       const resultDelivery = task && this.#requestedDelivery(task, entry, decision.resultDelivery);
@@ -2694,7 +2694,7 @@ export class CCApplication {
         workBatch.set(task.id, pending);
         return false;
       }
-      this.#event("work.handoff", "Router assigned the whole matter to its Lead", "work", task.id, undefined, { traceId });
+      this.#event("work.handoff", "Router assigned the whole matter to its Lead", "lead", task.id, undefined, { traceId });
       const attachments = nativeIncoming?.attachments ? [...nativeIncoming.attachments] : await this.#materialize(entry, task.id);
       if (nativeIncoming) {
         // The Router intake owns this source until the actual Lead settles, not merely until task creation.
@@ -2713,7 +2713,7 @@ export class CCApplication {
         }
         this.channels.store.deferControl(entry.sequence, { taskId: task.id, candidates: [], instruction: entry.message.text,
           leadAssistance: { recipientRef, recipientName, ownerRef, replyTo, channelId, privateOnly } });
-        this.#event("lead.assistance.handoff", "Named assistance assigned to the original task Lead", "work", task.id, undefined, { traceId });
+        this.#event("lead.assistance.handoff", "Named assistance assigned to the original task Lead", "lead", task.id, undefined, { traceId });
         return false;
       }
       task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
@@ -3083,7 +3083,7 @@ export class CCApplication {
       const objective = instructions.length === 1 ? instructions[0]!
         : "Use these requests in order; later instructions update earlier ones.\n\n" + instructions.join("\n\n");
       for (const { entry } of requests) {
-        this.#event("work.handoff", "Router delegated to Work", "work", task.id, undefined, { traceId: traceOf(entry) });
+        this.#event("work.handoff", "Router delegated to Work", "lead", task.id, undefined, { traceId: traceOf(entry) });
       }
       const entries = requests.map(({ entry }) => entry);
       this.#startWork(task, objective, undefined, [...new Set(materials.flat())], traceOf(entries[0]!),
@@ -3093,10 +3093,10 @@ export class CCApplication {
 
   async #reviewLeadProgressInTurn(task: Task, entry: InboxEntry, source: SourceRef, traceId: string, reference: string, liveVerification=false, incoming?:NativeInquiry) {
     if (!incoming) {
-      const result = await this.#role("work", {
+      const result = await this.#role("lead", {
         task: task.id, objective: liveVerification ? liveVerificationGuide : "Answer this progress inquiry from the supplied recorded facts. Distinguish historical outcomes from present state.",
         message: entry.message.text, history: this.#sourceHistory(entry), currentFacts: this.#progressFacts(task, source), citations: [reference]
-      }, { taskId: task.id, traceId, resume: task.sessions.work, workSource: source, readOnlyProgress: true, liveVerification });
+      }, { taskId: task.id, traceId, resume: task.sessions.lead, workSource: source, readOnlyProgress: true, liveVerification });
       return { text: workCompletion(result.text, false).result, destination: source, replyTo: source.messageId, mentions: undefined, commitments: undefined };
     }
     const result=await this.#leadReply(task,source,traceId,{
@@ -3113,7 +3113,7 @@ export class CCApplication {
     const ref=config.incoming?.reference.slice("router-inquiry:".length) ?? randomUUID();
     const dispatch=this.#prepareDispatchIntent(task.id,ref,traceId,"lead-dispatch:"+ref);
     try {
-      const lead=await this.#role("work",turn,{taskId:task.id,traceId,resume:task.sessions.work,sessionName:config.incoming?.recipient ?? "cc-progress-lead-"+ref.replaceAll("-",""),workSource:source,
+      const lead=await this.#role("lead",turn,{taskId:task.id,traceId,resume:task.sessions.lead,sessionName:config.incoming?.recipient ?? "cc-progress-lead-"+ref.replaceAll("-",""),workSource:source,
         readOnlyProgress:true,readTaskEvidence:config.purpose==="task-reply",liveVerification:config.purpose!=="task-reply",nativeReplyPeer:true,schema:config.schema,ledgerReminder:config.ledgerReminder,dispatchIntent:dispatch.target,
         ...(config.incoming && {publisher:config.incoming.signal,passivePeer:{bindContext:config.incoming.bindContext,reference:config.incoming.reference,ready:config.incoming.ready,onReceived:config.incoming.received,readyFirst:true}}),
         learnFromReply:config.purpose!=="task-reply",
@@ -3152,7 +3152,7 @@ export class CCApplication {
     return [JSON.stringify({ ...taskIdentity(task), expectedAt: task.expectedAt, checkInAt:task.checkInAt, workRecordedAt: work?.at,
       responsiblePerson: task.responsiblePerson?.name, responsibilityOwners: task.responsibilityOwners?.map(({scope,name})=>({scope,name})),
       report: work?.result.slice(0, 3200),
-      nativeWorkObservation: observation?.sessionId === task.sessions.work ? observation : undefined,
+      nativeWorkObservation: observation?.sessionId === task.sessions.lead ? observation : undefined,
       review: review && { accepted: review.accepted, finalApproved: review.finalApproved },
       followUp: task.followUp?.plan, closedWaiting:task.closure?.waiting, interruption: task.interruption?.reason })];
   }
@@ -3179,7 +3179,7 @@ export class CCApplication {
       sources: sources.slice(-3),
       expectedAt: task.expectedAt,
       recordedWork: sources.length && task.work ? { eventId: task.work.eventId, sessionId: task.work.sessionId, at: task.work.at } : undefined,
-      nativeWorkObservation: nativeWorkObservation?.sessionId === task.sessions.work ? nativeWorkObservation : undefined,
+      nativeWorkObservation: nativeWorkObservation?.sessionId === task.sessions.lead ? nativeWorkObservation : undefined,
       recentReceipts
     });
   }
@@ -3570,7 +3570,7 @@ export class CCApplication {
           output=checked.approvedText!==undefined ? {...disposition,
             kind:disposition?.kind ?? "status",action:"reply",text:checked.approvedText,replyRoute:checked.destination?.conversationId,replyTo:checked.replyTo,mentions:checked.mentions,commitments:checked.commitments} : disposition;
           replyReviewed=checked.approvedText!==undefined;
-        } else output=(await this.#role("work",turn,{taskId,traceId,resume:task.sessions.work,readOnlyProgress:true,readTaskEvidence:true,schema:leadMessageSchema,guidance})).output;
+        } else output=(await this.#role("lead",turn,{taskId,traceId,resume:task.sessions.lead,readOnlyProgress:true,readTaskEvidence:true,schema:leadMessageSchema,guidance})).output;
         if (!output || typeof output !== "object") throw new Error("The Lead did not classify the message.");
         const value = output as LeadMessage;
         if (!leadMessageKinds.includes(value.kind) || !["observe","reply","work"].includes(value.action) ||
@@ -3590,7 +3590,7 @@ export class CCApplication {
         updatedTitle:decision.kind === "change" || decision.kind === "clarification" ? decision.updatedTitle : undefined,
         operationGoal:decision.operationGoal};
       if (!this.#options.run) {
-        if (!await this.#dispatchLead(entry,[task],next,traceId) && current()) this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"work",task.id);
+        if (!await this.#dispatchLead(entry,[task],next,traceId) && current()) this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"lead",task.id);
         return;
       }
       await this.#applyDecision(entry,[task],next);
@@ -3620,7 +3620,7 @@ export class CCApplication {
         const isCurrent = () => store.currentControlSource(sequence) && !store.correction(sequence);
         if (!task) { this.channels.acknowledge([sequence]); return; }
         if (!isCurrent() || !this.#available()) return;
-        const result = prior ? undefined : await this.#role("work", {
+        const result = prior ? undefined : await this.#role("lead", {
           task: task.id,
           objective: "As the original task Lead, decide what to ask the requested person. " +
             "Use the existing investigation and check available evidence first; don't repeat completed checks. " +
@@ -3635,7 +3635,7 @@ export class CCApplication {
           citations: [requestReference(entry)],
           history: [...this.#sourceHistory(entry), ...await this.#readMissingQuote(entry)],
           evidence: this.#recipientEvidence(task.sources)
-        }, { taskId, traceId, resume: task.sessions.work, workSource: source, readOnlyProgress: true, schema: leadAssistanceSchema });
+        }, { taskId, traceId, resume: task.sessions.lead, workSource: source, readOnlyProgress: true, schema: leadAssistanceSchema });
         const authored = singleRouterDecision(prior ? JSON.parse(prior.text) : result?.output);
         const latest = this.ledger.task(taskId);
         if (!this.#available() || !isCurrent() || !latest) return;
@@ -3833,7 +3833,7 @@ export class CCApplication {
       const receipt = await this.channels.materializeResource(ref.source, directory);
       if (receipt?.state === "downloaded") return "Local attachment: " + receipt.path;
       const status = receipt?.state === "store-failed" ? "Storage failed" : "Download unavailable";
-      this.#event("channel.attachment", status, "work", taskId);
+      this.#event("channel.attachment", status, "lead", taskId);
       return status + ": " + (ref.attachment.name ?? ref.attachment.kind);
     }));
   }
@@ -3981,7 +3981,7 @@ export class CCApplication {
   async #recoverUnsentFinalDelivery(task: Task, workEventId: string, traceId?: string): Promise<boolean> {
     const work = task.work;
     const key = task.id + ":" + workEventId;
-    if (!work?.resultRequest || !task.sessions.work || this.#finalDeliveryRecoveryAttempts.has(key)) return false;
+    if (!work?.resultRequest || !task.sessions.lead || this.#finalDeliveryRecoveryAttempts.has(key)) return false;
     this.#finalDeliveryRecoveryAttempts.add(key);
     const dispatch = this.#prepareDispatchIntent(task.id, workEventId, traceId, undefined,
       async (approval, operation) => {
@@ -4005,7 +4005,7 @@ export class CCApplication {
           !latest.sources.some(ref => inConversation(ref, target.source)), latest, true, workEventId, approval.commitments);
       });
     try {
-      await this.#role("work", {
+      await this.#role("lead", {
         task:task.id,
         event:"reviewed-result",
         objective:"Hand off the already prepared final result; do not redo the underlying work.",
@@ -4017,7 +4017,7 @@ export class CCApplication {
         ],
         evidence:["Recorded final destination: " + JSON.stringify(work.resultRequest.deliveryTarget ?? work.resultRequest.source), "Recorded result: " + work.result]
       }, {
-        taskId:task.id, traceId, resume:task.sessions.work, readOnlyProgress:true, ledgerReminder:true,
+        taskId:task.id, traceId, resume:task.sessions.lead, readOnlyProgress:true, ledgerReminder:true,
         settlementRound:workEventId, schema:settlementSchema, dispatchIntent:dispatch.target,
         guidance:"This is a delivery recovery, not a new task. Use native SendMessage to Router with " + dispatch.target.receiver + " and " + dispatch.target.reference + " on the first line, then JSON {text, route or deliveryTarget, replyTo when known, final:true}. Do not use StructuredOutput as a substitute for the SendMessage handoff."
       });
@@ -4026,7 +4026,7 @@ export class CCApplication {
         await dispatch.finalDelivery();
       }
     } catch (error) {
-      this.#event("delivery.recovery", "Final result handoff recovery failed", "work", task.id, undefined,
+      this.#event("delivery.recovery", "Final result handoff recovery failed", "lead", task.id, undefined,
         {traceId, state:"failed", code:error instanceof RoleRunError ? error.code : "handoff-recovery-failed"});
     } finally {
       dispatch.close();
@@ -4042,7 +4042,7 @@ export class CCApplication {
 
   async #notifyLeadDeliveryFailure(task: Task, traceId?: string): Promise<boolean> {
     const work = task.work;
-    if (!work?.sessionId || !task.sessions.work) return false;
+    if (!work?.sessionId || !task.sessions.lead) return false;
     const key = task.id + ":" + work.eventId;
     if (this.#deliveryFailureNotified.has(key)) return false;
     this.#deliveryFailureNotified.add(key);
@@ -4189,7 +4189,7 @@ export class CCApplication {
       if (!claim?.claimed) return;
       const assistanceReceipts = this.ledger.assistanceReceipts(taskId).map(receipt => this.#receiptEvidence(receipt));
       const currentGoalReview = goalReviewFor(task, round);
-      const result=await this.#role("work",{
+      const result=await this.#role("lead",{
         task:taskId,objective:"Lead settlement",message:"Ledger notice",
         currentFacts:["The stop check did not pass. Apply the settlement requirements and supply what is missing; do not repeat any send.",
           "Current external commitments and internal check: "+JSON.stringify({expectedAt:task.expectedAt,checkInAt:task.checkInAt}),
@@ -4227,7 +4227,7 @@ export class CCApplication {
           // recoverable protocol error. Ask the same Lead session to correct
           // the settlement immediately, rather than leaving an open round with
           // no assistance disposition or wake-up owner.
-          const correction = await this.#role("work", {
+          const correction = await this.#role("lead", {
             task: taskId,
             objective: "Correct the rejected Lead settlement",
             message: invalidFutureFollowUp
@@ -4405,27 +4405,27 @@ export class CCApplication {
       if (!live.waiting || s.pending || (wait ? Date.parse(wait.plan.checkAt)>now : !!s.decision)) continue;
       const previous=this.ledger.event(ref);
       if (previous) continue;
-      const reservation=live.runner.reserveSupplement(ref,()=>{
-        if (wait) live.advance(ref,wait.eventId);
-        else if (this.ledger.task(task.id)?.settlement?.roundId===s.roundId)
-          this.ledger.record(task.id,{id:ref+":received",kind:"settlement",value:this.ledger.task(task.id)!.settlement!});
-      });
-      if (!reservation?.beginSend()) continue;
-      this.ledger.record(task.id,{id:ref,at:new Date(now).toISOString(),kind:"settlement",value:s});
-      const message=ref+"\n"+JSON.stringify({taskId:task.id,reason:wait?"follow-up due":"pending work without a follow-up plan",plan:wait?.plan});
-      const current=()=> {
-        const latest=this.ledger.task(task.id);
-        return this.#liveWork.get(task.id)===live && latest?.settlement?.roundId===s.roundId &&
-          latest.settlement.inputSeq===s.inputSeq && latest.followUp?.eventId===wait?.eventId;
-      };
-      void this.#role("control",{objective:"Ledger notice",message},{
-        taskId:task.id,traceId:ref,relay:{to:live.name,message,summary:"Ledger notice"},relayCurrent:current
-      }).catch(error=>{
-        reservation.releaseUnsent();
-        this.#event("patrol.failed","Live reminder delivery unconfirmed","work",task.id,undefined,{state:"failed",traceId:ref});
-        if(current() && error instanceof RoleRunError && (error.code==="peer-not-sent" || error.code==="peer-send-failed"))
-          void this.#reportTaskBlockage(task,ref,"原会话跟进提醒未发送");
-      });
+       this.ledger.record(task.id,{id:ref,at:new Date(now).toISOString(),kind:"settlement",value:s});
+       // Recovery and reminders belong to Lead. Do not route them through a
+       // temporary Control publisher or the active Work/Team turn.
+       void this.#trackWork(task.id,async()=>{
+         const current=this.ledger.task(task.id);
+         if (!current || current.settlement?.roundId!==s.roundId ||
+             current.followUp?.eventId!==wait?.eventId || !current.sessions.lead) return;
+         try {
+           await this.#role("lead",{
+             task:task.id,objective:"Continue the original task.",event:"ledger-notice",
+             message:JSON.stringify({taskId:task.id,reason:wait?"follow-up due":"pending work without a follow-up plan",plan:wait?.plan}),
+             history:this.#linkedTaskHistory(current),
+             currentFacts:["This is a direct Lead recovery turn. Decide the next task action from the recorded facts; do not delegate recovery to Control or Work."]
+           },{taskId:task.id,traceId:ref,resume:current.sessions.lead,readOnlyProgress:true,ledgerReminder:true,
+             settlementRound:s.roundId,schema:settlementSchema,guidance:settlementGuide});
+         } catch(error) {
+           this.#event("patrol.failed","Lead recovery turn failed","lead",task.id,undefined,{state:"failed",traceId:ref});
+           if (error instanceof RoleRunError && (error.code==="peer-not-sent" || error.code==="peer-send-failed" || error.code==="session-disconnected"))
+             void this.#reportTaskBlockage(current,ref,"Lead recovery failed");
+         }
+       },true);
     }
   }
 
@@ -4486,7 +4486,7 @@ export class CCApplication {
     basedOn?: {workEventId:string; requirementEventId?:string}, nativeIncoming?:NativeInquiry): Promise<void> {
     // The ledger already owns this wake-up. startDueWork checks and consumes
     // the exact notice before the original Lead receives its continuation.
-    const ledgerContinuation = !!due && due.kind !== "schedule" && !nativeIncoming && !!this.ledger.task(task.id)?.sessions.work;
+    const ledgerContinuation = !!due && due.kind !== "schedule" && !nativeIncoming && !!this.ledger.task(task.id)?.sessions.lead;
     if (!this.#options.run && !nativeIncoming && !ledgerContinuation) {
       const existing=this.ledger.task(task.id);
       if (existing && existing.phase!=="closed" && existing.phase!=="delivered" && !existing.interruption)
@@ -4539,7 +4539,7 @@ export class CCApplication {
       let completed: Task | undefined;
       let operationInputSequence = current.work?.operationInputSequence;
       // No Work ever received this assignment. A session linked by a status lookup is not an executed Lead turn.
-      let executionResume = nativeIncoming?.isRecovery && !current.work ? undefined : current.sessions.work;
+      let executionResume = nativeIncoming?.isRecovery && !current.work ? undefined : current.sessions.lead;
       let verificationReceiptId: string | undefined;
       let forkVerification = false;
       let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; finalReceived: () => boolean; delivery: () => Promise<void> | undefined; finalDelivery: () => Promise<void>; close: () => void } | undefined;
@@ -4548,7 +4548,7 @@ export class CCApplication {
         if (completed) return;
         const active = this.ledger.task(task.id);
         if (active?.phase !== "running" || active.candidateEventId && active.candidateEventId !== workEventId) return;
-        this.ledger.record(task.id, {kind:"link-session",role:"work",sessionId:result.sessionId});
+        this.ledger.record(task.id, {kind:"link-session",role:"lead",sessionId:result.sessionId});
         const {rawOperation,roundMemory:_roundMemory,replySelection,deliveryTarget:_deliveryTarget,leadDisposition:_leadDisposition,...candidate}=workCompletion(result.text, verified && !current.operationGoal);
         const directFinal=dispatchIntent?.target.finalReport, directAssistance=dispatchIntent?.target.assistance;
         const handedOff=verified && result.dispatchIntentSubmitted && directAssistance;
@@ -4579,7 +4579,7 @@ export class CCApplication {
           permissionDenials:result.permissionDenials, toolReceipts:result.toolReceipts, progressRequest, deliveryTarget:effectiveDeliveryTarget,
           resultRequest, responseRequest, operationInputSequence, verificationReceiptId, replySelection:route,
           transcriptEntryId:directFinal && candidate.result.trim()!==workCompletion(result.text,false).result.trim()?undefined:result.transcriptEntryId});
-        this.#event("work.recorded", "Work result persisted", "work", task.id, undefined, {id:"work:" + workEventId, traceId});
+        this.#event("work.recorded", "Work result persisted", "lead", task.id, undefined, {id:"work:" + workEventId, traceId});
         if (verified) this.#saveVerifiedLeadMemory(result,task.id,traceId);
       };
       const receiveOnly=!!current.source && this.channels.isReceiveOnly(current.source.channel);
@@ -4710,7 +4710,7 @@ export class CCApplication {
         if (nativeIntent) nativeIncoming?.bindWorkReply?.({
           deliver:{to:nativeIntent.receiver,firstLine:nativeIntent.reference}
         });
-        workResult = await this.#role("work", {
+        workResult = await this.#role("lead", {
           objective: current.operationGoal ? "Requested operation outcome: " + current.operationGoal : instruction,
           ...(current.operationGoal && {operationAttempt: { prior:priorAttempt, request:requestPhase, expiresAt:previousChallenge?.expiresAt }}),
           message, task: task.id, ...(originalLeadContinuation&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation ? attachments : workAttachments, citations: sources.map(requestReference),
@@ -4754,7 +4754,7 @@ export class CCApplication {
         dispatchIntent?.close();
         await dispatchIntent?.delivery();
         const sessionId = error instanceof RoleRunError ? error.sessionId ?? executionResume : executionResume;
-        if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "work", sessionId });
+        if (sessionId) this.ledger.record(task.id, { kind: "link-session", role: "lead", sessionId });
         if (error instanceof RoleRunError && error.previousResult) persistWork(error.previousResult, false);
         const failure=error instanceof RoleRunError ? error : undefined;
         if (this.ledger.task(task.id)?.settlement?.sessionId && !nativeIncoming?.unsentAssignment?.()) {
@@ -4938,14 +4938,14 @@ export class CCApplication {
       const settled = dueReview ? this.ledger.recordDueReview(dueReview, verification) : this.ledger.record(task.id, verification);
       if (!settled) return;
       judged = settled;
-      this.#event("lead.verified", "Lead recorded verification of the task result", "work", task.id, undefined, { traceId });
+      this.#event("lead.verified", "Lead recorded verification of the task result", "lead", task.id, undefined, { traceId });
     }
     const reviewRole = work.operation?.authorization || challengeCanBeApproved ? "review" as const : "goal-review" as const;
     // Normal goal review is requested by the Lead through a native Team
     // SendMessage.  Never open a reviewer from StructuredOutput here: that
     // makes the application decide both the review and the task lifecycle.
     if (reviewRole === "goal-review" && !judged.review) {
-      this.#event("goal-review.pending", "Waiting for the Lead's native Goal Review request and verdict", "work", task.id, undefined, { traceId, id: work.eventId + ":pending" });
+      this.#event("goal-review.pending", "Waiting for the Lead's native Goal Review request and verdict", "lead", task.id, undefined, { traceId, id: work.eventId + ":pending" });
       return;
     }
     if (!judged.review) {
@@ -5015,7 +5015,7 @@ export class CCApplication {
           ]
         };
         const reviewOptions = { taskId: task.id, traceId, reviewScope: challengeCanBeApproved ? "outward" as const : undefined, schema: challengeCanBeApproved ? outboundCheckpointSchema : reviewRole === "goal-review" ? goalCandidateSchema : reviewSchema, guidance: challengeCanBeApproved ? "Check whether the supplied official authorization handoff is requested, current and appropriate for its bound private recipient. The host matched the exact provider fields to native output. Return accepted and authorizationHandoffApproved only for a valid handoff; finalApproved is false because sign-in is still pending." : reviewRole === "goal-review" ? "Judge task goal completion and material evidence, not reply text. Reconstruct the effective goal and its corrections. Final delivery follows Goal Review approval: judge readiness of the result and final handoff; never require that future delivery receipt as a condition for approval or claim it was already sent. Separate business operations still require evidence of actual effects. A partial result or genuine dependency can be accepted with finalApproved=false; when the goal is not met, identify what remains so the original Lead decides the next action. Check task artifacts and actual provider evidence when relevant. Do not write, review or change the outward reply, address, tone or wording. Return the actual goal status and verdict." : reviewGuide, resume: challengeCanBeApproved ? undefined : resume, receivedSessionEventId,
-          handoff: interruptedCandidate ? undefined : { taskId: task.id, sessionId: work.sessionId, from: "work" as const } };
+          handoff: interruptedCandidate ? undefined : { taskId: task.id, sessionId: work.sessionId, from: "lead" as const } };
         const review = await this.#role(reviewRole, reviewTurn, reviewOptions).catch((error: unknown) => {
           if (interruptedCandidate || !(error instanceof RoleRunError) || error.code !== "peer-not-received" ||
               this.ledger.event(receivedSessionEventId) || !currentResult()) throw error;
@@ -5112,7 +5112,7 @@ export class CCApplication {
       if (consecutiveRejections.size >= 2) {
         const blocked = currentResult(true);
         if (!blocked) return;
-        const decision = await this.#role("work", {
+        const decision = await this.#role("lead", {
           task:task.id, objective:"Review attempts keep rejecting this unchanged request. Choose the actual next decision, not another automatic retry. If no new evidence is available, give the exact facts known, the specific missing observation and the requester-facing blocker in text. Choose close, or use follow_up only for a real future change with a check time.",
           message:original?.message.text ?? task.title, currentFacts:["Latest Lead finding: " + work.result, "Latest Review gap: " + (verdict.reason ?? "")]
         }, {taskId:task.id,traceId,resume:work.sessionId,readOnlyProgress:true,schema:reviewDispositionSchema});
@@ -5294,7 +5294,7 @@ export class CCApplication {
       // An already persisted old-format review can still recover through its original protocol.
       if (verdict.finalApproved === undefined)
         return this.#askRouter<Decision>(input, peer, scope);
-      const output = await this.#role("work", {
+      const output = await this.#role("lead", {
         ...input, task: task.id,
         objective: needsNextDecision
           ? (settlementOnly ? "The unchanged blocker has already been reported. The last recovery attempt produced no new observation. Do not restart on this same notice. The current review conclusion is: " + verdict.reason + ". If a real future condition can change, identify it and its check time; otherwise close and give the internal reason in instruction. " : "") + "The status reply was already sent. Choose the task's next lifecycle decision, not another draft: close if there is no concrete unsatisfied step you can take now or wake up for; choose work for a specific remaining action; follow_up for a concrete future dependency; or assist to ask a verified person or the configured fallback conversation for what is missing. The required instruction is for your next execution turn, not for the requester: name the exact remaining action, its inputs and observable outcome. If the requester is asking about current state, check it without rerunning the original state-changing operation unless separately requested. When closing on the blocker already reported, put the reason in instruction. Do not generate outward prose in this decision."
@@ -5326,7 +5326,7 @@ export class CCApplication {
         evidence: [deliveryTurn.message, ...deliveryTurn.evidence ?? [],
           ...(source ? this.#outboundEvidence(source, undefined, decision.outboundQuery) : [])]
       }, { ...scope, resume: verdict.finalApproved === false ? this.ledger.task(task.id)?.sessions.control : undefined,
-        handoff: verdict.finalApproved === false ? {taskId:task.id,sessionId:work.sessionId,from:"work"} : undefined });
+        handoff: verdict.finalApproved === false ? {taskId:task.id,sessionId:work.sessionId,from:"lead"} : undefined });
       if (!currentResult()) return;
       return askDisposition({
         ...decisionTurn,
@@ -5387,7 +5387,7 @@ export class CCApplication {
       if (attach && (!file || (current.resultDelivery?.kind === "artifact" && !currentWorkFile))) {
         const detail = "The approved Work artifact is unavailable in the task workspace.";
         this.ledger.record(task.id, { kind: "interrupted", reason: "delivery-failed", detail });
-        this.#event("work.artifact", detail, "work", task.id, undefined, { state: "failed", traceId });
+        this.#event("work.artifact", detail, "lead", task.id, undefined, { state: "failed", traceId });
         return;
       }
       if (!this.channels.hasAdapter(source.channel)) {
@@ -5519,7 +5519,7 @@ export class CCApplication {
           receipt.id === lesson.receiptId && receipt.outcome === "tool-returned" && !receipt.deviceChallenge &&
           !/^(SendMessage|StructuredOutput|Write|Edit)$/i.test(receipt.tool))) return;
     const {entry,text,replace} = lesson;
-    this.#stageLearnedMemory([{entry,text,...(replace && {replace})}],"work",taskId,traceId);
+    this.#stageLearnedMemory([{entry,text,...(replace && {replace})}],"lead",taskId,traceId);
     return true;
   }
 
@@ -5559,7 +5559,7 @@ export class CCApplication {
   #trackWork(taskId: string, run: (hasLaterWork: () => boolean) => Promise<void>, progressOnly = false) {
     const previous = this.#inFlight.get(taskId);
     const work: Promise<void> = (previous ?? Promise.resolve()).then(() => run(() => {const latest = this.#latestExecution.get(taskId); return !!latest && latest !== work;})).catch((error: unknown) => {
-      this.#event("work.error",error instanceof RoleRunError ? error.code : "Work ended before completion","work",taskId);
+      this.#event("work.error",error instanceof RoleRunError ? error.code : "Work ended before completion","lead",taskId);
     }).finally(() => {
       if (this.#inFlight.get(taskId) === work) this.#inFlight.delete(taskId);
       if (this.#latestExecution.get(taskId) === work) this.#latestExecution.delete(taskId);
@@ -5762,16 +5762,16 @@ export class CCApplication {
   #failureDiagnostics = new Map<Role, ReturnType<typeof createSdkFailureDiagnostics>>();
 
   async #role(role: Role, turn: Turn, input: TraceScope & { settlementRound?:string; relayCurrent?:()=>boolean; resume?: string; forkSession?: boolean; receivedSessionEventId?: string; dispatchIntent?: LeadDispatchIntent; openResident?: boolean; workSource?: SourceRef; readOnlyProgress?: boolean; readTaskEvidence?: boolean; replyReview?: boolean; exactReplyDraft?: string; reviewScope?: "outward"; onSupplement?: (entry: InboxEntry) => void; onResult?: (result: RoleResult) => void; onStandalone?: (finish: (deadline?: string) => void) => void; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController; publisherProgress?: PeerPublisherProgress; sessionName?: string; controlPeer?: ControlPeer; controlTeam?: ControlTeam; threadSend?: NativeThreadSend; passivePeer?: PassiveThreadPeer; nativeReplyPeer?: boolean; liveVerification?: boolean; ledgerReminder?: boolean; learnFromReply?: boolean } = {}): Promise<RoleResult> {
-    if (role==="work" && !this.#options.run && !input.passivePeer && !input.ledgerReminder)
+    if (role==="lead" && !this.#options.run && !input.passivePeer && !input.ledgerReminder)
       throw new RoleRunError("native-lead-input-missing");
 
     const preparingAt = role === "router" && input.traceId && this.#options.resources ? performance.now() : undefined;
     const resources = await this.#options.resources?.(role);
     if (!turn.eventIndex) turn = { ...turn, eventIndex: buildEventIndex(this.#options.dataDir, { taskId: input.taskId, traceId: input.traceId, role, event: turn.event }, (turn.citations ?? []).map(value => ({ kind: "source" as const, value }))) };
 
-    if ((role === "router" || role === "work" || role === "contact") && !input.relay && !input.threadSend) {
+    if ((role === "router" || role === "lead" || role === "contact") && !input.relay && !input.threadSend) {
       const contactFacts = resources?.contactFacts?.(turn.message) ?? [];
-      if ((role === "router" || role === "work") && !turn.objective.startsWith(routerPublicationPrefix)) {
+      if ((role === "router" || role === "lead") && !turn.objective.startsWith(routerPublicationPrefix)) {
         // Work resumes are new SDK turns too. Inject the current memory index
         // and lookup pointers on every resume instead of relying on the prior
         // resident transcript to carry them forward.
@@ -5794,9 +5794,9 @@ export class CCApplication {
     const { dataDir, run = runRole } = this.#options;
     const { model, env, effort } = this.#options.modelForRole?.(role) ?? this.#options;
     const abortController = input.publisher ?? this.#options.abortController;
-    const workspace = input.taskId && (role === "work" || role === "review" || role === "goal-review") ? this.#taskWorkspace(input.taskId) : this.#options.workspace;
+    const workspace = input.taskId && (role === "lead" || role === "review" || role === "goal-review") ? this.#taskWorkspace(input.taskId) : this.#options.workspace;
     await mkdir(workspace, { recursive: true });
-    if (input.taskId && (role === "work" || role === "review" || role === "goal-review")) {
+    if (input.taskId && (role === "lead" || role === "review" || role === "goal-review")) {
       const task = this.ledger.task(input.taskId);
       const title = (task?.title ?? turn.task ?? "Task " + input.taskId).replace(/[\r\n]+/gu, " ").trim();
       const createdAt = task?.createdAt ?? new Date().toISOString();
@@ -5809,7 +5809,7 @@ export class CCApplication {
     this.#event(input.openResident ? "router.opening" : input.threadSend ? "peer.sender.start" : input.relay ? "peer.relay" : "role.start",
       input.openResident ? "Opening the resident Router session" : input.threadSend ? "Original Thread peer opened for native SendMessage" : input.relay ? "Native handoff sender started" : "SDK role turn started",
       role, input.taskId, undefined, scope);
-    const workTaskId = role === "work" && !input.relay && !input.threadSend ? input.taskId : undefined;
+    const workTaskId = role === "lead" && !input.relay && !input.threadSend ? input.taskId : undefined;
     const liveKey = input.relay || input.threadSend ? undefined : role === "router" ? "router" : workTaskId ? "work:" + workTaskId : undefined;
     const phase = (value: LiveExecutionPhase) => {
       if (liveKey && this.#liveExecution.get(liveKey)?.phase !== value)
@@ -5870,13 +5870,13 @@ export class CCApplication {
               ? {...intake.packet, taskContext:peerTaskContext(intake.context,intake.packet,intake.relatedHistory ?? intake.context.history)} : intake.packet);
             return !bound && requested.message===message ? {} : {hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:{...event.tool_input as object,to:target,message}}};
           }
-          const question = role==="work" && input.taskId && requested?.to===this.#routerName() &&
+          const question = role==="lead" && input.taskId && requested?.to===this.#routerName() &&
             requested.message && handoffQuestionPattern.exec(requested.message);
           if (question) {
             const reference = question[1]!;
             if (!askedRouter.has(reference)) {
               const reservation=(leadRunner ?? this.#liveWork.get(input.taskId!)?.runner)?.reserveSupplement("router-supplement:"+reference,()=>{
-                this.#event("lead.handoff.clarified","The Lead received Router's targeted supplement","work",input.taskId,undefined,{traceId:input.traceId,state:"completed"});
+                this.#event("lead.handoff.clarified","The Lead received Router's targeted supplement","lead",input.taskId,undefined,{traceId:input.traceId,state:"completed"});
               });
               if (reservation?.beginSend()) askedRouter.add(reference);
             }
@@ -5983,7 +5983,7 @@ export class CCApplication {
         }] }] } : resources?.hooks;
       let diagnostics = this.#failureDiagnostics.get(role);
       if (!diagnostics) this.#failureDiagnostics.set(role, diagnostics = createSdkFailureDiagnostics(env ?? process.env));
-      const owner = role === "work" && input.readOnlyProgress && input.taskId ? this.ledger.task(input.taskId)?.work?.operation?.authorization : undefined;
+      const owner = role === "lead" && input.readOnlyProgress && input.taskId ? this.ledger.task(input.taskId)?.work?.operation?.authorization : undefined;
       const isolatedReadback = !!owner && Date.parse(owner.expiresAt) > Date.now();
       input.passivePeer?.bindContext?.(turn);
       let inputSeq=0;
@@ -6025,7 +6025,7 @@ export class CCApplication {
         relayOnly: !!input.relay || !!input.threadSend, threadSend: !!input.threadSend, readOnlyProgress: input.readOnlyProgress, readTaskEvidence: input.readTaskEvidence, replyReview: input.replyReview, nativeReplyPeer:input.nativeReplyPeer, liveVerification:input.liveVerification, reviewScope: input.reviewScope, resources: input.relay ? undefined : resources?.sdk,
         guidance: input.relay || input.threadSend ? undefined : formatRoleGuidance({ role, readOnlyProgress: input.readOnlyProgress,
           guidance: [resources?.botProfile === undefined ? undefined : "Operator Bot setting:\n" + resources.botProfile,
-            (role === "review" || role === "work" && input.readOnlyProgress && !input.ledgerReminder) && turn.objective,
+            (role === "review" || role === "lead" && input.readOnlyProgress && !input.ledgerReminder) && turn.objective,
             role === "router" && batchObjective,
             role === "router" && "Event channel-batch is a numbered optional batch, not another user request. Event assignment-publication contains only a ready destination and firstLine. Use native SendMessage with those values; the referenced packet contains the original message. Return ignore after transmission. Event reply-revision continues the original matter with the unsent draft and independent feedback. Decide what the request still needs using the current facts and receipts; the feedback is not an instruction to only rewrite a draft. Do not repeat effects already confirmed. Event control-result or reviewed-result carries the completed facts, not a new request. route on a current user message is an available native inquiry target for task_progress or task_verify; use firstLine then JSON {action,taskId} when taking that route. For a ledger-notice, use the recorded facts rather than treating them as execution instructions.",
             workTaskId && assignmentContinuityGuide, workTaskId && !input.readOnlyProgress && !input.liveVerification && leadTaskRecordGuide(join(workspace, taskRecordName)), input.guidance,
@@ -6052,7 +6052,7 @@ export class CCApplication {
         }] }] } : relayHooks
       };
       let peerPromptAt:number|undefined;
-      const reportLeadInput = role==="work" && !!input.readOnlyProgress &&
+      const reportLeadInput = role==="lead" && !!input.readOnlyProgress &&
         input.passivePeer?.reference.startsWith("router-inquiry:");
       const reportReviewInput = role==="review" && !!input.replyReview && !!input.passivePeer;
       const recordPeerPrompt=(line:string)=>{if(line===input.passivePeer?.reference) peerPromptAt??=Date.now();};
@@ -6115,11 +6115,11 @@ export class CCApplication {
             return {}; // Observation only; no prompt changes or extra model turn.
           }]}
         ]}),
-        ...((role === "router" || role === "work" && input.schema) && { PreToolUse: [
+        ...((role === "router" || role === "lead" && input.schema) && { PreToolUse: [
           ...(options.hooks?.PreToolUse ?? []),
           {matcher:"^StructuredOutput$",hooks:[async event => {
             if (event.hook_event_name !== "PreToolUse") return {};
-            if (role === "work" && missingOutline(event.tool_input)) return {decision:"block",reason:outlineCorrection};
+            if (role === "lead" && missingOutline(event.tool_input)) return {decision:"block",reason:outlineCorrection};
             if (role === "router" && this.#residentPublication) this.#residentPublication.structured = true;
             return {};
           }]}
@@ -6155,8 +6155,8 @@ export class CCApplication {
           else this.ledger.leadResult(input.taskId,round,inputSeq,event.uuid,event.structured_output);
         }
         const events = project(event);
-        const leadExecution = role === "work" && !!input.taskId && !input.relay && !input.readOnlyProgress;
-        this.#recordEvents(events.map(row => row.kind === "session.result" && role === "work"
+        const leadExecution = role === "lead" && !!input.taskId && !input.relay && !input.readOnlyProgress;
+        this.#recordEvents(events.map(row => row.kind === "session.result" && role === "lead"
           ? { ...row, leadExecution } : row));
         if (liveKey) {
           const compacting = this.#liveExecution.get(liveKey)?.phase === "compaction";
@@ -6220,7 +6220,7 @@ export class CCApplication {
         // finding received by Lead; the peer/session context identifies which
         // current Work result it belongs to. Never parse routing prefixes or
         // infer wait/close/interruption here.
-        if (role === "work" && input.taskId && !input.relay && !input.threadSend &&
+        if (role === "lead" && input.taskId && !input.relay && !input.threadSend &&
             event.type === "user" && event.origin?.kind === "peer") {
           for (const member of nativePeerMembers(event.origin)) {
             const body = member.body?.trim();
@@ -6258,7 +6258,7 @@ export class CCApplication {
           }
         }
         const compactSample = event.type === "system" && event.subtype === "compact_boundary";
-        if (readContext && (compactSample || this.#options.eventHistory) && (role === "router" || role === "work") && (compactSample || event.type === "result")) {
+        if (readContext && (compactSample || this.#options.eventHistory) && (role === "router" || role === "lead") && (compactSample || event.type === "result")) {
           void readContext().then(usage => this.#recordEvents([{
             ...scope, id: event.uuid + ":window", role, taskId: input.taskId, kind: "session.context",
             label: compactSample ? "SDK 压缩后窗口采样" : "SDK 会话窗口采样", at: new Date().toISOString(),
@@ -6297,13 +6297,13 @@ export class CCApplication {
             nativePeerBodies(event.origin).some(body=>body?.includes(handoffReference) && (input.exactReplyDraft === undefined ||
               body.replace(/\r\n/g,"\n").trim() === (handoffReference+"\n"+input.exactReplyDraft).replace(/\r\n/g,"\n").trim()))) {
           handoffReceived = true;
-          if (from !== "control") this.#event(role === "review" ? "review.input.received" : role === "work" ? "review.rework.received" : "review.return.received",
+          if (from !== "control") this.#event(role === "review" ? "review.input.received" : role === "lead" ? "review.rework.received" : "review.return.received",
             "Native peer received the review handoff", role, input.handoff?.taskId, undefined,
             { ...scope, id: handoffReference + ":received", state: "completed" });
           if (input.taskId && input.receivedSessionEventId && event.session_id)
             this.ledger.record(input.taskId, { id: input.receivedSessionEventId, kind: "link-session", role, sessionId: event.session_id });
         }
-        if (role === "work" && input.taskId && !input.relay && !input.threadSend && event.type === "assistant" && !event.parent_tool_use_id && !event.error) {
+        if (role === "lead" && input.taskId && !input.relay && !input.threadSend && event.type === "assistant" && !event.parent_tool_use_id && !event.error) {
           const excerpt = event.message.content.flatMap(block => block.type === "text" ? [block.text] : [])
             .join("\n").trim().slice(0, 800);
           if (excerpt) this.#workObservations.set(input.taskId, { sessionId: event.session_id, observedAt: new Date().toISOString(), excerpt });
@@ -6322,7 +6322,7 @@ export class CCApplication {
             if (body!==undefined) this.#routerPeers.get(body.trim())?.();
         }) : this.#router)
         : undefined;
-      const liveWork = role === "work" && input.taskId && !input.relay && !input.threadSend && !input.readOnlyProgress && !this.#options.run
+      const liveWork = role === "lead" && input.taskId && !input.relay && !input.threadSend && !input.readOnlyProgress && !this.#options.run
         ? openRoleRunner(options) : undefined;
       if (input.dispatchIntent && !this.#options.run) leadRunner=liveWork ?? openRoleRunner(options);
       if (liveWork && input.taskId) this.#liveWork.set(input.taskId, { name: sessionName, runner: liveWork, advance, onSupplement:entry=>{
@@ -6348,7 +6348,7 @@ export class CCApplication {
       } else if (input.passivePeer) {
         const receiver=leadRunner ?? liveWork ?? openRoleRunner(options);
         const receive=()=>receiver.receivePeer(input.passivePeer!.reference,async(_publisher,progress)=>input.passivePeer!.ready(progress.submitted,progress.failed),observe,input.passivePeer!.waitMs??0,undefined,false,input.passivePeer!.readyFirst);
-        output=await finishRoleRun(receive,()=>role==="work"?receiver.closeAfterTurn():receiver.close(),onResult);
+        output=await finishRoleRun(receive,()=>role==="lead"?receiver.closeAfterTurn():receiver.close(),onResult);
       } else if (input.controlTeam) {
         const receiver = openRoleRunner(options);
         try {
@@ -6398,7 +6398,7 @@ export class CCApplication {
       if (!relayed && error instanceof RoleRunError && error.availability) this.ledger.setModelAvailability(error.availability);
       throw error;
     } finally {
-      if (role === "work" && input.taskId && !input.relay && !input.threadSend) {
+      if (role === "lead" && input.taskId && !input.relay && !input.threadSend) {
         this.#liveWork.delete(input.taskId);
         this.#workObservations.delete(input.taskId);
       }

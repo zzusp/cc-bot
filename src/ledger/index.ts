@@ -31,8 +31,16 @@ const untrackedCandidateFilter = `
 export const untrackedQueuedDetail = "Ledger audit: the queued task has no active dispatch, pending source, or schedule.";
 export const untrackedRunningDetail = "Ledger audit: the task was running without a live owner. Verify the prior operation's result; do not replay an unconfirmed operation.";
 export type EstimateDue = { id: string; taskId: string; expectedAt: string; promiseReceiptId: string; kind?: "expectedAt" | "checkInAt" };
-const bodyOf = <T>(row: BodyRow | undefined): T | undefined =>
-  row ? JSON.parse(row.body) as T : undefined;
+const bodyOf = <T>(row: BodyRow | undefined): T | undefined => {
+  if (!row) return undefined;
+  const value = JSON.parse(row.body) as T & { sessions?: { lead?: string; work?: string } };
+  // Tasks created before the Lead role was explicit stored the owner session
+  // under `work`. Keep those records readable while making Lead canonical for
+  // every new recovery/reminder path.
+  if (value.sessions && !value.sessions.lead && value.sessions.work)
+    value.sessions.lead = value.sessions.work;
+  return value as T;
+};
 const timestamp = (at?: string) => at === undefined ? new Date().toISOString() : new Date(at).toISOString();
 const sameSource = (a: SourceRef, b: SourceRef) =>
   a.channel === b.channel && a.conversationId === b.conversationId && a.messageId === b.messageId;
@@ -950,7 +958,7 @@ export class TaskLedger {
         FROM tasks t, json_each(json_object('expectedAt',json_extract(t.body,'$.expectedAt'),'checkInAt',json_extract(t.body,'$.checkInAt'))) p
         JOIN receipts r ON json_extract(r.body, '$.taskId')=t.id
         WHERE json_extract(t.body, '$.phase') NOT IN ('closed','delivered')
-          AND json_extract(t.body, '$.sessions.work') IS NOT NULL
+          AND (json_extract(t.body, '$.sessions.lead') IS NOT NULL OR json_extract(t.body, '$.sessions.work') IS NOT NULL)
           AND p.value <= ?
           AND (json_extract(r.body, '$.commitments.' || p.key)=p.value OR
                (json_extract(r.body,'$.commitments') IS NULL AND json_extract(r.body,'$.promisedAt')=p.value))
@@ -1136,7 +1144,7 @@ export class TaskLedger {
         return;
       case "link-session":
         task.sessions[event.role] = event.sessionId;
-        if (event.role==="work" && task.settlement?.state==="open") task.settlement.sessionId??=event.sessionId;
+        if ((event.role==="lead" || event.role==="work") && task.settlement?.state==="open") task.settlement.sessionId??=event.sessionId;
         return;
       case "estimate":
         if (event.progressOnly) task.checkInAt = timestamp(event.expectedAt);
@@ -1333,7 +1341,7 @@ export class TaskLedger {
     }
   }
 
-  #sameSession(task: Task, role: "work" | "review" | "goal-review", sessionId: string): void {
+  #sameSession(task: Task, role: "lead" | "work" | "review" | "goal-review", sessionId: string): void {
     if (task.sessions[role] && task.sessions[role] !== sessionId) {
       throw new Error(role + " result belongs to a different session");
     }

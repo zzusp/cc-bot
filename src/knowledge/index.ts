@@ -543,13 +543,13 @@ export async function openKnowledge(dataDir: string, usage?: MemoryUsageStore, s
     operatorPrinciples: openOperatorPrinciples(dataDir),
     session(role) {
       const router = role === "router";
-      const contactOwner = router || role === "work";
+      const contactOwner = router || role === "lead";
       const contactRead = contactOwner || role === "review" || role === "contact";
       return {
         additionalDirectories: contactRead ? [memoryDir, contactsDir] : [memoryDir],
         indexPaths: router || role === "review" || role === "contact" ? [memoryIndexPath, contactsIndexPath] : [memoryIndexPath],
         guidance: [memoryReadGuidance, ...(router ? [memoryWriteGuidance, routerLearningGuidance, contactGuidance]
-          : role === "work" ? [memoryWriteGuidance, leadLearningGuidance, contactGuidance] : [])].join("\n"),
+          : role === "lead" ? [memoryWriteGuidance, leadLearningGuidance, contactGuidance] : [])].join("\n"),
         hooks: {
           ...((usage || skillUsage) && { PostToolUse: [{ matcher: "^(Read|Grep|Skill)$", hooks: [async event => {
             if (event.hook_event_name === "PostToolUse") await Promise.all([

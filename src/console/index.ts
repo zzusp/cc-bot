@@ -11,7 +11,7 @@ export { observeSdkEvents, summarizeSdkEvent } from "./sdk.ts";
 
 export const eventPageSize = 50;
 
-export type ConsoleRole = "router" | "control" | "work" | "review" | "goal-review" | "watch" | "contact";
+export type ConsoleRole = "router" | "control" | "lead" | "work" | "review" | "goal-review" | "watch" | "contact";
 
 export interface ConsoleUsage {
   source: "provider" | "sdk" | "estimated";

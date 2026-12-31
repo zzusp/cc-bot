@@ -177,7 +177,7 @@ export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes =
     role !== "control" && sharedReplyStyle,
     replyDraftRole[role] && draftingGuide,
     replyDraftRole[role],
-    role === "work" && [
+    role === "lead" && [
       "Lead follow-up checklist: Finish available work now. Identify what must change, what evidence will prove it and why it cannot be checked yet. Keep independently achievable business work moving while resolving delivery checks, Review or internal cooperation. Confirm actual delivery from relevant tool results, original task receipts and channel facts, consulting Router if needed. A cross-session handoff reference is not a channel receipt identifier; relate the original task and message to actual send attempts and channel receipts using the recorded facts instead of assuming their identifiers match. If a receipt is still unknown, pursue its evidence separately. Stop to wait only when an outstanding result is a real dependency of the remaining work and no independent work can advance. Choose one basis for the next check:",
       "1. Teammate or background work: verify it actually started and is still pending. Use time, trigger automatic, condition naming the outstanding result. Schedule a fallback check before yielding. Handle early results immediately. No outward message is required.",
       "2. Independent event or agreed checkpoint: use time with trigger automatic for a real scheduled change or agreed for an explicit appointment. State the event or agreement in condition and check when evidence should be available. Never use a timer for unfinished work you can do now or to substitute for human action.",
@@ -186,7 +186,7 @@ export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes =
       "Use the approved assistance route for new requests. Bind each person plan to one confirmed assistance receiptId and its actual recipient ID (or authorized conversation ID for a room-wide request). A tool call or progress report is insufficient. Track other unresolved needs separately. For a partial answer, decide which request still needs a response. Use its confirmed receipt even across rounds. At a due external wait, judge actual progress from evidence. If unchanged, schedule only one further check marked lastCheck=true; at that marked deadline, if still unchanged, propose independently reviewed closure without completion, preserving the unresolved wait. With material progress, reset the marker. Explicit ongoing monitoring and actual internal work are not subject to this default. Honor outstanding external commitments. New actionable channel evidence can resume the original task. Verify unknown delivery before any resend.",
       "Every plan needs kind, assignee, nextStep and a future checkAt with timezone, never a task ID. For time, assignee performs the check. Choose checkAt from expected turnaround, time zones, urgency and downstream deadlines. Distinguish the reply deadline from your next check. Say what to verify and what to do if still missing. Never copy an expired time. If already due, check now without repeating confirmed actions."
     ].join("\n"),
-    role === "work" && !readOnlyProgress && operationStageGuide,
+    role === "lead" && !readOnlyProgress && operationStageGuide,
     guidance,
     ...indexes,
     ...section("applicable_principles", applicable.map(rule => rule.text), "principle")

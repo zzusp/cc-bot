@@ -109,7 +109,7 @@ export class ConsoleHistory {
       for (const event of events) {
         const row = this.#insert.run(event.id, JSON.stringify(projectEvent(event)));
         if (row.changes) newest = Number(row.lastInsertRowid);
-        if (event.kind === "session.result" && event.role === "work" && event.leadExecution
+        if (event.kind === "session.result" && event.role === "lead" && event.leadExecution
           && event.taskId && event.timingSource === "sdk" && Number.isSafeInteger(event.timingMs) && event.timingMs! >= 0)
           this.#insertLeadDuration.run(event.id, event.taskId, event.timingMs!);
       }

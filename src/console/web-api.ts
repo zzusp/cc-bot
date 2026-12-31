@@ -120,7 +120,7 @@ function projectTask(task: Task, executionMilliseconds: number | null, ledger: T
       ...(waiting.kind === "prerequisite" && { waitKind: "prerequisite", waitingFor: waiting.taskId }) },
     closeReason: closeReason && closeReason + reportStatus, closedAt: task.closure?.at,
     result: projectTaskResult(task),
-    session: task.sessions.work && { sessionId: task.sessions.work, role: "execution", status: recovering || owned ? "running" : "idle" },
+    session: task.sessions.lead && { sessionId: task.sessions.lead, role: "execution", status: recovering || owned ? "running" : "idle" },
     durations: {
       observedAt: new Date().toISOString(),
       total: { milliseconds: end ? Date.parse(end) - Date.parse(task.createdAt) : 0, activeSince: end ? null : task.createdAt },
@@ -314,9 +314,9 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
   const operator = options.env?.CC_BOT_CONSOLE_OPERATOR || "Operator";
   const taskAt = (id: string) => ledger.task(decodeURIComponent(id)) ?? webError(404, "TASK_NOT_FOUND");
   const contexts = async (scope: "router" | "work", task?: Task) => {
-    const live = projectContextWindow(history.contextEvents(scope, task?.id), task && !task.sessions.work ? "task-not-started" : undefined,
+    const live = projectContextWindow(history.contextEvents(scope, task?.id), task && !task.sessions.lead ? "task-not-started" : undefined,
       (modelSettings?.forRole(scope).env ?? options.env ?? process.env).CLAUDE_CODE_AUTO_COMPACT_WINDOW);
-    const sessionId = task?.sessions.work;
+    const sessionId = task?.sessions.lead;
     if (live.status !== "unavailable" || !sessionId) return live;
     const recorded = await nativeSessionLastInput(dataDir, sessionId).catch(() => undefined);
     return recorded ? { ...live, status: "ready", basis: "last-provider-input", ...recorded } : live;
@@ -696,7 +696,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
     if (method === "POST" && (path === "/chat" || (taskInput && !taskInput[2]))) {
       const input = await body();
       const task = taskInput ? taskAt(taskInput[1]!) : undefined;
-      const sessionId = task?.sessions.work;
+      const sessionId = task?.sessions.lead;
       if (task && (!sessionId || input.sessionId !== sessionId)) return webError(409, "TASK_INPUT_SESSION_STALE");
       const operatorTaskInput = task && sessionId ? { taskId: task.id, sessionId } : undefined;
       if (!task && input.conversationId !== webRoom) return webError(400, "WEB_CHAT_SINGLETON");
@@ -823,11 +823,11 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
           coverage: "bot-installed-and-learned", totalCount: skills, installedCount: skills, inventoryComplete: true } });
     }
     async function session(task?: Task) {
-      const scope = task ? "work" : "router";
+       const scope = task ? "lead" : "router";
       const phase = app.liveExecution(scope, task?.id);
       const active = !!phase;
       const live = {active, items: [], ...phase};
-      const sessionId = task ? task.sessions.work : await readFile(join(dataDir, "router-session"), "utf8").then(text => text.trim())
+      const sessionId = task ? task.sessions.lead : await readFile(join(dataDir, "router-session"), "utf8").then(text => text.trim())
         .catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; return undefined; });
       const aliases = scope === "router" ? await names() : {};
       let schedules: ReturnType<typeof ledger.schedules> | undefined;
@@ -851,7 +851,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const { events: rows, nextCursor, cursorUnavailable } = history.pageScope(scope, { taskId: task?.id, before: query.get("before") ?? undefined, limit });
       if (cursorUnavailable) return webError(409, "SESSION_PAGE_STALE");
       return { items: [...rows].reverse().map(projectEvent), total: rows.length, before: nextCursor, status: "ready",
-        scope: "cc-sdk-observations", sessionId: task?.sessions.work ?? null, live };
+        scope: "cc-sdk-observations", sessionId: task?.sessions.lead ?? null, live };
     }
     return undefined;
   };
