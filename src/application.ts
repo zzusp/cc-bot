@@ -1686,6 +1686,9 @@ export class CCApplication {
       this.#stopUnchangedPatrol(notice, task);
       return notice;
     }
+    // A due Router assignment names Lead; dispatch it through the existing work path.
+    if ((decision as {action:string}).action === "lead")
+      decision = {...decision, action:"work"};
     if (assistanceGap && task?.source && notice.kind === "interruption" && decision.action === "assist" &&
         decision.assistance && (noAssistanceSend || assistanceReceipt?.outcome === "failed")) {
       const operation = notice.id + ":assistance";

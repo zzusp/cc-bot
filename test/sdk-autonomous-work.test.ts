@@ -7,7 +7,7 @@ import { CCApplication } from "../src/application.ts";
 import { ChannelGateway, ChannelStore } from "../src/channels/index.ts";
 import { TaskLedger } from "../src/ledger/index.ts";
 
-test("one native autonomous schedule can collect directions and run separate reviewed goals", { timeout: 60000 }, async t => {
+test("one native autonomous schedule can collect directions and run separate Lead goals", { timeout: 60000 }, async t => {
   const one = "Autonomously improve knowledge of available tools when idle.";
   const two = "Also investigate useful ways to improve recurring work.";
   const instructions = one + " " + two;
@@ -29,20 +29,19 @@ test("one native autonomous schedule can collect directions and run separate rev
       return {type:"tool_use", name:"StructuredOutput", id:"toolu_autonomous_review_"+i,
         input:{accepted:true,goalStatus:"complete",finalApproved:true,reason:"The selected internal goal is fulfilled with recorded evidence."}};
     }
-    if (sys.includes("You are Work")) {
+    if (sys.includes("You are Lead,")) {
       assert.match(all,/router-scheduled:/);
       assert.ok(goals.some(goal=>all.includes(goal)));
-      assert.match(sys,/no outward result destination/);
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_autonomous_work_"+i,
         input:{decision:{kind:"close",reason:"Selected internal goal verified and result recorded."}}};
     }
     assert.match(sys,/autonomous-work/);
-    if (last.includes("<event>ledger-notice</event>")) {
+    if (last.includes("<event>scheduled-work</event>")) {
       assert.match(last,/Active task index/);
       assert.match(last,/improve recurring work/);
       const goal = goals[occurrences++];
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_autonomous_route_"+i,input:goal
-        ? {action:"work",title:goal,instruction:goal} : {action:"ignore"}};
+        ? {action:"lead",title:goal,instruction:goal} : {action:"ignore"}};
     }
     if (last.includes("toolu_autonomous_create") || last.includes("toolu_autonomous_edit")) {
       assert.match(last,/autonomous-work/);
@@ -82,7 +81,7 @@ test("one native autonomous schedule can collect directions and run separate rev
       await app.patrol(next.checkAt); await app.waitForPatrol(); await app.waitForWork();
     }
     assert.equal(occurrences,3);
-    assert.equal(reviews,2);
+    assert.equal(reviews,0,"Lead owns closure and does not invoke automatic Goal Review");
     assert.deepEqual(ledger.tasks().map(t=>t.title).sort(),goals.sort());
     for(const task of ledger.tasks()) {
       assert.equal(task.phase,"closed",JSON.stringify(task));
@@ -93,4 +92,90 @@ test("one native autonomous schedule can collect directions and run separate rev
     assert.equal(replies.length,2,"only the requested schedule acknowledgments; no invented external recipient");
     assert.equal(ledger.schedules().find(s=>s.id==="autonomous-work")?.enabled,true);
   } finally { await app.close(); store.close(); ledger.close(); }
+});
+
+test("scheduled native lead decisions create and resume the selected closed task", {timeout:120000}, async t=>{
+  let selected:string|undefined, routed=0, executed=0;
+  const f=await fixture(t, (req,i)=>{
+    const sys=JSON.stringify(req.system),last=JSON.stringify(req.messages.at(-1)),all=JSON.stringify(req.messages);
+    if(sys.includes("You are Lead,")){
+      assert.match(all,/router-scheduled:/);
+      executed++;
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_schedule_close_"+i,
+        input:{decision:{kind:"close",reason:"Verified the selected scheduled goal."}}};
+    }
+    const publication=preparedRouterSend(req,"toolu_schedule_publish_"+i);
+    if(publication)return publication;
+    if(last.includes("toolu_schedule_publish_"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_schedule_idle_"+i,input:{action:"ignore"}};
+    if(last.includes("<event>scheduled-work</event>")){
+      routed++;
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_schedule_lead_"+i,
+        input:{action:"lead",title:"Scheduled verification",instruction:"Verify the selected scheduled goal.",...(selected&&{taskId:selected,resume:true})}};
+    }
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_schedule_ignore_"+i,input:{action:"ignore"}};
+  });
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
+  const store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const channels=new ChannelGateway({store,adapters:[]});
+  const app=new CCApplication({...f,ledger,channels});
+  try{
+    await app.startRouter();
+    const checkAt=new Date(Date.now()+1000).toISOString();
+    ledger.saveSchedule({id:"native-lead-schedule",instruction:"Select one scheduled verification goal.",checkAt,recurrence:{kind:"interval",minutes:30}});
+    await app.patrol(checkAt);await app.waitForPatrol();await app.waitForWork();
+    assert.equal(routed,1);
+    assert.equal(executed,1,"Router action lead must start native Lead execution");
+    const original=ledger.tasks()[0]!;
+    assert.equal(ledger.tasks().length,1);
+    assert.equal(original.phase,"closed");
+    assert.ok(original.sessions.lead);
+    assert.equal(ledger.scheduleOccurrences("native-lead-schedule")[0]?.taskId,original.id);
+    assert.equal(ledger.scheduleOccurrences("native-lead-schedule")[0]?.status,"completed");
+    selected=original.id;
+    const next=ledger.schedules().find(x=>x.id==="native-lead-schedule")!;
+    await app.patrol(next.checkAt);await app.waitForPatrol();await app.waitForWork();
+    assert.equal(routed,2);
+    assert.equal(executed,2);
+    const resumed=ledger.task(original.id)!;
+    assert.equal(ledger.tasks().length,1);
+    assert.equal(resumed.sessions.lead,original.sessions.lead);
+    assert.equal(resumed.phase,"closed");
+    assert.equal(ledger.events(original.id).filter(x=>x.kind==="resume").length,1);
+    assert.equal(ledger.events(original.id).filter(x=>x.kind==="start").length,2);
+    assert.deepEqual(ledger.scheduleOccurrences("native-lead-schedule").map(x=>[x.taskId,x.status]),[[original.id,"completed"],[original.id,"completed"]]);
+  }finally{await app.close();store.close();ledger.close();}
+});
+
+test("due native Lead can schedule its next check without external input or another Router assignment", {timeout:90000}, async t=>{
+  let routerSelections=0;
+  const base=Date.now(), initialAt=new Date(base+60_000).toISOString(), nextAt=new Date(base+120_000).toISOString();
+  const laterAt=new Date(base+180_000).toISOString();
+  const plan=(checkAt:string,condition:string,nextStep:string)=>({kind:"time",trigger:"agreed",assignee:"test timer",checkAt,condition,nextStep});
+  const first=plan(nextAt,"Initial evidence checkpoint elapsed","Check current evidence");
+  const second=plan(laterAt,"Next evidence checkpoint elapsed","Check again");
+  const f=await fixture(t,(req,i)=>{
+    const sys=JSON.stringify(req.system),all=JSON.stringify(req.messages),last=JSON.stringify(req.messages.at(-1));
+    if(sys.includes("You are Lead,")){
+      if(!all.includes("toolu_due_wait_one"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_wait_one",input:{decision:{kind:"wait",reason:"First check not yet due."},update:{action:"follow_up",plan:first}}};
+      if(!all.includes("toolu_due_wait_two"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_wait_two",input:{decision:{kind:"wait",reason:"Evidence is still missing."},update:{action:"follow_up",plan:second}}};
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_close",input:{decision:{kind:"close",reason:"Verification ended."}}};
+    }
+    const pub=preparedRouterSend(req,"toolu_due_publish_"+i);if(pub)return pub;
+    if(last.includes("<event>scheduled-work</event>")){routerSelections++;return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_route_"+i,input:{action:"lead",title:"Evidence checkpoints",instruction:"Verify current evidence after each independent timed checkpoint."}};}
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_idle_"+i,input:{action:"ignore"}};
+  });
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const app=new CCApplication({...f,ledger,channels:new ChannelGateway({store,adapters:[]})});
+  try{
+    await app.startRouter();
+    ledger.saveSchedule({id:"native-evidence-schedule",instruction:"Start one evidence-check task.",checkAt:initialAt});
+    await app.patrol(initialAt);await app.waitForPatrol();await app.waitForWork();
+    const task=ledger.tasks()[0]!;
+    assert.ok(task.sessions.lead);assert.deepEqual(task.followUp?.plan,first);
+    await app.patrol(nextAt);await app.waitForPatrol();await app.waitForWork();
+    const resumed=ledger.task(task.id)!;
+    assert.equal(resumed.sessions.lead,task.sessions.lead);assert.deepEqual(resumed.followUp?.plan,second);assert.equal(routerSelections,1);
+    await app.patrol(laterAt);await app.waitForPatrol();await app.waitForWork();
+    assert.equal(ledger.task(task.id)?.phase,"closed");assert.equal(ledger.task(task.id)?.followUp,undefined);assert.equal(ledger.tasks().length,1);assert.equal(routerSelections,1);
+  }finally{await app.close();store.close();ledger.close();}
 });

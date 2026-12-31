@@ -762,28 +762,6 @@ test("missing old Bot quote is read in its original room, used to find the conti
   assert.equal(f.ledger.tasks().length, 1);
 });
 
-test("due work starts without another request and can schedule a check without a task ID", async t => {
-  const now = new Date().toISOString();
-  const next = new Date(Date.now()+3600000).toISOString();
-  let workStarts=0;
-  const f=await fixture(t,async (options,turn)=>{
-    if(options.role==="work"){workStarts++;assert.match(turn.objective,/Verify current evidence/);return result("work-self-plan","Evidence is still missing.");}
-    if((options.role === "review" || options.role === "goal-review"))return result("review-self-plan","",{accepted:true,reason:"Evidence was checked"});
-    if(turn.message.includes('"kind":"follow-up"'))return result("router-self-plan","",{action:"work",instruction:"Verify current evidence"});
-    if(turn.objective.includes("passed temporary review"))return result("router-self-plan","",{action:"follow_up",followUp:{
-      kind:"time",nextStep:"Check external release evidence",assignee:"CC Bot",checkAt:next
-    }});
-    return result("router-self-plan","",{action:"ignore"});
-  });
-  const task=f.ledger.createTask({id:"actionable-now",title:"Actionable task"});
-  f.ledger.record(task.id,{kind:"follow-up",plan:{kind:"time",checkAt:now,nextStep:"Verify current evidence",assignee:"CC Bot"}});
-  await f.app.patrol(now);
-  await f.app.waitForWork();
-  assert.equal(workStarts,1);
-  assert.equal(f.ledger.task(task.id)?.review?.accepted,true);
-  assert.deepEqual(f.ledger.task(task.id)?.followUp?.plan,{kind:"time",checkAt:next,nextStep:"Check external release evidence",assignee:"CC Bot"});
-});
-
 test("approved interim evidence can advance the same Work without waiting for another user command", async t=>{
   const seen: (string|undefined)[]=[];
   const f=await fixture(t,async(o,turn)=>{
@@ -3580,12 +3558,12 @@ test("an unbound scheduled decision can advance the existing goal instead of cre
   const now = new Date(Date.now()+1000).toISOString();
   let observed = false;
   const f = await fixture(t, async (o,turn) => {
-    if (o.role==="router" && turn.event==="ledger-notice") {
+    if (o.role==="router" && turn.event==="scheduled-work") {
       assert.match(turn.currentFacts?.join("\n")??"", /existing-autonomous-goal/);
       observed = true;
-      return result("router","",{action:"work",taskId:"existing-autonomous-goal",instruction:"Continue the verified original goal"});
+      return result("router","",{action:"lead",taskId:"existing-autonomous-goal",instruction:"Continue the verified original goal"});
     }
-    if (o.role==="work") return result("work", "Original goal fulfilled.");
+    if (o.role==="lead") return result("work", "Original goal fulfilled.");
     if (o.role==="goal-review" || o.role==="review")
       return result("review","",{accepted:true,finalApproved:true,reason:"Original goal fulfilled"});
     return result("router","",{action:"close",instruction:"Original goal fulfilled"});
