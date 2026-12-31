@@ -267,3 +267,25 @@ test("same-room batch keeps ordinary conversation silent while replying to the a
     assert.equal(f.store.pendingCount(), 0);
   } finally { await f.close(); }
 });
+
+// A deferred lookup is another Router entry point. Its current `lead`
+// assignment must not disappear merely because evidence came from Control.
+test("a completed Control lookup can route the original question to Lead exactly once", async t=>{
+ const {open}=await fixture(t);let lookups=0,starts=0;
+ const f=open(async (options,turn)=>{
+  if(options.role==="control"){lookups++;return result("control","The missing source is now available");}
+  if(options.role==="lead"){
+   starts++;return result("lead","The fixture operation is complete",{decision:{kind:"close",reason:"No other work is required"}});
+  }
+  if(options.role==="review"||options.role==="goal-review")return result("review","",{accepted:true,finalApproved:true,reason:"Fixture result verified"});
+  if(turn.evidence?.includes("The missing source is now available"))return result("router","",{action:"lead",title:"Complete the verified source request",instruction:"Complete the verified source request"});
+  return lookup;
+ });
+ try{
+  f.channels.receive(incoming("original-room","Complete the verified source request"));
+  await f.app.poll();await f.app.waitForControl();await f.app.waitForWork();
+  assert.equal(lookups,1);assert.equal(starts,1,"Router's valid Lead selection must start the task");assert.equal(f.ledger.tasks().length,1);
+  const task=f.ledger.tasks()[0]!;assert.equal(task.source?.conversationId,"original-room");assert.equal(task.source?.messageId,"question");
+  assert.equal(f.ledger.events(task.id).filter(e=>e.kind==="start").length,1);assert.equal(f.store.pendingCount(),0);
+ }finally{await f.close();}
+});

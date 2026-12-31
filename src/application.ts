@@ -297,6 +297,14 @@ function singleRouterDecision(output: unknown): Decision | undefined {
   return isRouterDecision(output) ? output : undefined;
 }
 
+// Structured Router output names the owner `lead`; native steer and Lead
+// continuation outputs use `work`. Both select the same execution path.
+function leadExecutionDecision(output:unknown): Decision | undefined {
+  const selected = output && typeof output === "object" && "action" in output && output.action === "work"
+    ? singleRouterDecision({...output,action:"lead"}) : singleRouterDecision(output);
+  return selected && (selected as {action:string}).action === "lead" ? {...selected,action:"work"} : selected;
+}
+
 const assistGuide="If a person must grant access, supply evidence or take action, choose assist with assistance {text, nextStep, checkAt, expectedReply, blockingReason; recipientRef or recipientName only when addressing a person}. Choose a verified person when appropriate. Recipient selection comes only from the current task instruction, Router/Lead decision, or an explicit fallback choice; never infer it from who initiated an operation or from an authorization flag. When no suitable or usable communication route remains, address the configured fallback conversation directly without recipientRef, recipientName or an @mention; choose content appropriate for that audience. A request for private contact must not go to a group. Do not use time for human action. Only a confirmed channel message counts.";
 function reviewedDisposition(decision:Decision, ledger:TaskLedger) {
   if (decision.action==="close") return true;
@@ -1229,10 +1237,8 @@ export class CCApplication {
         });
         if (!this.ledger.task(task.id)?.sessions.lead) this.ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:result.sessionId});
         const output=result.output;
-        const selected = output && typeof output === "object" && "action" in output && output.action === "work"
-          ? singleRouterDecision({...output,action:"lead"}) : singleRouterDecision(output);
         decision = savedResultNeedsReview && output && typeof output === "object" && "action" in output && output.action === "review"
-          ? {action:"review"} : selected && (selected as {action:string}).action === "lead" ? {...selected,action:"work"} : selected;
+          ? {action:"review"} : leadExecutionDecision(output);
       } catch (error) { failure = error; }
     }, true);
     if (failure) throw failure;
@@ -1434,8 +1440,7 @@ export class CCApplication {
             ...this.ledger.tasks().filter(task => task.phase !== "closed" && task.phase !== "delivered").map(task => describe(task))]
         }, undefined, {traceId:checkId});
         if (!this.#available()) return;
-        const decision:Decision|undefined = routed && (routed as {action:string}).action === "lead"
-          ? {...routed,action:"work"} : routed;
+        const decision = leadExecutionDecision(routed);
         let verification: string;
         if (decision?.action === "work") {
           const task = decision.taskId && this.ledger.task(decision.taskId);
@@ -2440,9 +2445,10 @@ export class CCApplication {
       end:async()=>{ended.resolve();await inline.sent?.catch(()=>false);},
       prepare:async body=>{
         if(inline.sent || inline.deferred)return;
-        let value:unknown;
-        try{value=JSON.parse(body);}catch{return;}
-        if(!isRouterDecision(value)||!nativeLeadActions.some(action=>action===value.action)||value.taskId!==candidate.id)return;
+        let input:unknown;
+        try{input=JSON.parse(body);}catch{return;}
+        const value=leadExecutionDecision(input);
+        if(!value||!nativeLeadActions.some(action=>action===value.action)||value.taskId!==candidate.id)return;
         const ready=Promise.withResolvers<{recipient:string;reference:string}>();
         const settled=this.#dispatchLead(entry,[candidate],value,traceId,async(recipient,reference)=>{
           ready.resolve({recipient,reference});await ended.promise;
@@ -2594,17 +2600,7 @@ export class CCApplication {
         return false;
       }
     }
-    let decision:Decision=routed;
-    // `lead` is the Router's explicit assignment to the task owner.  Lead is
-    // the task session now; normalize this routing action to the normal work
-    // handoff so it creates/continues the task instead of leaving the inbox
-    // source unacknowledged.
-    if ((decision as { action: string }).action === "lead") {
-      const selected = decision.taskId ? this.ledger.task(decision.taskId) : undefined;
-      decision = selected?.followUp
-        ? { ...decision, action: "task_message" }
-        : { ...decision, action: "work", instruction: decision.instruction ?? entry.message.text };
-    }
+    let decision:Decision=this.#routedLeadAssignment(routed,entry.message.text);
     const platformReply=this.channels.usesPlatformReplies(entry.message.channel);
     const associated=decision.taskId && this.ledger.task(decision.taskId);
     const terminal=associated && (associated.phase==="closed" || associated.phase==="delivered");
@@ -2665,8 +2661,15 @@ export class CCApplication {
     return this.#applyDecision(entry, candidates, decision, workBatch);
   }
 
+  #routedLeadAssignment(decision:Decision,text:string): Decision {
+    if ((decision as {action:string}).action !== "lead") return decision;
+    const selected=decision.taskId ? this.ledger.task(decision.taskId) : undefined;
+    return selected?.followUp ? {...decision,action:"task_message"} : {...decision,action:"work",instruction:decision.instruction ?? text};
+  }
+
   async #applyDecision(entry: InboxEntry, candidates: Task[], decision: Decision, workBatch?: Map<string, QueuedBatchWork>, nativeIncoming?:NativeInquiry) {
     const source = sourceOf(entry), text = entry.message.text;
+    decision=this.#routedLeadAssignment(decision,text);
     // A recall can arrive while Router is processing a previously admitted message.
     if (entry.message.kind === "message" && this.channels.store.message(source.channel, source.conversationId, source.messageId, true)?.sequence !== entry.sequence)
       return true;

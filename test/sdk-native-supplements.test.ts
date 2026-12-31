@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {join} from "node:path";
+import {existsSync} from "node:fs";
+import {setTimeout as sleep} from "node:timers/promises";
 import {DatabaseSync} from "node:sqlite";
 import {fixture,preparedRouterSend} from "./sdk-fixture.ts";
 import {CCApplication} from "../src/application.ts";
@@ -178,4 +180,48 @@ test("a routed supplement waits for the Lead's initial native assignment without
    assert.equal(store.pendingRouterDecisions().size,0);
    assert.ok(!app.snapshot().events.some(e=>e.kind==="inbox.failed"));
  }finally{classify.resolve();releasePublication.resolve();releaseWork.resolve();await app.close();await app.waitForWork();ro.close();eventHistory.close();store.close();ledger.close();}
+});
+// Work is an advertised native steer action, not a Router StructuredOutput
+// action. Exercise the actual SDK message while the original Lead is busy.
+test("a native work steer reaches a busy original Lead without replaying the task", {timeout:90000}, async t=>{
+ const first="Steer fact alpha 17",second="Steer fact beta 29",original="Run the isolated native steer fixture";
+ let taskId="",startedPath="",observed=false;const routes:string[]=[];const queued:string[]=[];
+ const f=await fixture(t,(req,i)=>{
+  const all=JSON.stringify(req.messages),last=JSON.stringify(req.messages.at(-1));
+  if(req.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+   if(!all.includes("toolu_steer_bash")){
+    const script="require('node:fs').writeFileSync("+JSON.stringify(startedPath)+",'started');setTimeout(()=>{},18000)";
+    return {type:"tool_use",id:"toolu_steer_bash",name:"Bash",input:{command:"node -e "+JSON.stringify(script),description:"Hold the original execution while the Router steers it",timeout:25000}};
+   }
+   observed=all.includes(first)&&all.includes(second);
+   return {type:"tool_use",id:"toolu_steer_close_"+i,name:"StructuredOutput",input:{decision:{kind:"close",reason:observed?"Both facts received":"Fixture ended before both facts arrived"}}};
+  }
+  const publication=preparedRouterSend(req,"toolu_steer_assign_"+i);if(publication)return publication;
+  if(last.includes("toolu_steer_assign_")||last.includes("toolu_steer_inline_"))return {type:"tool_use",id:"toolu_steer_ignore_"+i,name:"StructuredOutput",input:{action:"ignore"}};
+  const current=last.includes(second)?second:last.includes(first)?first:undefined;
+  if(current){
+   routes.push(current);
+   const raw=req.messages.slice().reverse().map(m=>typeof m.content==="string"?m.content:Array.isArray(m.content)?m.content.map((block:{text?:string})=>block.text??"").join("\n"):"").find(text=>text.includes("Available native routes:"))??"";
+   const route=JSON.parse(raw.match(/Available native routes: (\[[^\n<]+\])/u)![1]!).find((r:{taskId:string})=>r.taskId===taskId);
+   assert.ok(route,"the original running Lead must be available for native steer");queued.push(current);
+   return {type:"tool_use",id:"toolu_steer_inline_"+i,name:"SendMessage",input:{to:route.to,message:route.firstLine+"\n"+JSON.stringify({action:"work",taskId,instruction:current}),summary:"Continue the original Lead with the new fact"}};
+  }
+  return {type:"tool_use",id:"toolu_steer_route_"+i,name:"StructuredOutput",input:{action:"lead",title:"Native steer fixture",instruction:original}};
+ });
+ startedPath=join(f.dataDir,"steer-started");
+ const store=new ChannelStore(join(f.dataDir,"steer-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"steer-tasks.sqlite"));
+ const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent",messageId:"steer-fixture-"+i.id};}}]});
+ const app=new CCApplication({...f,channels,ledger});
+ const receive=(messageId:string,text:string)=>channels.receive({channel:"fixture",conversationId:"same-room",messageId,kind:"message",revision:"1",senderId:"owner",occurredAt:Date.now(),text});
+ try{
+  await app.startRouter();receive("original",original);await app.poll();
+  for(let i=0;i<200&&!existsSync(startedPath);i++)await sleep(25);assert.ok(existsSync(startedPath));
+  const old=ledger.tasks()[0]!;taskId=old.id;const sid=old.sessions.lead;assert.ok(sid);
+  receive("first",first);await app.poll();receive("second",second);await app.poll();await app.waitForWork();await app.poll();
+  assert.deepEqual(routes,[first,second]);assert.deepEqual(queued,[first,second]);
+  assert.ok(observed,"the valid native work decisions must reach the already executing Lead");
+  assert.equal(ledger.tasks().length,1);assert.equal(ledger.task(taskId)?.sessions.lead,sid);assert.equal(ledger.task(taskId)?.phase,"closed");
+  assert.equal(ledger.task(taskId)?.interruption,undefined);assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,1);
+  assert.deepEqual(ledger.task(taskId)?.sources.filter(s=>s.messageId==="first"||s.messageId==="second").map(s=>s.messageId),["first","second"]);
+ }finally{await app.close();store.close();ledger.close();}
 });
