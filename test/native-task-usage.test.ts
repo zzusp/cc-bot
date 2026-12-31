@@ -14,7 +14,7 @@ test("task Token usage spans native pages and only counts committed provider res
   const dir = join(dataDir, "claude", "projects", "fixture");
   await mkdir(dir, { recursive: true });
   const file = join(dir, sessionId + ".jsonl");
-  const read = (query = new URLSearchParams(), role: "work" | "router" = "work") =>
+  const read = (query = new URLSearchParams(), role: "lead" | "work" | "router" = "lead") =>
     nativeSessionPage({ dataDir, sessionId, query, active: true, role });
   const usage = (input: number, output: number, cacheWrite: number, cacheRead: number) =>
     ({ input_tokens: input, output_tokens: output, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead });
@@ -45,6 +45,7 @@ test("task Token usage spans native pages and only counts committed provider res
   await appendFile(file, row("missing-cache", { input_tokens: 2, output_tokens: 3, cache_read_input_tokens: 0 }));
   assert.deepEqual((await read())?.tokenUsage, { basis, total: null, input: 29, output: 19, cacheWrite: null, cacheRead: 53 });
   assert.equal((await read(new URLSearchParams(), "router"))?.tokenUsage, undefined);
+  assert.equal((await read(new URLSearchParams(), "work"))?.tokenUsage, undefined);
 
   // The same path can be truncated without carrying usage for the old content.
   await writeFile(file, row("zero", usage(0, 0, 0, 0)));
@@ -54,11 +55,11 @@ test("task Token usage spans native pages and only counts committed provider res
 test("task Token usage reads a real native SDK transcript, not context telemetry", { timeout: 60_000 }, async t => {
   const f = await fixture(t, () => ({ type: "text", text: "Deterministic fixture response" }));
   let sessionId: string | undefined;
-  for await (const event of startSession({ ...f, role: "work", input: "Run the synthetic fixture", maxTurns: 2 })) {
+  for await (const event of startSession({ ...f, role: "lead", input: "Run the synthetic fixture", maxTurns: 2 })) {
     if (event.type === "result" && event.subtype === "success") sessionId = event.session_id;
   }
   assert.ok(sessionId);
-  const page = await nativeSessionPage({ dataDir: f.dataDir, sessionId, query: new URLSearchParams(), active: false, role: "work" });
+  const page = await nativeSessionPage({ dataDir: f.dataDir, sessionId, query: new URLSearchParams(), active: false, role: "lead" });
   assert.equal(page?.tokenUsage?.input, 61);
   assert.equal(page?.tokenUsage?.output, 8);
   assert.equal(page?.tokenUsage?.cacheRead, 121);

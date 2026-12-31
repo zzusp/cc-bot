@@ -8,14 +8,14 @@ const dataDir = resolve("fixture-data");
 const workspace = resolve("fixture-task");
 const clue = /^CC Bot runtime data index \(read on demand\): (.+)\.$/mu;
 const base = { dataDir, workspace, env: {} };
-function prompt(role: "router" | "work" | "control" | "review", opts = {}) {
+function prompt(role: "router" | "lead" | "work" | "control" | "review", opts = {}) {
   const result = buildSessionOptions({ ...base, role, ...opts }).systemPrompt;
   assert.ok(result && typeof result !== "string");
   return result.append ?? "";
 }
 
 test("fresh, resident and resumed work sessions get a single readable runtime index clue", () => {
-  for (const role of ["router", "work", "control", "review"] as const) {
+  for (const role of ["router", "lead", "work", "control", "review"] as const) {
     for (const resume of [undefined, "existing-sdk-session"]) {
       const text = prompt(role, { resume });
       const match = text.match(clue);
@@ -44,15 +44,15 @@ test("read-capable SDK children get the same clue without changing their tools",
 
 test("only substantive Lead turns get the runtime index; mechanical and memory-only turns do not", () => {
   for (const options of [{relayOnly:true}, {threadSend:true}, {reviewScope:"memory"}]) {
-    assert.doesNotMatch(prompt("work", options), clue);
+    assert.doesNotMatch(prompt("lead", options), clue);
   }
-  assert.match(prompt("work", {readOnlyProgress:true}), clue);
-  assert.match(prompt("work", {readOnlyProgress:true, nativeReplyPeer:true, readTaskEvidence:true}), clue);
+  assert.match(prompt("lead", {readOnlyProgress:true}), clue);
+  assert.match(prompt("lead", {readOnlyProgress:true, nativeReplyPeer:true, readTaskEvidence:true}), clue);
 });
 
 test("all substantive Lead turns keep the same tools, capabilities and resources", () => {
   const resources = { additionalDirectories:[dataDir], plugins:[{type:"local" as const,path:workspace}], skills:["example"] };
-  const defaults = {...base, role:"work" as const, resources, env:{GH_TOKEN:"fixture-not-a-real-token"}, resume:"lead"};
+  const defaults = {...base, role:"lead" as const, resources, env:{GH_TOKEN:"fixture-not-a-real-token"}, resume:"lead"};
   const execution = buildSessionOptions(defaults);
   for (const mode of [
     {readOnlyProgress:true},
@@ -79,7 +79,7 @@ test("all substantive Lead turns keep the same tools, capabilities and resources
     assert.ok(execution.tools?.includes(name),name);
     assert.ok(execution.allowedTools?.includes(name),name);
   }
-  assert.match(prompt("work", {readOnlyProgress:true,readTaskEvidence:true}), /choose work so the original Lead continues/);
+  assert.match(prompt("lead", {readOnlyProgress:true,readTaskEvidence:true}), /continue as Lead in the same task round/);
   for (const mode of [{relayOnly:true},{threadSend:true}]) {
     const relay=buildSessionOptions({...defaults,...mode});
     assert.deepEqual(relay.tools,["SendMessage"]);

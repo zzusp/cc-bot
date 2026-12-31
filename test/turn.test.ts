@@ -126,28 +126,31 @@ test("每条新回复都先起草，字段只取约定八项，空项不占位",
 
 test("Lead checks external dependencies and expiry before waiting, including read-only patrol",()=>{
   for(const readOnlyProgress of [true,false]){
-    const work=formatRoleGuidance({role:"work",readOnlyProgress});
-    assert.doesNotMatch(work,/prerequisite.*taskId/);
-    assert.match(work,/confirmed assistance receiptId/);
-    assert.match(work,/Permission changes and missing external input require assist/);
-    assert.match(work,/Never copy an expired time/);
-    assert.match(work,/Keep independently achievable business work moving while resolving delivery checks, Review or internal cooperation/);
-    assert.match(work,/relevant tool results, original task receipts and channel facts, consulting Router if needed/);
-    assert.match(work,/cross-session handoff reference is not a channel receipt identifier; relate the original task and message to actual send attempts and channel receipts using the recorded facts instead of assuming their identifiers match/);
-    assert.match(work,/If a receipt is still unknown, pursue its evidence separately/);
-    assert.match(work,/Stop to wait only when an outstanding result is a real dependency of the remaining work and no independent work can advance/);
-    assert.match(work,/Teammate or background work:.*actually started.*automatic/);
-    assert.match(work,/Independent event or agreed checkpoint:.*explicit appointment/);
-    assert.match(work,/Human action:.*fewest people.*responsibilities/);
-    assert.match(work,/identity, authority, channel and conversation/);
-    assert.match(work,/partial answer.*confirmed receipt even across rounds/);
-    assert.match(work,/reply deadline from your next check/);
-    assert.match(work,/Beijing local time for everyday outward messages without naming the time zone/);
-    assert.match(work,/recipient needs a conversion, the time zone is ambiguous, or the recipient asks for it/);
-    assert.doesNotMatch(work,/realistic deadline with timezone/);
-    assert.match(work,/future checkAt with timezone/);
-    assert.match(work,/Choose the appropriate audience and communication route for what needs to be conveyed/);
-    assert.match(work,/When no suitable or usable route remains, address the configured fallback conversation directly; choose content appropriate for that audience/);
+    const lead=formatRoleGuidance({role:"lead",readOnlyProgress});
+    assert.doesNotMatch(lead,/prerequisite.*taskId/);
+    assert.match(lead,/confirmed assistance receiptId/);
+    assert.match(lead,/Permission changes and missing external input require assist/);
+    assert.match(lead,/Never copy an expired time/);
+    assert.match(lead,/Keep independently achievable business work moving while resolving delivery checks, Review or internal cooperation/);
+    assert.match(lead,/Confirm actual delivery directly from ChannelGateway results and original channel receipts; Router is not involved/);
+    assert.match(lead,/cross-session handoff reference is not a channel receipt identifier; relate the original task and message to actual send attempts and channel receipts using the recorded facts instead of assuming their identifiers match/);
+    assert.match(lead,/If a receipt is still unknown, pursue its evidence separately/);
+    assert.match(lead,/Stop to wait only when a real external dependency prevents the remaining work and no independent work can advance/);
+    assert.match(lead,/Internal collaboration:.*SendMessage.*never a task follow-up/);
+    assert.doesNotMatch(lead,/Teammate or background work:.*trigger automatic/);
+    assert.doesNotMatch(lead,/propose independently reviewed closure/);
+    assert.match(lead,/Lead decides whether to close without completion/);
+    assert.match(lead,/Independent event or agreed checkpoint:.*explicit appointment/);
+    assert.match(lead,/Human action:.*fewest people.*responsibilities/);
+    assert.match(lead,/identity, authority, channel and conversation/);
+    assert.match(lead,/partial answer.*confirmed receipt even across rounds/);
+    assert.match(lead,/reply deadline from your next check/);
+    assert.match(lead,/Beijing local time for everyday outward messages without naming the time zone/);
+    assert.match(lead,/recipient needs a conversion, the time zone is ambiguous, or the recipient asks for it/);
+    assert.doesNotMatch(lead,/realistic deadline with timezone/);
+    assert.match(lead,/future checkAt with timezone/);
+    assert.match(lead,/Choose the appropriate audience and communication route for what needs to be conveyed/);
+    assert.match(lead,/When no suitable or usable route remains, address the configured fallback conversation directly; choose content appropriate for that audience/);
   }
   assert.doesNotMatch(formatRoleGuidance({role:"review"}),/Lead follow-up checklist/);
 });
