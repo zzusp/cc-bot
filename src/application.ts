@@ -633,6 +633,7 @@ type LeadDispatchIntent = {
   available: Promise<boolean>;
   observePacket: (text:string, approval?: NativeAssistanceHandoff | NativeReport) => NativeDispatch | undefined;
   finalReport?: NativeReport;
+  finalReceiptId?: string;
   assistance?: NativeAssistanceHandoff & {receiptId:string};
   operationReceipts?: WorkToolReceipt[];
 };
@@ -4116,7 +4117,8 @@ export class CCApplication {
   #applyLeadClose(task:Task) {
     const s=task.settlement, decision=s?.decision;
     if (!s || !decision || task.phase!=="running" || task.requirementEventId!==s.requirement || task.followUp && task.followUp.eventId===s.waitEventId) return;
-    const final=this.ledger.receipt(s.roundId+":delivery"), report=this.ledger.receipt(s.roundId+":round-outcome");
+    const final=this.ledger.finalReceiptsForWork(s.roundId).find(receipt=>receipt.outcome==="sent") ??
+      this.ledger.receipt(s.roundId+":delivery"), report=this.ledger.receipt(s.roundId+":round-outcome");
     const receipt=final ?? report;
     if (decision.kind==="close" || decision.kind==="quiet_close") {
       // Closing is the owner's explicit decision, not an assertion that an
@@ -4138,9 +4140,9 @@ export class CCApplication {
 
   async #settleConfirmedReply(taskId: string, receiptId: string) {
     const task=this.ledger.task(taskId), s=task?.settlement;
-    if (!task || !s || s.state!=="open" || task.work?.eventId!==s.roundId ||
-        receiptId!==s.roundId+":delivery" && receiptId!==s.roundId+":round-outcome") return;
     const confirmed = this.ledger.receipt(receiptId);
+    if (!task || !s || s.state!=="open" || task.work?.eventId!==s.roundId ||
+        confirmed?.workEventId!==s.roundId && receiptId!==s.roundId+":round-outcome") return;
     // A final channel receipt is the authoritative end of the outward
     // operation. Do not queue it behind an older Lead execution: that leaves a
     // successfully delivered task running forever.
@@ -4329,6 +4331,17 @@ export class CCApplication {
         this.ledger.finishGoalReviewedDelivery(task.id, s.roundId, alreadySent.id);
         continue;
       }
+      if (!this.#options.run && !s.decision && !s.pending && task.sessions.lead &&
+          task.work?.eventId !== s.roundId) {
+        // The process stopped while the original Lead was still executing.
+        // Continue the actual task with its native tools and channel gateway,
+        // not a read-only settlement check or a second assignment.
+        void this.#startWork(task, "Continue the interrupted original task from its existing session and saved facts.",
+          undefined, undefined, "execution-recovery:"+s.roundId, undefined, undefined, [], undefined, undefined,
+          ["The previous execution was interrupted before it returned a decision. Continue the unfinished objective using the original Lead, task workspace and actual recorded receipts. Do not repeat confirmed outbound effects."],
+          undefined, undefined, s.roundId);
+        continue;
+      }
       const resultSource = task.work?.resultRequest?.source;
       const ordinarySent = resultSource && this.ledger.recentReceiptsInScope(task.id, resultSource)
         .find(receipt => receipt.outcome === "sent" && receipt.final !== true);
@@ -4502,10 +4515,10 @@ export class CCApplication {
     attachments?: string[], traceId?: string, onStarted?: () => void, startEventId?: string,
     currentRequests: readonly InboxEntry[] = [], due?: DueNotice,
     inheritedProgressRequest?: WorkProgressRequest, assistanceFacts: readonly string[] = [],
-    basedOn?: {workEventId:string; requirementEventId?:string}, nativeIncoming?:NativeInquiry): Promise<void> {
+    basedOn?: {workEventId:string; requirementEventId?:string}, nativeIncoming?:NativeInquiry, recoverRound?:string): Promise<void> {
     // The ledger already owns this wake-up. startDueWork checks and consumes
     // the exact notice before the original Lead receives its continuation.
-    const ledgerContinuation = !!due && due.kind !== "schedule" && !nativeIncoming && !!this.ledger.task(task.id)?.sessions.lead;
+    const ledgerContinuation = (!!recoverRound || !!due && due.kind !== "schedule") && !nativeIncoming && !!this.ledger.task(task.id)?.sessions.lead;
     if (!this.#options.run && !nativeIncoming && !ledgerContinuation) {
       const existing=this.ledger.task(task.id);
       if (existing && existing.phase!=="closed" && existing.phase!=="delivered" && !existing.interruption)
@@ -4529,12 +4542,14 @@ export class CCApplication {
         if (!hasLaterWork() && saved?.candidateEventId && !saved.followUp) await this.#finishWork(saved, traceId);
         return;
       }
-      const workEventId=randomUUID();
+      const workEventId=recoverRound ?? randomUUID();
       const roundId=this.#options.run ? undefined : workEventId;
       const current = due ? due.kind === "schedule" ? this.ledger.startScheduledWork(due, task,roundId) : this.ledger.startDueWork(due,roundId)
         : this.ledger.task(task.id) ?? ("phase" in task ? task : undefined);
       if (!current) return;
-      if (!due) {
+      if (recoverRound && (current.phase !== "running" || current.settlement?.roundId !== recoverRound ||
+          current.settlement.state !== "open" || current.followUp || current.interruption || current.settlement.decision)) return;
+      if (!due && !recoverRound) {
         if (current.phase === "closed" && current.closure?.eventId !== task.closure?.eventId) return;
         if (current.phase === "delivered" || current.phase === "closed") this.ledger.record(task.id, { kind: "resume" });
         this.ledger.record(task.id, {id:startEventId,kind:"start",roundId});
@@ -4585,7 +4600,7 @@ export class CCApplication {
         const route = effectiveDeliveryTarget?.conversationId ?? directFinal?.route ?? replySelection;
         // Bind the result to the exact source used by the actual final send, not
         // a fresh conversation anchor (which can already be our own message).
-        const finalReceipt = directFinal && this.ledger.receipt(workEventId + ":delivery");
+        const finalReceipt = directFinal && this.ledger.receipt(dispatchIntent?.target.finalReceiptId ?? workEventId + ":delivery");
         const sentSource = finalReceipt && this.channels.store.message(finalReceipt.source.channel,finalReceipt.source.conversationId,finalReceipt.source.messageId,true);
         const destination = finalReceipt && sentSource ? {source:finalReceipt.source,sequence:sentSource.sequence} : route ? (this.#destination(active,route) ?? this.#leadDestination(active,route)) : undefined;
         const quotedMessageId = finalReceipt?.source.messageId ?? directFinal?.replyTo ?? effectiveDeliveryTarget?.replyTo?.messageId;
@@ -4726,7 +4741,7 @@ export class CCApplication {
           ...(artifact ? ["Prior Work evidence artifact: " + artifact.path] : [])
         ] : [];
         const originalLeadContinuation=ledgerContinuation && !!executionResume && !forkVerification && !freshAfterInput && !inputs.length;
-        const message = originalLeadContinuation ? "Ledger notice" : inputs.length > 1
+        const message = recoverRound ? "Resume the interrupted execution." : originalLeadContinuation ? "Ledger notice" : inputs.length > 1
           ? JSON.stringify(inputs.map(({ message }, i) => ({ position: i + 1, text: message.text })))
           : inputs[0]?.message.text ?? (current.operationGoal ? operationInput?.message.text : undefined) ?? [...priorUpdates].sort((a,b)=>b.sequence-a.sequence)[0]?.message.text ?? original?.message.text ?? task.title;
         const nativeIntent = dispatchIntent?.target;
@@ -4736,7 +4751,7 @@ export class CCApplication {
         workResult = await this.#role("lead", {
           objective: current.operationGoal ? "Requested operation outcome: " + current.operationGoal : instruction,
           ...(current.operationGoal && {operationAttempt: { prior:priorAttempt, request:requestPhase, expiresAt:previousChallenge?.expiresAt }}),
-          message, task: task.id, ...(originalLeadContinuation&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation ? attachments : workAttachments, citations: sources.map(requestReference),
+          message, task: task.id, ...(originalLeadContinuation&&!recoverRound&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation ? attachments : workAttachments, citations: sources.map(requestReference),
           history: originalLeadContinuation ? priorFacts : freshAfterInput
             ? [
                 ...(original ? ["Original task request: " + original.message.text] : []),
@@ -5684,13 +5699,26 @@ export class CCApplication {
       observePacket:(text,approval)=>{
         text=text.trim();
         const previous=packets.get(text);
-        if (previous) return previous.dispatch;
+        const failed = (operation:string) => this.channels.store.receipt(operation)?.state === "failed" ||
+          !this.channels.store.receipt(operation) && this.ledger.receipt(operation)?.outcome === "failed";
+        if (previous && !failed(previous.dispatch.operation)) return previous.dispatch;
         const accepted=Promise.withResolvers<void>(), processed=Promise.withResolvers<NativeDispatchOutcome>();
         const assistance=approval && "disposition" in approval;
         if (assistance) assistanceReceived=false;
         const final=approval && "route" in approval && approval.final;
-        const operation=replyOperation ?? workEventId+(assistance ? (requests++===0 ? ":assistance" : ":assistance:"+id([text])) : !approval || final ? ":delivery" :
+        let operation=replyOperation ?? workEventId+(assistance ? (requests++===0 ? ":assistance" : ":assistance:"+id([text])) : !approval || final ? ":delivery" :
           reports++ === 0 ? ":round-outcome" : ":round-outcome:"+id([text]));
+        if (final && !replyOperation) {
+          // A receipt is for an actual send attempt, not a lifetime limit on the
+          // Lead's final reply. A definitive failure admits a fresh attempt.
+          const existing = this.ledger.finalReceiptsForWork(workEventId).find(receipt=>!failed(receipt.id));
+          if (existing) operation=existing.id;
+          else if (failed(operation)) {
+            const base=operation+":"+id([JSON.stringify(approval)]);
+            operation=base;
+            for(let attempt=1;failed(operation);attempt++)operation=base+":"+attempt;
+          }
+        }
         const packet={accepted,processed,sent:false,handled:false,approval,dispatch:{operation,channelDelivery:!!approval && !!deliver,processed:processed.promise,submitted:()=>{
           packet.sent=true;
           // Lead's outbound request goes straight to the ChannelGateway path.
@@ -5702,9 +5730,9 @@ export class CCApplication {
           if (current.handled) return;
           current.handled = true;
           received=true;
-          if (operation === workEventId + ":delivery") finalReceived=true;
+          if (final || operation === workEventId + ":delivery") finalReceived=true;
           if (assistance) { assistanceReceived=true; target.assistance={...current.approval as NativeAssistanceHandoff,receiptId:operation}; }
-          if (final) target.finalReport=current.approval as NativeReport;
+          if (final) {target.finalReport=current.approval as NativeReport;target.finalReceiptId=operation;}
           this.#event("lead.channel.send","Lead invoked ChannelGateway for the outbound message","lead",
             taskId,undefined,{id:"lead-channel:"+operation,state:"completed",traceId});
           if (current.approval && deliver) {
@@ -5986,7 +6014,8 @@ export class CCApplication {
       const owner = role === "lead" && input.readOnlyProgress && input.taskId ? this.ledger.task(input.taskId)?.work?.operation?.authorization : undefined;
       const isolatedReadback = !!owner && Date.parse(owner.expiresAt) > Date.now();
       input.passivePeer?.bindContext?.(turn);
-      let inputSeq=0;
+      let inputSeq=input.settlementRound && input.taskId
+        ? this.ledger.task(input.taskId)?.settlement?.inputSeq ?? 0 : 0;
       let terminal:{id:string;seq:number;output:unknown}|undefined;
       const round=input.settlementRound;
       const advance=(inputId:string,waitId?:string)=>{

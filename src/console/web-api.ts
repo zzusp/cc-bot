@@ -62,7 +62,8 @@ export function createWebChannel(store: ChannelStore, dataDir: string): ChannelA
     },
     async send(intent) {
       const { id, channel, conversationId, text, replyTo } = intent;
-      if (conversationId !== webRoom || intent.file) return { id, channel, conversationId, state: "failed" };
+      if (conversationId !== webRoom) return { id, channel, conversationId, state: "failed", reason: "unavailable-reply-destination" };
+      if (intent.file) return { id, channel, conversationId, state: "failed", reason: "web-file-unsupported" };
       const messageId = "reply:" + id;
       if (!store.message(channel, conversationId, messageId)) {
         store.receive({ messageId, channel, conversationId, text, replyTo, occurredAt: Date.now(),

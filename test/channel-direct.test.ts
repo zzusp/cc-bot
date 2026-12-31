@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
@@ -134,5 +134,83 @@ test("explicit cancellation interrupts the live SDK Bash operation before acknow
     assert.equal(sent.filter(text=>text==="Stopped").length,1);
     await wait(19000);
     assert.equal(existsSync(latePath),false,"Cancelled process must not perform its later effect");
+  }finally{await app.close();ledger.close();store.close();}
+});
+
+test("definitively failed final send can be corrected to another destination in the same Lead turn", {timeout:90000}, async t=>{
+  const resultText="Verified output";
+  const f=await fixture(t,request=>{
+    const all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      const send=(id:string,route:string)=>({type:"tool_use",id,name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:resultText,route,final:true,disposition:{action:"reply"}})}});
+      if(!all.includes("toolu_first_failed_final"))return send("toolu_first_failed_final","first-room");
+      if(!all.includes("toolu_second_final")){assert.match(last,/failed/);return send("toolu_second_final","alternate-room");}
+      assert.match(last,/actual-alternate/);
+      return {type:"tool_use",id:"toolu_retry_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:resultText}}};
+    }
+    const pub=preparedRouterSend(request,"toolu_retry_assign");if(pub)return pub;
+    if(last.includes("toolu_retry_assign"))return {type:"tool_use",id:"toolu_retry_ignore",name:"StructuredOutput",input:{action:"ignore"}};
+    return {type:"tool_use",id:"toolu_retry_route",name:"StructuredOutput",input:{action:"lead",title:"Retry confirmed failure",instruction:"Deliver result and use alternate room if the first definitively fails",outline:{conclusion:"Working"},text:"Working"}};
+  });
+  const store=new ChannelStore(join(f.dataDir,"retry-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"retry-tasks.sqlite"));
+  const actual:{id:string;route:string}[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){
+    if(intent.text!==resultText)return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"ack"};
+    actual.push({id:intent.id,route:intent.conversationId});
+    return intent.conversationId==="first-room" ? {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"failed",reason:"confirmed-test-failure"}
+      : {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"actual-alternate"};
+  }}]});
+  const msg=(conversationId:string,messageId:string,text:string)=>({channel:"fixture",conversationId,messageId,senderId:"operator",occurredAt:Date.now(),revision:"1",kind:"message" as const,text});
+  store.receive(msg("alternate-room","alternate-anchor","Available alternate destination"),Date.now(),true);
+  const app=new CCApplication({...f,channels,ledger});
+  try{
+    await app.startRouter();channels.receive(msg("first-room","first-request","Deliver the output"));await app.poll();await app.waitForWork();
+    assert.deepEqual(actual.map(x=>x.route),["first-room","alternate-room"]);
+    assert.notEqual(actual[0]!.id,actual[1]!.id);
+    const task=ledger.tasks()[0]!;
+    assert.equal(task.phase,"delivered");
+    assert.equal(task.delivery?.receiptId,actual[1]!.id);
+    assert.equal(task.work?.resultRequest?.source.conversationId,"alternate-room");
+    assert.equal(ledger.receipt(actual[0]!.id)?.outcome,"failed");
+    assert.equal(ledger.receipt(actual[1]!.id)?.outcome,"sent");
+  }finally{await app.close();ledger.close();store.close();}
+});
+
+test("an interrupted original Lead resumes execution with ChannelGateway instead of a read-only settlement turn", {timeout:90000}, async t=>{
+  const {openRoleRunner}=await import("../src/role-runner.ts");
+  const {taskWorkspacePath}=await import("../src/task-workspace.ts");
+  const taskId="original-restart-task",round="interrupted-original-round";
+  const final="Recovered final output";
+  const f=await fixture(t,request=>{
+    const all=JSON.stringify(request.messages),sys=JSON.stringify(request.system),last=JSON.stringify(request.messages.at(-1));
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      assert.match(all,/Original checkpoint 899/);
+      if(!all.includes("toolu_recovered_final"))return {type:"tool_use",id:"toolu_recovered_final",name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:final,route:"recovery-room",final:true,disposition:{action:"reply"}})}};
+      assert.match(last,/actual-recovery/);
+      return {type:"tool_use",id:"toolu_recovered_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:final}}};
+    }
+    if(sys.includes("You are Lead"))return {type:"text",text:"Original checkpoint 899"};
+    return {type:"tool_use",id:"toolu_recovery_router_ignore",name:"StructuredOutput",input:{action:"ignore"}};
+  });
+  const workspace=taskWorkspacePath(f.workspace,taskId);
+  mkdirSync(workspace,{recursive:true});
+  const seed=openRoleRunner({...f,workspace,role:"lead",sessionName:"cc-interrupted-fixture"});
+  const seeded=await seed.run({objective:"Save original checkpoint",message:"Original checkpoint 899"}).finally(()=>seed.close());
+  const store=new ChannelStore(join(f.dataDir,"restart-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"restart-tasks.sqlite"));
+  const sent:string[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"actual-recovery"};}}]});
+  const source={channel:"fixture",conversationId:"recovery-room",messageId:"original-request"};
+  store.receive({...source,senderId:"operator",occurredAt:Date.now(),revision:"1",kind:"message",text:"Finish the original checkpoint"},Date.now(),true);
+  ledger.createTask({id:taskId,title:"Original interrupted task",source});
+  ledger.record(taskId,{kind:"start",roundId:round});
+  ledger.record(taskId,{kind:"link-session",role:"lead",sessionId:seeded.sessionId});
+  const app=new CCApplication({...f,channels,ledger});
+  try{
+    await app.startRouter();await app.poll();await app.waitForWork();
+    const task=ledger.task(taskId)!;
+    assert.equal(task.sessions.lead,seeded.sessionId);
+    assert.equal(task.phase,"delivered");
+    assert.equal(task.delivery?.receiptId,round+":delivery");
+    assert.deepEqual(sent,[final]);
   }finally{await app.close();ledger.close();store.close();}
 });
