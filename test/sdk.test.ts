@@ -140,6 +140,8 @@ test("Lead collaboration uses a direct session register instead of lifecycle pro
   assert.match(prompt, /ask that peer directly/);
   assert.doesNotMatch(prompt, /goal-review-verdict:/);
   assert.match(prompt, /Do not wait for program callbacks/);
+  assert.match(prompt, /Before every outward message/);
+  assert.match(prompt, /matching channel receipt/);
 });
 
 test("Goal Review returns a direct finding to Lead without a routing prefix", () => {
