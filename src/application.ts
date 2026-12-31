@@ -4119,6 +4119,14 @@ export class CCApplication {
     const task=this.ledger.task(taskId), s=task?.settlement;
     if (!task || !s || s.state!=="open" || task.work?.eventId!==s.roundId ||
         receiptId!==s.roundId+":delivery" && receiptId!==s.roundId+":round-outcome") return;
+    const confirmed = this.ledger.receipt(receiptId);
+    // A final channel receipt is the authoritative end of the outward
+    // operation. Do not queue it behind an older Lead execution: that leaves a
+    // successfully delivered task running forever.
+    if (confirmed?.outcome === "sent" && confirmed.final && deliveryFulfillsRequest(task, confirmed)) {
+      this.ledger.finishGoalReviewedDelivery(taskId, s.roundId, receiptId);
+      return;
+    }
     // A receipt can arrive after Work is persisted but before the same execution
     // has recorded its native Review. Let that execution finish projecting the
     // existing facts before closing; late receipts still settle directly.
