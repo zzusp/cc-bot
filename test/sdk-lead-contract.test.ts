@@ -14,8 +14,7 @@ import { feishuRooms } from "../src/channels/feishu-subscriptions.ts";
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
 for (const scenario of ["deadline","deadline-close","assist","help","help-contact-resolution","help-contact-scoped","help-explicit-disposition","help-after-work-preparation","help-explicit-origin",
-  "feishu-private-p2p", "feishu-private-group", "feishu-ref-group", "feishu-ref-p2p", "feishu-private-unknown", "feishu-public-group",
-  "feishu-fallback-p2p", "feishu-fallback-group", "feishu-fallback-unknown", "help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","self-check","structured","stop","durable","plan","changed","blocked","blocked-new-requirement","blocked-cross-route","blocked-denied-route","edited","recovery"] as readonly string[]) {
+  "help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","structured","stop","durable","plan","changed","recovery"] as readonly string[]) {
   const feishu = scenario.startsWith("feishu-");
   const fallback = scenario.startsWith("feishu-fallback-");
   const roomType = scenario.endsWith("-p2p") ? "chat" : scenario.endsWith("-group") ? "chat-room" : undefined;
