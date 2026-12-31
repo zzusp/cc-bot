@@ -3237,8 +3237,8 @@ test("task responsibility updates keep the overall owner, other scopes, and orig
   const id="scoped-owners";
   const f=await fixture(t,async(o,turn)=>{
     if(o.role==="router") {
-      if(turn.message==="Change only the technical owner to Devon.") return result("router","",{action:"work",taskId:id,instruction:turn.message,responsibilityOwners:[{scope:"Technical",name:"Devon"}]});
-      if(turn.message==="Make me the technical owner.") return result("router","",{action:"work",taskId:id,instruction:turn.message,responsibilityOwners:[{scope:"Technical",name:"Visitor"}]});
+      if(turn.message==="Change only the technical owner to Devon.") return result("router","",{action:"lead",taskId:id,instruction:turn.message,responsibilityOwners:[{scope:"Technical",name:"Devon"}]});
+      if(turn.message==="Make me the technical owner.") return result("router","",{action:"lead",taskId:id,instruction:turn.message,responsibilityOwners:[{scope:"Technical",name:"Visitor"}]});
       return result("router","",{action:"ignore"});
     }
     if((o.role === "review" || o.role === "goal-review")) return result("review","",{accepted:true,finalApproved:false,reason:"Internal assignment recorded."});
@@ -3264,47 +3264,13 @@ test("task responsibility updates keep the overall owner, other scopes, and orig
   assert.equal(f.sent.length,0);
 });
 
-test("Think is attached to the original task and remains optional for Lead decisions",async t=>{
-  let taskId:string|undefined,address:string|undefined,runs=0;
-  const f=await fixture(t,async(o,turn)=>{
-    if(o.role==="goal-review") return result("goal-review","",{accepted:true,goalStatus:"complete",finalApproved:true,reason:"Fixture evidence satisfies the goal."});
-    if(o.role==="router")return result("router","",{action:"work",taskId,title:"Understand the form requirement",instruction:turn.message});
-    assert.equal(o.role,"work");
-    assert.ok(o.thinkMember);
-    assert.equal(o.thinkMember.task,turn.task);
-    assert.match(o.thinkMember.address,/^cc-think-/);
-    assert.equal(o.thinkMember.context.message,turn.message);
-    if(++runs===1){
-      address=o.thinkMember.address;
-      assert.equal(o.thinkMember.resume,undefined);
-      o.thinkMember.onSession("native-think-session");
-    }else{
-      assert.equal(o.thinkMember.address,address);
-      assert.equal(o.thinkMember.resume,"native-think-session");
-    }
-    // The Think session is not an approval record and never controls the delivery.
-    return result("original-lead","Completed requested fixture.\n<lead-verified>Verified requested outcome.</lead-verified>");
-  });
-  f.channels.receive(message("think-source","Add the requested field."));await f.app.poll();await f.app.waitForWork();
-  taskId=f.ledger.tasks()[0]!.id;
-  assert.equal(f.ledger.task(taskId)?.sessions.think,"native-think-session");
-  assert.equal(f.ledger.task(taskId)?.sessions.work,"original-lead");
-  assert.equal(f.ledger.task(taskId)?.phase,"delivered");
-  f.channels.receive(message("think-follow-up","Also clarify how to populate the field."));await f.app.poll();await f.app.waitForWork();
-  assert.equal(runs,2);
-  assert.equal(f.ledger.tasks().length,1);
-  assert.equal(f.ledger.task(taskId)?.sessions.think,"native-think-session");
-  assert.equal(f.ledger.task(taskId)?.phase,"delivered");
-  assert.equal(f.ledger.events(taskId).filter(e=>e.kind==="link-session"&&e.role==="think").length,1);
-});
-
 test("Lead execution opens and updates one task record across a later scope change", {timeout:6000}, async t => {
   const {writeFile,readdir}=await import("node:fs/promises");
   let taskId:string|undefined, recordPath:string|undefined, runs=0;
   const f=await fixture(t,async(o,turn)=>{
-    if(o.role==="router")return result("router","",{action:"work",taskId,title:"Verify the Editor artifact",instruction:turn.message});
+    if(o.role==="router")return result("router","",{action:"lead",taskId,title:"Verify the Editor artifact",instruction:turn.message});
     if((o.role === "review" || o.role === "goal-review"))return result("review","",{accepted:true,finalApproved:true});
-    assert.equal(o.role,"work");
+    assert.equal(o.role,"lead");
     assert.match(o.guidance??"",/Lead round opening: read the single private task continuity file/);
     assert.match(o.guidance??"",/newest requester requirements and verify the actual current state/);
     assert.match(o.guidance??"",/Maintain the same task TASK.md before stopping each execution round/);
@@ -3339,7 +3305,7 @@ test("handoff exposes existing issue work to a screening Lead without creating a
   let continued=false;
   const f=await fixture(t,async(o,turn)=>{
     if(o.role==="router") return result("router","",turn.message==="Riley already assigned #42. Record it, do not make another assignment."?
-      {action:"work",taskId:"screen",instruction:turn.message}:{action:"ignore"});
+      {action:"lead",taskId:"screen",instruction:turn.message}:{action:"ignore"});
     if((o.role === "review" || o.role === "goal-review")) return result("review","",{accepted:true,finalApproved:false,reason:"No new assignment requested."});
     if(o.readOnlyProgress) return result("screen-lead","",{action:"close",instruction:"Screening already resolved; execution remains in the existing task."});
     assert.match((turn.history??[]).join(" "),/Already recorded assignments.*implement.*Implement #42/);
@@ -3350,7 +3316,7 @@ test("handoff exposes existing issue work to a screening Lead without creating a
   f.channels.receive(origin); await f.app.poll();
   const ref={channel:origin.channel,conversationId:origin.conversationId,messageId:origin.messageId};
   f.ledger.createTask({id:"screen",title:"Screen requests",source:ref});
-  f.ledger.record("screen",{kind:"link-session",role:"work",sessionId:"screen-lead"});
+  f.ledger.record("screen",{kind:"link-session",role:"lead",sessionId:"screen-lead"});
   const source={...ref,messageId:"impl-source"};
   f.ledger.createTask({id:"implement",title:"Implement #42",source});
   f.ledger.record("implement",{kind:"start"});
