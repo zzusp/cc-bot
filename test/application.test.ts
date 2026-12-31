@@ -326,59 +326,8 @@ test("quota pauses intake and patrol without losing an in-flight Lead result", {
     assert.deepEqual(received,["Before outage","Before outage","During outage"]);assert.equal(workCalls,1);assert.equal(patrols,1);assert.equal(f.ledger.tasks().length,1);assert.equal(f.ledger.task(task.id)?.work?.result,"Retained verified work evidence");assert.equal(await f.app.poll(),0);assert.equal(await f.app.patrol(),undefined);
   }finally{clean();await f.app.waitForWork();}
 });
-for (const pending of [false,true]) test("quoted continuation sees true Router assistance attempts, pending="+pending, async t => {
-  const resumed: (string | undefined)[] = [];
-  let originalId = "";
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "work") {
-      resumed.push(options.resume);
-      if(options.resume==="helix-work") {
-        const facts=turn.currentFacts?.join("\n")??"";
-        if(pending) {
-          assert.match(facts,/Recorded Router assistance delivery attempts/);
-          assert.match(facts,/"channelState":"pending"/);
-          assert.match(facts,/"confirmed":false/);
-          assert.doesNotMatch(facts,/fixture-helper-private|fixture-room-private/);
-        } else assert.match(facts,/no provider send attempt is recorded for this task/);
-      }
-      return result("helix-work", "PRIVATE_SOURCE_RESULT");
-    }
-    if ((options.role === "review" || options.role === "goal-review")) return result("review", "", { accepted: true, finalApproved: true });
-    if (turn.objective.includes("passed temporary review"))
-      return result("router", "", { action: "reply", text: "Helix round complete." });
-    if (turn.message === "Start Helix integration")
-      return result("router", "", { action: "work", title: "Dataset Helix acceptance" });
-    const packet = turn.evidence!.filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-    const candidate = packet.find(row => row.id === originalId);
-    assert.ok(candidate);
-    if (turn.message === "Helix 进度？") {
-      assert.ok(!JSON.stringify(packet).includes("PRIVATE_SOURCE_RESULT"));
-      return result("router", "", { action: "reply", text: "The task exists." });
-    }
-    return result("router", "", { action: "work", taskId: originalId, instruction: "Verify the added scenario" });
-  });
-  const original = message("start-helix", "Start Helix integration");
-  f.channels.receive(original);
-  await f.app.poll(); await f.app.waitForWork();
-  originalId = f.ledger.tasks()[0]!.id;
-  assert.equal(f.ledger.task(originalId)?.phase, "delivered");
-  const oldReply = "sent-1";
-  f.channels.receive({ ...message("cross-status", "Helix 进度？"), conversationId: "other-room", senderId: "different" });
-  await f.app.poll(); await f.app.waitForWork();
-  assert.equal(f.ledger.task(originalId)?.phase, "delivered");
-  assert.deepEqual(resumed, [undefined]);
-  assert.equal(f.sent.at(-1)?.conversationId, "other-room");
-  if(pending){
-    const source={channel:original.channel,conversationId:original.conversationId,messageId:original.messageId};
-    f.ledger.recordReceipt({id:"first-ask",taskId:originalId,source,purpose:"assistance",outcome:"unknown",
-      assistance:{channel:"fixture",conversationId:"fixture-room-private",recipientName:"fixture-helper-private",nextStep:"Check reply",checkAt:"2090-01-01T00:00:00.000Z"}});
-    f.channels.store.reserve({id:"first-ask",channel:"fixture",conversationId:"fixture-room-private",state:"pending",providerId:"accepted"});
-  }
-  f.channels.receive({ ...message("append-scenario", "Please check one more case", oldReply), senderId: "teammate" });
-  await f.app.poll(); await f.app.waitForWork();
-  assert.deepEqual(resumed, [undefined, "helix-work"]);
-  assert.deepEqual(f.ledger.tasks().map(task => task.id), [originalId]);
-});
+// Actual quoted continuation, prior channel receipt state and scoped privacy are exercised by the original native Lead in sdk-native-quoted-assistance-contract.
+
 
 // Native unreachable Review returns a failed peer result to Lead; verified/partial dispositions are tested in sdk-native-lead-goal-review-contract.
 
