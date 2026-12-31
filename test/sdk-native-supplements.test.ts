@@ -14,7 +14,7 @@ test("running Lead receives consecutive native supplements without waiting for t
  const original="Local original onboarding question";
  const first="Local first build update";
  const second="Local second build update";
- let taskId="", step=0, phase="initial"; const publications:string[]=[]; const routed:string[]=[];const inlinePublications:string[]=[];
+ let taskId="", step=0, phase="initial", drain=0; const publications:string[]=[]; const routed:string[]=[];const inlinePublications:string[]=[];
  const reached=Promise.withResolvers<void>(), release=Promise.withResolvers<void>(), noticeSent=Promise.withResolvers<void>();
  const f=await fixture(t,(req,i)=>{
   const sys=JSON.stringify(req.system), last=JSON.stringify(req.messages.at(-1)), all=JSON.stringify(req.messages);
@@ -27,17 +27,17 @@ test("running Lead receives consecutive native supplements without waiting for t
    if(last.includes("toolu_due_notice")){noticeSent.resolve();return {type:"text",text:"Notice sent."};}
    return {type:"tool_use",id:"toolu_due_notice",name:"SendMessage",input:{to:"lead",message:"ledger progress notice",summary:"Public commitment due"}};
   }
-  if(sys.includes("You are Work")){
-   if(all.includes(first)&&all.includes(second))return {type:"text",text:"Applied both updates."};
-   if(all.includes(first)||all.includes(second))return {type:"tool_use",id:"toolu_fx_drain_"+i,name:"Glob",input:{pattern:"*.txt"}};
+  if(sys.includes("You are Lead")){
+   if(all.includes(first)&&all.includes(second)&&all.includes("ledger-progress:"))return {type:"tool_use",id:"toolu_fx_close_"+i,name:"StructuredOutput",input:{decision:{kind:"close",reason:"Applied both updates and the due reminder."}}};
+   if((all.includes(first)||all.includes(second)||all.includes("ledger-progress:"))&&drain++<4)return {type:"tool_use",id:"toolu_fx_drain_"+i,name:"Glob",input:{pattern:"*.txt"}};
    if(!all.includes("toolu_fx_glob"))return {type:"tool_use",id:"toolu_fx_glob",name:"Glob",input:{pattern:"*.txt"}};
-   if(phase==="initial"){phase="held";reached.resolve();return {type:"text",text:"Local initial result.",wait:release.promise};}
-   return {type:"text",text:"Local initial result."};
+   if(phase==="initial"){phase="held";reached.resolve();return {type:"tool_use",id:"toolu_fx_held",name:"Glob",input:{pattern:"*.txt"},wait:release.promise};}
+   return {type:"tool_use",id:"toolu_fx_end_"+i,name:"StructuredOutput",input:{decision:{kind:"close",reason:"Fixture ended before all updates"}}};
   }
   if(sys.includes("You are Router")){
    const input=all.includes(second)?second:all.includes(first)?first:original;
    routed.push(input);
-   const decision={action:"work",...(taskId?{taskId}:{title:"Local fixture build"}),instruction:"Check local fixture."};
+   const decision={action:taskId?"work":"lead",...(taskId?{taskId}:{title:"Local fixture build"}),instruction:"Check local fixture."};
    const raw=req.messages.slice().reverse().map(m=>typeof m.content==="string"?m.content:Array.isArray(m.content)?m.content.map((block:{text?:string})=>block.text??"").join("\n"):"").find(text=>text.includes("Available native routes:"))??"";
    const inline=raw.match(/Available native routes: (\[[^\n<]+\])/u);
    if(taskId&&inline){
@@ -59,16 +59,17 @@ test("running Lead receives consecutive native supplements without waiting for t
  const edb=new DatabaseSync(efile,{readOnly:true});
  const ro=new DatabaseSync(cfile,{readOnly:true});
  const receive=(id:string,text:string,channel="fixer")=>channels.receive({channel,conversationId:channel==="dingtalk"?"local-dm":"local-case",messageId:id,senderId:"local-owner",kind:"message",revision:"1",occurredAt:Date.now(),text});
+ t.signal.addEventListener("abort",()=>{release.resolve();reached.resolve();noticeSent.resolve();},{once:true});
  const get=()=>ro.prepare("SELECT message_id,acknowledged FROM channel_inbox WHERE message_id IN ('original','first','second') ORDER BY sequence").all();
  try{
-  receive("original",original,"dingtalk");await app.poll();await reached.promise;
+  receive("original",original,"dingtalk");await app.poll();await Promise.race([reached.promise,app.waitForWork().then(()=>assert.fail("Lead did not enter the held fixture turn"))]);
   taskId=ledger.tasks()[0]!.id;
   const originalSource=ledger.task(taskId)!.source!;
   const dueAt=new Date(Date.now()-1000).toISOString();
   ledger.recordReceipt({id:"fixture-promise",taskId,source:originalSource,outcome:"sent",messageId:"promise-confirmed",commitments:{checkInAt:dueAt}});
   assert.equal(ledger.nextEstimateDue()?.taskId,taskId);
   app.dispatchPatrol();
-  await noticeSent.promise;
+  await Promise.race([noticeSent.promise,app.waitForPatrol().then(()=>assert.fail("The original progress notice was not sent"))]);
   receive("first",first);await app.poll();
   const afterFirst=get();
   receive("second",second);await app.poll();
@@ -78,7 +79,7 @@ test("running Lead receives consecutive native supplements without waiting for t
   await app.waitForPatrol();
   const afterRelease=get();
   assert.equal(ledger.nextEstimateDue(),undefined,"the original running Lead consumed the due public commitment notice");
-  assert.ok(f.requests.some(r=>JSON.stringify(r.system).includes("You are Work")&&JSON.stringify(r.messages).includes("ledger-progress:")),"native reminder reaches the original active Lead instead of starting another Lead");
+  assert.ok(f.requests.some(r=>JSON.stringify(r.system).includes("You are Lead")&&JSON.stringify(r.messages).includes("ledger-progress:")),"native reminder reaches the original active Lead instead of starting another Lead");
   const events=edb.prepare("SELECT event FROM console_events ORDER BY seq").all().map(x=>JSON.parse(String(x.event)));
   assert.ok(routed.includes(first)&&routed.includes(second));
   assert.ok(!events.some(e=>e.kind==="inbox.failed" || e.kind==="router.output.incomplete"));
@@ -92,7 +93,7 @@ test("running Lead receives consecutive native supplements without waiting for t
   assert.equal(ledger.tasks().length,1);
   assert.deepEqual(publications,[original,first,second],"polling after delivery does not resend either source");
   assert.deepEqual(ledger.events(taskId).flatMap(e=>e.kind==="add-source"&&(e.source.messageId==="first"||e.source.messageId==="second")?[e.source.messageId]:[]),["first","second"]);
-  assert.ok(f.requests.some(r=>JSON.stringify(r.messages).includes(first)&&JSON.stringify(r.messages).includes(second)&&JSON.stringify(r.system).includes("You are Work")));
+  assert.ok(f.requests.some(r=>JSON.stringify(r.messages).includes(first)&&JSON.stringify(r.messages).includes(second)&&JSON.stringify(r.system).includes("You are Lead")));
  }finally{release.resolve();await app.close();ro.close();edb.close();eventHistory.close();store.close();ledger.close();}
 });
 test("a routed supplement waits for the Lead's initial native assignment without routing the source again", {timeout:45000}, async t=>{
@@ -140,10 +141,10 @@ test("a routed supplement waits for the Lead's initial native assignment without
     }
     return {type:"tool_use",name:"StructuredOutput",id:"toolu_pending_observe_"+i,input:{kind:"supplement",action:"observe"}};
   }
-  if(sys.includes("You are Work")){
-    if(all.includes(second))return {type:"text",text:"Received both original facts."};
+  if(sys.includes("You are Lead")){
+    if(all.includes(second))return {type:"tool_use",name:"StructuredOutput",id:"toolu_initial_close_"+i,input:{decision:{kind:"close",reason:"Received both original facts"}}};
     workStarted.resolve();
-    return {type:"text",text:"Initial fixture work.",wait:releaseWork.promise};
+    return {type:"tool_use",name:"Glob",id:"toolu_initial_hold_"+i,input:{pattern:"*.txt"},wait:releaseWork.promise};
   }
   if(sys.includes("You are Goal Review"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_goal_"+i,input:{goalStatus:"partial",accepted:true,finalApproved:false,reason:"Fixture facts retained"}};
   if(sys.includes("You are Router")){
@@ -160,6 +161,7 @@ test("a routed supplement waits for the Lead's initial native assignment without
  const receive=(id:string,text:string)=>channels.receive({...source,messageId:id,kind:"message",revision:"1",senderId:"owner",occurredAt:Date.now(),text});
  let startSecond=0;
  const ro=new DatabaseSync(cfile,{readOnly:true});
+ t.signal.addEventListener("abort",()=>{classify.resolve();releasePublication.resolve();releaseWork.resolve();firstInquiryStarted.resolve();publicationStarted.resolve();workStarted.resolve();},{once:true});
  const ack=()=>ro.prepare("select acknowledged from channel_inbox where message_id='second'").get()?.acknowledged;
  try{
    receive("first",first);await app.poll();await firstInquiryStarted.promise;
@@ -177,6 +179,7 @@ test("a routed supplement waits for the Lead's initial native assignment without
    assert.equal(secondRouted,1,"the Router must not read the original input again");
    assert.equal(secondPublished,1,"the stored decision is sent once");
    assert.equal(ledger.task(taskId)?.sources.filter(s=>s.messageId==="second").length,1);
+   assert.equal(ledger.tasks().length,1);
    assert.equal(store.pendingRouterDecisions().size,0);
    assert.ok(!app.snapshot().events.some(e=>e.kind==="inbox.failed"));
  }finally{classify.resolve();releasePublication.resolve();releaseWork.resolve();await app.close();await app.waitForWork();ro.close();eventHistory.close();store.close();ledger.close();}
