@@ -3203,7 +3203,7 @@ export class CCApplication {
       if (!("route" in approval)) throw new RoleRunError("reply-required");
       const destination=this.#destination(task,approval.deliveryTarget?.conversationId ?? approval.route,source)?.source ?? this.#leadDestination(task,approval.deliveryTarget?.conversationId ?? approval.route)?.source;
       if (!destination) throw new RoleRunError("unavailable-reply-destination");
-      await this.#reply(destination,{text:approval.text,replyTo:approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,destination),task,true,undefined,approval.commitments);
+      return this.#reply(destination,{text:approval.text,replyTo:approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,destination),task,true,undefined,approval.commitments);
     },replyOperation);
     try {
       const lead=await this.#role("lead",turn,{taskId:task.id,traceId,resume:task.sessions.lead,sessionName:config.incoming?.recipient ?? "cc-progress-lead-"+ref.replaceAll("-",""),workSource:source,
@@ -4091,7 +4091,7 @@ export class CCApplication {
       async (approval, operation) => {
         if (!("route" in approval)) throw new RoleRunError("final-delivery-needs-reply");
         const latest = this.ledger.task(task.id);
-        if (!latest || latest.phase !== "running") return;
+        if (!latest || latest.phase !== "running") throw new RoleRunError("task-not-running");
         const route = approval.deliveryTarget?.conversationId ?? approval.route;
         const target = this.#leadDestination(latest, route);
         if (!target || this.channels.isReceiveOnly(target.source.channel))
@@ -4101,7 +4101,7 @@ export class CCApplication {
           throw new RoleRunError("unavailable-reply-destination");
         const file = approval.artifact && await this.#artifact(task.id, approval.artifact);
         if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
-        await this.#reply({...target.source, messageId:replyTo}, {
+        return this.#reply({...target.source, messageId:replyTo}, {
           text:approval.text,
           replyTo,
           mentions:approval.deliveryTarget?.mentions ?? approval.mentions
@@ -4720,11 +4720,11 @@ export class CCApplication {
         if (current.source && !this.#options.run) dispatchIntent = this.#prepareDispatchIntent(task.id, workEventId, traceId,undefined,
           async (approval,operation) => {
             const latest=this.ledger.task(task.id);
-            if (!latest?.source || latest.phase!=="running") return;
+            if (!latest?.source || latest.phase!=="running") throw new RoleRunError("task-not-running");
             if ("route" in approval) {
               const route=approval.deliveryTarget?.conversationId ?? approval.route;
               const target=this.#leadDestination(latest,route);
-              if (target && this.channels.isReceiveOnly(target.source.channel)) return;
+              if (target && this.channels.isReceiveOnly(target.source.channel)) throw new RoleRunError("channel-receive-only");
               if (!target) throw new RoleRunError("unavailable-reply-destination");
               // The ledger records intent before ChannelGateway reserves the operation.
               // If the host stopped between those writes, no provider send began.
@@ -4748,7 +4748,7 @@ export class CCApplication {
                   }
                   replacementText = approval.correction.replacement?.trim() || approval.text;
                 }
-                await this.#reply({...target.source,messageId:replyTo},{text:replacementText,replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
+                return this.#reply({...target.source,messageId:replyTo},{text:replacementText,replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,latest,false,file,traceId,undefined,undefined,false,true,undefined,
                   !latest.sources.some(ref=>inConversation(ref,target.source)),latest,true,approval.final ? workEventId : undefined,approval.commitments);
               }
               return;
@@ -5765,8 +5765,10 @@ export class CCApplication {
       const entry = this.channels.store.message(source.channel, source.conversationId, source.messageId, true);
       const target = entry && !entry.disposition && this.#fileTarget(entry);
       if (!target) {
-        this.ledger.record(task.id, {kind:"interrupted", reason:"delivery-failed", detail:"The selected file destination is unavailable."});
-        return {id:operation, channel:source.channel, conversationId:source.conversationId, state:"failed" as const};
+        // A native Lead is still executing and can correct its destination.
+        // Only the legacy automatic final-delivery path records an interruption here.
+        if (delivery) this.ledger.record(task.id, {kind:"interrupted", reason:"delivery-failed", detail:"The selected file destination is unavailable."});
+        return {id:operation, channel:source.channel, conversationId:source.conversationId, state:"failed" as const, reason:"file-destination-unavailable"};
       }
       file = {...file, ...target};
     }
@@ -5798,7 +5800,7 @@ export class CCApplication {
   }
 
   #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(),
-    deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome>, replyOperation?:string) {
+    deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome | DeliveryReceipt>, replyOperation?:string) {
     const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean; handled:boolean; failedBeforeSend:boolean; approval?:NativeAssistanceHandoff | NativeReport}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: (()=>Promise<void>)[] = [];
     let received=false, finalReceived=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
@@ -5845,8 +5847,11 @@ export class CCApplication {
             taskId,undefined,{id:"lead-channel:"+operation,state:"completed",traceId});
           if (current.approval && deliver) {
             try {
-              await deliver(current.approval,operation);
-              current.processed.resolve();
+              const actual = await deliver(current.approval,operation);
+              if (actual && typeof actual !== "string" && actual.state === "failed" &&
+                  !this.channels.store.receipt(operation) && !this.ledger.receipt(operation))
+                throw new RoleRunError(actual.reason ?? "channel-send-failed");
+              current.processed.resolve(typeof actual === "string" ? actual : undefined);
             } catch (error) {
               // A rejected route or missing artifact has no reserved provider operation.
               // Lead may retry that same packet after resolving the problem.
