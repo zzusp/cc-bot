@@ -563,128 +563,62 @@ test("Control sees a bounded current Work observation, not a completion or a chi
 });
 
 
-test("review sees the original request and current requirement updates, not other task messages", async t => {
-  const firstWork = Promise.withResolvers<void>(), finishWork = Promise.withResolvers<void>();
-  const reviewInputs: { message: string; evidence?: readonly string[] }[] = [];
-  let first = true, taskId = "";
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "router") {
-      if (turn.objective.includes("passed temporary review")) return result("router", "", { action:"ignore" });
-      if (turn.message === "What is the status?") return result("router", "", { action:"reply", taskId, text:"Still running" });
-      return result("router", "", { action:"work", taskId: taskId || undefined,
-        title:"Fixture check", instruction:"Verify the candidate procedure" });
+test("original Lead sees current requirement revisions rather than withdrawn or status messages", {timeout:9000}, async t => {
+  const firstWork=Promise.withResolvers<void>(),finishWork=Promise.withResolvers<void>();
+  t.signal.addEventListener("abort",()=>{firstWork.resolve();finishWork.resolve();},{once:true});t.after(()=>finishWork.resolve());
+  const inputs:import("../src/turn.ts").Turn[]=[];let first=true,taskId="";
+  const f=await fixture(t,async(options,turn)=>{
+    if(options.role==="router"){
+      if(turn.message==="What is the status?")return result("router","",{action:"reply",taskId,text:"Still running"});
+      return result("router","",{action:"lead",taskId:taskId||undefined,title:"Fixture check",instruction:"Verify the candidate procedure"});
     }
-    if (options.role === "work") {
-      if (first) { first = false; firstWork.resolve(); await finishWork.promise; }
-      return result("work", "Evidence is in result.csv");
-    }
-    reviewInputs.push(turn);
-    return result("review-" + reviewInputs.length, "", { accepted:true, reason:"Verified" });
+    assert.equal(options.role,"lead");inputs.push(turn);
+    if(first){first=false;firstWork.resolve();await finishWork.promise;}
+    return result("original-lead","Evidence is in result.csv");
   });
-  try {
-    f.channels.receive(message("original","Accept only when the fixture has a result CSV."));
-    assert.equal(await f.app.poll(), 1);
-    await firstWork.promise;
-    taskId = f.ledger.tasks()[0]!.id;
-    f.channels.receive(message("amended","Check ten rows.","original"));
-    assert.equal(await f.app.poll(), 1);
-    f.channels.receive(message("withdrawn","Check this withdrawn requirement.","original"));
-    assert.equal(await f.app.poll(), 1);
-    f.channels.receive(message("status","What is the status?","original"));
-    assert.equal(await f.app.poll(), 1);
-    f.channels.receive({ ...message("amended","Check eleven rows.","original"), revision:"2" });
-    f.channels.receive({ ...message("withdrawn","","original"), revision:"2", kind:"recall" });
-  } finally {
-    finishWork.resolve();
-    await f.app.waitForWork();
-  }
-  const review = reviewInputs[0]!;
-  assert.equal(review.message, "Accept only when the fixture has a result CSV.");
-  assert.match(review.evidence?.join("\n") ?? "", /Check eleven rows\./);
-  assert.doesNotMatch(review.evidence?.join("\n") ?? "", /Check ten rows\.|withdrawn requirement|What is the status/);
-  assert.ok(!review.evidence?.some(e=>e.includes("Assigned Work instruction:")));
-  assert.ok(review.evidence?.includes("Work result to verify: Evidence is in result.csv"));
+  try{
+    f.channels.receive(message("original","Accept only when the fixture has a result CSV."));assert.equal(await f.app.poll(),1);
+    await Promise.race([firstWork.promise,f.app.waitForWork().then(()=>assert.fail("Original Lead was not started"))]);taskId=f.ledger.tasks()[0]!.id;
+    f.channels.receive(message("amended","Check ten rows.","original"));await f.app.poll();
+    f.channels.receive(message("withdrawn","Check this withdrawn requirement.","original"));await f.app.poll();
+    f.channels.receive(message("status","What is the status?","original"));await f.app.poll();
+    f.channels.receive({...message("amended","Check eleven rows.","original"),revision:"2"});
+    f.channels.receive({...message("withdrawn","","original"),revision:"2",kind:"recall"});await f.app.poll();
+  }finally{finishWork.resolve();await f.app.waitForWork();}
+  assert.ok(inputs.length>=2,"the original Lead received the newer requirement");
+  assert.equal(f.ledger.tasks().length,1);assert.equal(f.ledger.task(taskId)?.sessions.lead,"original-lead");
+  const last=inputs.at(-1)!;const facts=[...(last.history??[]),...(last.currentFacts??[]),...(last.evidence??[])].join("\n");
+  assert.match(facts,/Accept only when the fixture has a result CSV/);assert.match(facts,/Check eleven rows/);
+  assert.doesNotMatch(facts,/Recorded requirement update: Check ten rows|Recorded requirement update: Check this withdrawn requirement|Recorded requirement update: What is the status/);
+  assert.ok(!f.ledger.task(taskId)?.sessions["goal-review"],"Lead decides whether it needs independent review");
 });
 
-test("quota stops queued review and patrol, then resumes results and stored messages once", async t => {
-  const releaseWork = Promise.withResolvers<void>();
-  const failingRouter = Promise.withResolvers<void>();
-  const fail = Promise.withResolvers<void>();
-  const finishedReview = Promise.withResolvers<void>();
-  const releaseReview = Promise.withResolvers<void>();
-  const received: string[] = [];
-  let workCalls = 0, reviewCalls = 0, deliveries = 0, patrols = 0;
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "work") {
-      workCalls++;
-      await releaseWork.promise;
-      return result("provider-work", "Work evidence");
+test("quota pauses intake and patrol without losing an in-flight Lead result", {timeout:10000}, async t => {
+  const releaseWork=Promise.withResolvers<void>(),failingRouter=Promise.withResolvers<void>(),fail=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
+  const clean=()=>{releaseWork.resolve();failingRouter.resolve();fail.resolve();started.resolve();};t.signal.addEventListener("abort",clean,{once:true});t.after(clean);
+  const received:string[]=[];let workCalls=0,patrols=0;
+  const f=await fixture(t,async(options,turn)=>{
+    if(options.role==="lead"){
+      workCalls++;started.resolve();await releaseWork.promise;return result("provider-lead","Retained verified work evidence");
     }
-    if ((options.role === "review" || options.role === "goal-review")) {
-      reviewCalls++;
-      finishedReview.resolve();
-      await releaseReview.promise;
-      return result("provider-review", "", { accepted: true, finalApproved: true, reason: "Evidence verified" });
-    }
-    if (turn.objective.includes("passed temporary review")) {
-      deliveries++;
-      return result("router", "", { action: "reply", text: "Delivered after recovery" });
-    }
-    if (turn.message.includes('"kind":"schedule"')) {
-      patrols++;
-      return result("router", "", { action: "ignore" });
-    }
-    if (turn.message === "Initial assignment")
-      return result("router", "", { action: "work", title: "Original task" });
-    if (turn.message === "Before outage" && !received.includes(turn.message)) {
-      received.push(turn.message);
-      failingRouter.resolve();
-      await fail.promise;
-      throw new RoleRunError("rate_limit", "quota");
-    }
-    const batch = readBatch(turn);
-    if (batch) {
-      received.push(...batch.map(entry => entry.text));
-      return result("router", "", ignoreBatch(batch));
-    }
-    received.push(turn.message);
-    return result("router", "", { action: "ignore" });
+    assert.equal(options.role,"router");
+    if(turn.message.includes('"kind":"schedule"')){patrols++;return result("router","",{action:"ignore"});}
+    if(turn.message==="Initial assignment")return result("router","",{action:"lead",title:"Original task",instruction:"Check fixture evidence"});
+    if(turn.message==="Before outage"&&!received.includes(turn.message)){received.push(turn.message);failingRouter.resolve();await fail.promise;throw new RoleRunError("rate_limit","quota");}
+    const batch=readBatch(turn);if(batch){received.push(...batch.map(entry=>entry.text));return result("router","",ignoreBatch(batch));}
+    received.push(turn.message);return result("router","",{action:"ignore"});
   });
-  f.channels.receive(message("assignment", "Initial assignment"));
-  assert.equal(await f.app.poll(), 1);
-  f.channels.receive(message("before", "Before outage"));
-  const failedTurn = assert.rejects(f.app.poll(), /rate_limit/);
-  await failingRouter.promise;
-  releaseWork.resolve();
-  await finishedReview.promise;
-  await new Promise<void>(resolve => setImmediate(resolve));
-  const plan = f.ledger.saveSchedule({ id: "due-plan", instruction: "Check the plan", checkAt: "2026-01-01T00:00:00Z" });
-  const queuedPatrol = f.app.patrol().catch(error => error);
-  fail.resolve();
-  await failedTurn;
-  releaseReview.resolve();
-  await Promise.all([queuedPatrol, f.app.waitForWork()]);
-  assert.equal(f.ledger.modelAvailability(), "quota");
-  f.channels.receive(message("during", "During outage"));
-  assert.equal(f.channels.store.pendingCount(), 2);
-  assert.equal(await f.app.poll(), 0);
-  assert.equal(await f.app.patrol(), undefined);
-  assert.deepEqual([deliveries, patrols, f.sent.filter(send => !send.id.endsWith(":ack")).length], [0, 0, 0]);
-  const [task] = f.ledger.tasks();
-  assert.equal(task?.review?.sessionId, "provider-review");
-  assert.equal(task?.delivery, undefined);
-  assert.equal(f.ledger.schedules()[0]?.acknowledgedAt, undefined);
-
-  f.ledger.setModelAvailability("available");
-  assert.equal(await f.app.poll(), 2);
-  await f.app.waitForWork();
-  assert.equal((await f.app.patrol())?.id, "schedule:" + plan.revision);
-  assert.deepEqual(received, ["Before outage", "Before outage", "During outage"]);
-  assert.deepEqual([workCalls, reviewCalls, deliveries, patrols], [1, 1, 0, 1]);
-  assert.equal(f.sent[0]?.replyTo, "assignment");
-  assert.equal(f.ledger.task(task!.id)?.phase, "delivered");
-  assert.equal(await f.app.poll(), 0);
-  assert.equal(await f.app.patrol(), undefined);
+  try{
+    f.channels.receive(message("assignment","Initial assignment"));assert.equal(await f.app.poll(),1);await started.promise;
+    f.channels.receive(message("before","Before outage"));const failedTurn=assert.rejects(f.app.poll(),/rate_limit/);await failingRouter.promise;
+    const plan=f.ledger.saveSchedule({id:"due-plan",instruction:"Check the plan",checkAt:"2026-01-01T00:00:00Z"});const queuedPatrol=f.app.patrol().catch(error=>error);
+    fail.resolve();await failedTurn;releaseWork.resolve();await Promise.all([queuedPatrol,f.app.waitForWork()]);
+    assert.equal(f.ledger.modelAvailability(),"quota");f.channels.receive(message("during","During outage"));assert.equal(f.channels.store.pendingCount(),2);
+    assert.equal(await f.app.poll(),0);assert.equal(await f.app.patrol(),undefined);assert.equal(patrols,0);assert.equal(f.ledger.schedules()[0]?.acknowledgedAt,undefined);
+    const task=f.ledger.tasks()[0]!;assert.equal(task.sessions.lead,"provider-lead");assert.equal(task.work?.result,"Retained verified work evidence");assert.equal(task.delivery,undefined);
+    f.ledger.setModelAvailability("available");assert.equal(await f.app.poll(),2);await f.app.waitForWork();assert.equal((await f.app.patrol())?.id,"schedule:"+plan.revision);
+    assert.deepEqual(received,["Before outage","Before outage","During outage"]);assert.equal(workCalls,1);assert.equal(patrols,1);assert.equal(f.ledger.tasks().length,1);assert.equal(f.ledger.task(task.id)?.work?.result,"Retained verified work evidence");assert.equal(await f.app.poll(),0);assert.equal(await f.app.patrol(),undefined);
+  }finally{clean();await f.app.waitForWork();}
 });
 for (const pending of [false,true]) test("quoted continuation sees true Router assistance attempts, pending="+pending, async t => {
   const resumed: (string | undefined)[] = [];
