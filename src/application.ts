@@ -1069,7 +1069,7 @@ export class CCApplication {
       return acknowledge();
     }
     if (decision.action === "task_progress" || decision.action === "task_verify") {
-      const selected = candidates.find(task => task.id === decision.taskId);
+      const selected = decision.taskId ? this.ledger.task(decision.taskId) : undefined;
       if (selected) return this.#finishControl(entry, { ...intent, taskId: selected.id, leadProgress: decision.action === "task_progress", leadVerify:decision.action === "task_verify" }, undefined);
     }
     if ((decision.action === "reply" && !decision.text?.trim()) || !await this.#applyDecision(entry, candidates, decision))
@@ -2279,11 +2279,16 @@ export class CCApplication {
     const source = sourceOf(entry), operation = operationOf(entry);
     const task = decision.taskId ? this.ledger.task(decision.taskId) : this.ledger.task(operation);
     const inConversationScope=task?.sources.some(ref=>inConversation(ref,source));
-    // The search shortlist is not an authorization list for a task already in this conversation.
-    if (decision.taskId && decision.taskId !== operation && !inConversationScope && !candidates.some(item=>item.id===decision.taskId)) return false;
+    // The shortlist is a search hint, not a limit on Router's chosen task.
+    if (decision.taskId && decision.taskId !== operation && !task) return false;
+    // A waiting task already has an owner. Route its new information straight
+    // to that Lead; it decides whether the dependency is actually satisfied.
+    if (task?.followUp && decision.action === "task_message") decision={...decision,action:"work",instruction:decision.instruction ?? entry.message.text};
     if (decision.action !== "work" && !task) return false;
-    if (task && (decision.action==="task_progress" || decision.action==="task_verify") && !inConversationScope) return false;
-    const targets=task && inConversationScope && !candidates.some(item=>item.id===task.id) ? [...candidates,task] : candidates;
+    // Cross-conversation inquiries go to the same owner for audience judgment,
+    // rather than being discarded or automatically exposing another conversation.
+    if (task && (decision.action==="task_progress" || decision.action==="task_verify") && !inConversationScope) decision={...decision,action:"task_message"};
+    const targets=task && !candidates.some(item=>item.id===task.id) ? [...candidates,task] : candidates;
     if (!this.channels.store.currentControlSource(entry.sequence) || this.channels.store.receipt(operation+":reply")) return false;
     const ref=randomUUID(),suffix=ref.replaceAll("-",""),reference="router-inquiry:"+ref;
     const live = task && this.#liveWork.get(task.id);
@@ -2629,7 +2634,7 @@ export class CCApplication {
       decision = { action: "reply", text: "你是问哪项任务的进度？可以引用原消息。" };
     }
     if (this.#options.run && decision.action === "control") {
-      const selected = candidates.find(x => x.id === decision.taskId);
+      const selected = decision.taskId ? this.ledger.task(decision.taskId) : undefined;
       this.channels.store.deferControl(entry.sequence, {
         taskId: selected?.id, outboundQuery: decision.outboundQuery, routerSessionId: this.#routerId, checks: decision.controlChecks,
         channelHistory: decision.channelHistory, runtimeAccess: decision.runtimeAccess === true,
@@ -2658,8 +2663,9 @@ export class CCApplication {
       return true;
     if (decision.action === "ignore" && !decision.resultDelivery) return true;
     const explicit = source.channel === "web" && entry.message.senderId === "console-operator" && entry.message.operatorTaskInput;
-    let task = candidates.find(candidate => candidate.id === (explicit ? explicit.taskId : decision.taskId));
-    if (task) task = this.ledger.task(task.id) ?? task;
+    const selectedTaskId=explicit ? explicit.taskId : decision.taskId;
+    let task=selectedTaskId ? this.ledger.task(selectedTaskId) : undefined;
+    if (selectedTaskId && !task && selectedTaskId !== operationOf(entry)) return false;
     const closedWaiting=task?.closure?.waiting;
     const continuationFacts=closedWaiting ? ["Original unresolved waiting condition: "+JSON.stringify(closedWaiting)] : [];
     const operation = operationOf(entry), traceId = traceOf(entry);
@@ -2752,7 +2758,7 @@ export class CCApplication {
         return true;
       }
       const selected = !explicit && decision.closeTaskIds?.length
-        ? [...new Set(decision.closeTaskIds)].map(id => candidates.find(candidate => candidate.id === id))
+        ? [...new Set(decision.closeTaskIds)].map(id => this.ledger.task(id))
         : [task];
       if (selected.some(item => !item)) return false;
       for (const item of selected) {
@@ -5850,13 +5856,6 @@ export class CCApplication {
       let nativeThreadToolUseId: string | undefined;
       let nativeThreadSent = false;
       let relayRejected = false, nativeRelayAccepted = false;
-      // Bound one failed native handoff reference to at most one correction.
-      // Repeating the same reference forever hides the real failure and can
-      // keep a Lead turn busy without advancing the task.
-      const nativeSendFailures = new Map<string, number>();
-      const nativeSendKey = (packet: {to?: unknown; message?: unknown} | null | undefined) =>
-        typeof packet?.to === "string" && typeof packet.message === "string"
-          ? packet.to + "\u0000" + packet.message.split("\n", 1)[0] : undefined;
       let dispatchIntentSubmitted = false;
       const channelGateway = input.dispatchIntent && role === "lead" ? createSdkMcpServer({name:"channel_gateway",tools:[tool("send", "Send a task message directly through ChannelGateway and return the actual provider receipt. Supply the message fields as JSON in packet.", {packet:z.string()}, async ({packet})=>{
         const nativeIntent=input.dispatchIntent!;
@@ -5943,9 +5942,6 @@ export class CCApplication {
       const relayHooks: RoleRunOptions["hooks"] = input.threadSend?.beginSend || input.relay || input.supplementRelay || input.controlPeer || input.dispatchIntent || role === "router" ? { ...resources?.hooks, PreToolUse: [...(resources?.hooks?.PreToolUse ?? []), { matcher: "^SendMessage$", hooks: [async event => {
           if (event.hook_event_name !== "PreToolUse") return {};
           const requested = event.tool_input as {to?: string; message?: string} | null;
-          const failedKey = nativeSendKey(requested);
-          if (failedKey && (nativeSendFailures.get(failedKey) ?? 0) >= 2)
-            return {decision:"block",reason:"This native SendMessage reference has failed twice in this turn. Do not retry it; return the concrete handoff failure."};
           const inline=role==="router" ? [this.#residentInquiry,...this.#residentLiveInquiries].find(x=>x&&requested?.to===x.address&&requested.message?.startsWith(x.reference+"\n")) : undefined;
           const inlineCall=inline && requested?.to===inline.address && requested.message?.startsWith(inline.reference+"\n");
           const bound=inlineCall ? await inline.prepare(requested!.message!.slice(inline.reference.length+1)) : undefined;
@@ -6081,11 +6077,6 @@ export class CCApplication {
           const result=event.tool_response as {success?:boolean};
           if(role==="router" && packet.to && packet.message && typeof result?.success==="boolean")
             this.#routerIntakes.get(packet.to+"\u0000"+packet.message.split("\n",1)[0])?.outcome(result.success);
-          if(result?.success===false) {
-            const key=nativeSendKey(packet), failures=key ? (nativeSendFailures.get(key) ?? 0) + 1 : 0;
-            if(key) nativeSendFailures.set(key,failures);
-            if(failures>=2) return {decision:"block",reason:"This native SendMessage reference has failed twice in this turn. Do not retry it; return the concrete handoff failure."};
-          }
           if(result?.success!==true) return {};
           // The passive reviewer lives with Work until there is a real request.
           // Only a successful native send starts the receipt timeout.
@@ -6122,11 +6113,8 @@ export class CCApplication {
           {matcher:"SendMessage",hooks:[async event=>{
             if(event.hook_event_name==="PostToolUseFailure") {
                 const packet=event.tool_input as {to?:string;message?:string};
-              const key=nativeSendKey(packet), failures=key ? (nativeSendFailures.get(key) ?? 0) + 1 : 0;
-              if(key) nativeSendFailures.set(key,failures);
               if(role==="router" && packet.to && packet.message)
                 this.#routerIntakes.get(packet.to+"\u0000"+packet.message.split("\n",1)[0])?.outcome(false);
-              if(failures>=2) return {decision:"block",reason:"This native SendMessage reference has failed twice in this turn. Do not retry it; return the concrete handoff failure."};
             }
             return {};
           }]}],

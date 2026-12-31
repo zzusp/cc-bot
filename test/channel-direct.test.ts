@@ -39,3 +39,33 @@ test("Lead's direct ChannelGateway tool returns the provider receipt without Rou
     assert.ok(!app.snapshot().events.some(e=>e.kind==="router.delivery.received" || e.kind==="router.intent.queued"));
   }finally{await app.close();ledger.close();store.close();}
 });
+
+test("Router-selected waiting task receives an unquoted cross-conversation reply through its original Lead", {timeout:90000}, async t=>{
+  let taskId:string|undefined, resumed=false;
+  const answer="cross-room answer", final="cross-room complete";
+  const f=await fixture(t,request=>{
+    const all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      if(all.includes(answer)){
+        if(!all.includes("toolu_cross_final"))return {type:"tool_use",id:"toolu_cross_final",name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:final,route:"outside-room",final:true,disposition:{action:"reply"}})}};
+        assert.match(all,/actual-final/);resumed=true;return {type:"tool_use",id:"toolu_cross_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:final}}};
+      }
+      return {type:"tool_use",id:"toolu_cross_wait",name:"StructuredOutput",input:{decision:{kind:"wait",reason:"Await a new message"},update:{action:"follow_up",plan:{kind:"time",trigger:"automatic",condition:"External input",assignee:"requester",nextStep:"Read the response",checkAt:"2090-01-01T00:00:00Z"}}}};
+    }
+    const publication=preparedRouterSend(request,"toolu_cross_assign"); if(publication)return publication;
+    if(last.includes("toolu_cross_assign"))return {type:"tool_use",id:"toolu_cross_ignore",name:"StructuredOutput",input:{action:"ignore"}};
+    if(last.includes(answer)&&taskId)return {type:"tool_use",id:"toolu_cross_route_again",name:"StructuredOutput",input:{action:"task_message",taskId,instruction:answer}};
+    return {type:"tool_use",id:"toolu_cross_route",name:"StructuredOutput",input:{action:"lead",title:"Independent external dependency",instruction:"Wait for a new response",outline:{conclusion:"Waiting"},text:"Waiting"}};
+  });
+  const store=new ChannelStore(join(f.dataDir,"cross-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"cross-tasks.sqlite"));
+  const sent:string[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:intent.text===final?"actual-final":"ack"};}}]});
+  const app=new CCApplication({...f,channels,ledger});
+  const receive=(room:string,messageId:string,text:string)=>channels.receive({channel:"fixture",conversationId:room,messageId,senderId:"operator",occurredAt:Date.now(),revision:"1",kind:"message",text});
+  try{
+    await app.startRouter();receive("initial-room","initial","Wait for a new response");await app.poll();await app.waitForWork();
+    const first=ledger.tasks()[0]!;taskId=first.id;assert.ok(first.followUp);const lead=first.sessions.lead;assert.ok(lead);
+    receive("outside-room","new-unquoted-input",answer);await app.poll();await app.waitForWork();
+    const latest=ledger.task(taskId)!;assert.equal(resumed,true,JSON.stringify({latest,events:app.snapshot().events.filter(e=>e.state==="failed")}));assert.equal(latest.sessions.lead,lead);assert.equal(latest.phase,"delivered");assert.equal(sent.filter(x=>x===final).length,1);assert.equal(ledger.tasks().length,1);
+  }finally{await app.close();ledger.close();store.close();}
+});
