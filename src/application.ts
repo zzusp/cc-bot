@@ -3318,13 +3318,23 @@ export class CCApplication {
     if (entry && !entry.disposition) return {source, sequence:entry.sequence};
   }
 
-  #leadDestination(task: Task, route: string) {
+  #leadDestination(task: Task, route: string): {source: SourceRef; sequence?: number} | undefined {
     if (task.sources.some(ref => ref.conversationId === route)) return this.#destination(task,route);
     // The Lead selects the conversation; use channel authorization, not task membership.
-    const matches = this.channels.outboundChannelIds().flatMap(channel => {
+    const matches = this.channels.outboundChannelIds().flatMap<{source: SourceRef; sequence?: number}>(channel => {
       if (this.channels.destination(channel,route).channel !== channel || !this.channels.allowsOutboundConversation(channel,route)) return [];
       const anchor = this.channels.store.conversationAnchor(channel,route);
-      return anchor ? [{source:{channel,conversationId:route,messageId:anchor.messageId},sequence:anchor.sequence}] : [];
+      if (anchor) return [{source:{channel,conversationId:route,messageId:anchor.messageId},sequence:anchor.sequence}];
+      // A confirmed outward assistance already establishes the intended address.
+      // The receiver need not have replied before Lead can send a status there.
+      const confirmed = this.ledger.assistanceReceipts(task.id).find(receipt => {
+        const delivered = this.channels.store.receipt(receipt.id);
+        return receipt.outcome === "sent" && receipt.assistance?.channel === channel &&
+          receipt.assistance.conversationId === route && !!receipt.messageId &&
+          delivered?.state === "sent" && delivered.channel === channel &&
+          delivered.conversationId === route && delivered.messageId === receipt.messageId;
+      });
+      return confirmed?.messageId ? [{source:{channel,conversationId:route,messageId:confirmed.messageId},sequence:undefined}] : [];
     });
     return matches.length === 1 ? matches[0] : undefined;
   }
@@ -4672,7 +4682,8 @@ export class CCApplication {
         const quotedDestination = quotedEntry
           ? { ...destination!, sequence: quotedEntry.sequence, source: { ...destination!.source, messageId: quotedMessageId! } }
           : destination;
-        const resultRequest = quotedDestination ? { ...quotedDestination, ...(effectiveDeliveryTarget && { deliveryTarget: effectiveDeliveryTarget }) } : undefined;
+        // A confirmed outward address without ingress has no request sequence to record.
+        const resultRequest = quotedDestination?.sequence !== undefined ? { source:quotedDestination.source, sequence:quotedDestination.sequence, ...(effectiveDeliveryTarget && { deliveryTarget: effectiveDeliveryTarget }) } : undefined;
         completed = this.ledger.record(task.id, {id:workEventId, kind:"work-complete", sessionId:result.sessionId,
           reviewOwner:"lead",
           ...candidate, operation:operationCheckpoint((handedOff ? handedOff.operation : undefined) ?? rawOperation,result.toolReceipts ?? []), instruction, memoryEvidence:result.memoryEvidence,
