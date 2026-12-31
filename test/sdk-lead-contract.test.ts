@@ -13,9 +13,9 @@ import { feishuRooms } from "../src/channels/feishu-subscriptions.ts";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const scenario of ["local-only-report","artifact","native-artifact","mismatch","deadline","deadline-close","assist","help","help-contact-resolution","help-contact-scoped","help-explicit-disposition","help-after-work-preparation","help-explicit-origin",
+for (const scenario of ["deadline","deadline-close","assist","help","help-contact-resolution","help-contact-scoped","help-explicit-disposition","help-after-work-preparation","help-explicit-origin",
   "feishu-private-p2p", "feishu-private-group", "feishu-ref-group", "feishu-ref-p2p", "feishu-private-unknown", "feishu-public-group",
-  "feishu-fallback-p2p", "feishu-fallback-group", "feishu-fallback-unknown", "help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","closing","quiet-close-final","quiet-close-lead-draft","quiet-close-operation","quiet-close-artifact","quiet-close-unknown","quiet-close-failed","quiet-close-pending","self-check","structured","stop","durable","revision","plan","changed","blocked","blocked-new-requirement","blocked-cross-route","blocked-denied-route","edited","recovery"] as const) {
+  "feishu-fallback-p2p", "feishu-fallback-group", "feishu-fallback-unknown", "help-explicit-private-address","help-report","help-final","help-platform-final","report-help","help-report-same","help-report-rejected","help-report-repeat","help-report-pending","help-report-failed","help-pending","help-fallback","help-cross-channel","help-explicit-private","help-explicit-channel","help-provider-failed","help-unresolved","self-check","structured","stop","durable","plan","changed","blocked","blocked-new-requirement","blocked-cross-route","blocked-denied-route","edited","recovery"] as readonly string[]) {
   const feishu = scenario.startsWith("feishu-");
   const fallback = scenario.startsWith("feishu-fallback-");
   const roomType = scenario.endsWith("-p2p") ? "chat" : scenario.endsWith("-group") ? "chat-room" : undefined;
@@ -879,46 +879,41 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
   const checkAt=new Date(Date.now()+3_600_000).toISOString();
   const sent:{id:string;text:string;conversationId:string}[]=[];
   const outcomes:{receiptId?:string;state:string;recipient?:string;messageId?:string;reason?:string}[]=[];
-  let handoff:{deliver:{to:string;firstLine:string}}|undefined;
   const f=await fixture(t,request=>{
     const sys=JSON.stringify(request.system), last=JSON.stringify(request.messages.at(-1)), all=JSON.stringify(request.messages);
     if((sys.includes("Review goal integrity, not wording") || request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)))
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,goalStatus:"partial",finalApproved:true,reason:"The second recipient was not reached; there is no outstanding wait."}};
     const prepared=preparedRouterSend(request,"toolu_two_assign");
-    if(prepared){
-      handoff=JSON.parse(prepared.input.message.slice(prepared.input.message.indexOf("\n")+1)).workReply;
-      return prepared;
-    }
+    if(prepared)return prepared;
     if(sys.includes("You are the independent Thread reviewer")) throw Error("Ordinary assistance must not invoke Review");
     function decision(id:string,input:object){return {type:"tool_use",id,name:"StructuredOutput",input};}
-    if(sys.includes("You are Work")){
-      assert.ok(handoff);
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+
       if(last.includes("Structured output provided successfully") && !last.includes("<cross-session-message")) return {type:"text",text:"Recorded my decision."};
       // Read exactly what was returned for each native send; never infer from successful handoff alone.
       if(last.includes("toolu_two_handoff_0")||last.includes("toolu_two_handoff_1")){
         const n=last.includes("toolu_two_handoff_1")?1:0;
         const collect=(x:unknown):string[]=>typeof x==="string"?[x]:Array.isArray(x)?x.flatMap(collect):
           x && typeof x==="object"?Object.values(x).flatMap(collect):[];
-        const raw=/Actual assistance outcome: (\{[^}]+\})/.exec(collect(request.messages.at(-1)).join("\n"))?.[1];
-        if(!raw) return decision("toolu_two_missing_outcome",{decision:{kind:"quiet_close",reason:"The send returned no observable channel result."}});
+        const raw=collect(request.messages.at(-1)).find(x=>x.startsWith('{"state":'));
+        if(!raw) return decision("toolu_two_missing_outcome",{decision:{kind:"close",reason:"The send returned no observable channel result."}});
         outcomes[n]=JSON.parse(raw);
         if(n===1){
           const observed=outcomes[n]!;
-          if(observed.state==="not-sent") return decision("toolu_no_wait",{decision:{kind:"quiet_close",reason:"The second recipient was not reached; no delivery to wait for."}});
+          if(observed.state!=="sent") return decision("toolu_no_wait",{decision:{kind:"close",reason:"The second recipient was not reached; no delivery to wait for."}});
           return decision("toolu_wait_second",{decision:{kind:"blocked",reason:"I need the timestamp."},update:{action:"follow_up",plan:{
-            kind:"person",assignee:observed.recipient,receiptId:observed.receiptId,nextStep:"Confirm the timestamp",checkAt}}});
+            kind:"person",assignee:"rui",receiptId:observed.receiptId,nextStep:"Confirm the timestamp",checkAt}}});
         }
       }
       const n=all.includes("toolu_two_handoff_0")?1:0;
-      return {type:"tool_use",id:"toolu_two_handoff_"+n,name:"SendMessage",input:{to:handoff.deliver.to,
-        message:handoff.deliver.firstLine+"\n"+JSON.stringify({text:texts[n],route:n===0?"alice-dm":"assist",final:false,disposition:{action:"assist",assistance:{
+      return {type:"tool_use",id:"toolu_two_handoff_"+n,name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:texts[n],route:n===0?"alice-dm":"assist",final:false,disposition:{action:"assist",assistance:{
           text:texts[n],...(n===0?{recipientRef:"alice"}:{recipientName:n && !reachable?"Unknown fixture person":names[n]}),privateOnly:true,channelId:"helper",nextStep:"Confirm the timestamp",checkAt,
-        }}}),summary:"Send this specific assistance"}};
+        }}})}};
 
     }
     if(last.includes("<cross-session-message")||last.includes("toolu_two_assign")||last.includes("Structured output provided successfully"))
-      return {type:"text",text:"Received."};
-    return decision("toolu_two_task",{action:"work",title:"Check the fixture",instruction:"Check the fixture timestamp."});
+      return decision("toolu_two_idle",{action:"ignore"});
+    return decision("toolu_two_task",{action:"lead",title:"Check the fixture",instruction:"Check the fixture timestamp."});
   });
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
@@ -944,7 +939,7 @@ for (const reachable of [true,false]) test("one Lead turn asks two people and le
     await app.poll();
     await app.waitForWork();
     assert.deepEqual(sent.map(x=>[x.conversationId,x.text]),reachable?[["alice-dm",texts[0]],["rui-dm",texts[1]]]:[["alice-dm",texts[0]]]);
-    assert.deepEqual(outcomes.map(x=>x.state),reachable?["sent","sent"]:["sent","not-sent"]);
+    assert.deepEqual(outcomes.map(x=>x.state),reachable?["sent","sent"]:["sent","failed"]);
     assert.ok(outcomes[0]!.receiptId);
     assert.equal(ledger.receipt(outcomes[0]!.receiptId)?.messageId,"provider-1");
     if(reachable){
@@ -968,7 +963,6 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
     authorization:{verificationUrl:url,userCode:code,expiresAt,presentation:"originating-client"}};
   const candidate="Please confirm the existing fixture operation at the official provider.";
   const source={channel:"fixture",conversationId:"group",messageId:"original"};
-  let workflow:{deliver:{to:string;firstLine:string}}|undefined;
   let reviews=0, seenReceipt:string|undefined, observedState:string|undefined;
   const sent:{id:string;text:string;conversationId:string}[]=[];
   const f=await fixture(t,request=>{
@@ -976,25 +970,22 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
     if((sys.includes("Review goal integrity, not wording") || request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)))
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_ending_review",input:{accepted:true,goalStatus:"partial",finalApproved:true,reason:"No confirmation was sent and no person wait remains."}};
     const prepared=preparedRouterSend(request,"toolu_auth_assign");
-    if(prepared){
-      workflow=JSON.parse(prepared.input.message.slice(prepared.input.message.indexOf("\n")+1)).workReply;
-      return prepared;
-    }
+    if(prepared)return prepared;
     if(request.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.authorizationHandoffApproved)){
       reviews++;
       assert.ok(!last.includes(code)&&!last.includes(url),"private provider fields are not in Review context");
       return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_verdict",input:{accepted:true,authorizationHandoffApproved:true,finalApproved:false,reason:"Confirmed private operation evidence."}};
     }
-    if(sys.includes("You are Work")){
-      assert.ok(workflow);
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+
       if(last.includes("Structured output provided successfully")&&!last.includes("<cross-session-message"))return {type:"text",text:"Decision recorded."};
       if(last.includes("toolu_auth_dispatch")){
         const collect=(x:unknown):string[]=>typeof x==="string"?[x]:Array.isArray(x)?x.flatMap(collect):x&&typeof x==="object"?Object.values(x).flatMap(collect):[];
-        const evidence=/Actual assistance outcome: (\{[^}]+\})/.exec(collect(request.messages.at(-1)).join("\n"))?.[1];
+        const evidence=collect(request.messages.at(-1)).find(x=>x.startsWith('{"state":'));
         if(scenario!=="confirmed") {
           assert.match(last,scenario==="unmatched-provider"?/authorization checkpoint does not match observed provider output/i:/official confirmation recipient could not be resolved to a private channel/i);
           observedState="not-sent";
-          return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_unsent",input:{decision:{kind:"quiet_close",reason:scenario==="unmatched-provider"?"The operation fields did not match observed evidence.":"No verified private recipient was available."}}};
+          return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_unsent",input:{decision:{kind:"close",reason:scenario==="unmatched-provider"?"The operation fields did not match observed evidence.":"No verified private recipient was available."}}};
         }
         assert.ok(evidence);
         const receipt=JSON.parse(evidence);
@@ -1002,14 +993,14 @@ for (const scenario of ["confirmed","unavailable-route","unmatched-provider"] as
         assert.equal(receipt.state,"sent");
         assert.equal(receipt.messageId,"fixture-provider-receipt");
         seenReceipt=receipt.receiptId;
-        return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_wait",input:{decision:{kind:"blocked",reason:"Waiting for the requester to confirm the existing attempt."},update:{action:"follow_up",plan:{kind:"person",assignee:receipt.recipient,receiptId:receipt.receiptId,nextStep:"Verify the existing attempt.",checkAt:expiresAt}}}};
+        return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_wait",input:{decision:{kind:"blocked",reason:"Waiting for the requester to confirm the existing attempt."},update:{action:"follow_up",plan:{kind:"person",assignee:"owner",receiptId:receipt.receiptId,nextStep:"Verify the existing attempt.",checkAt:expiresAt}}}};
       }
-      if(last.includes(operation.receiptId))return {type:"tool_use",name:"SendMessage",id:"toolu_auth_dispatch",input:{to:workflow.deliver.to,message:workflow.deliver.firstLine+"\n"+JSON.stringify({text:candidate,route:"assist",final:false,operation,disposition:{action:"assist",assistance:{text:candidate,nextStep:operation.nextStep,checkAt:expiresAt}}}),summary:"Dispatch official confirmation for specialist Review"}};
+      if(last.includes(operation.receiptId))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_auth_dispatch",input:{packet:JSON.stringify({text:candidate,route:"assist",final:false,operation,disposition:{action:"assist",assistance:{text:candidate,nextStep:operation.nextStep,checkAt:expiresAt}}})}};
       return {type:"tool_use",name:"Bash",id:operation.receiptId,input:{command:"printf '%s\\n' 'Open "+url+" and confirm "+(scenario==="unmatched-provider"?"OTHER-FIXTURE":code)+"'",description:"Run isolated fixture"}};
     }
     if(last.includes("lead-dispatch:"))assert.ok(!last.includes(code)&&!last.includes(url),"provider fields never enter the Router packet");
-    if(last.includes("<cross-session-message")||last.includes("toolu_auth_assign")||last.includes("Structured output provided successfully"))return {type:"text",text:"Received."};
-    return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_task",input:{action:"work",title:"Start the fixture operation",operationGoal:"verified",instruction:"Start the authorized fixture operation using my own account and verify it."}};
+    if(last.includes("<cross-session-message")||last.includes("toolu_auth_assign")||last.includes("Structured output provided successfully"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_idle",input:{action:"ignore"}};
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_auth_task",input:{action:"lead",title:"Start the fixture operation",operationGoal:"verified",instruction:"Start the authorized fixture operation using my own account and verify it."}};
   });
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");

@@ -4726,7 +4726,10 @@ export class CCApplication {
               undefined, challenge, true, undefined, challenge
                 ? approval.text + "\n\n" + authorizationConfirmationText(challenge)
                 : approval.text, approval.destinationRoute, challenge ? responseRequest : undefined, approval.resolvedRecipient);
-            if(result==="route-unavailable") unavailableAssistance.add(operation);
+            if(result==="route-unavailable") {
+              unavailableAssistance.add(operation);
+              throw new RoleRunError("route-unavailable");
+            }
             return result;
           });
         inputs.forEach(noteProgressRequest);
@@ -5762,7 +5765,7 @@ export class CCApplication {
 
   #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(),
     deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome>, replyOperation?:string) {
-    const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean; handled:boolean; approval?:NativeAssistanceHandoff | NativeReport}>();
+    const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean; handled:boolean; failedBeforeSend:boolean; approval?:NativeAssistanceHandoff | NativeReport}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: (()=>Promise<void>)[] = [];
     let received=false, finalReceived=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
     const target: LeadDispatchIntent = {reference,receiver:"channel-gateway",workEventId,taskId,
@@ -5772,7 +5775,7 @@ export class CCApplication {
         const previous=packets.get(text);
         const failed = (operation:string) => this.channels.store.receipt(operation)?.state === "failed" ||
           !this.channels.store.receipt(operation) && this.ledger.receipt(operation)?.outcome === "failed";
-        if (previous && !failed(previous.dispatch.operation)) return previous.dispatch;
+        if (previous && !previous.failedBeforeSend && !failed(previous.dispatch.operation)) return previous.dispatch;
         const accepted=Promise.withResolvers<void>(), processed=Promise.withResolvers<NativeDispatchOutcome>();
         const assistance=approval && "disposition" in approval;
         if (assistance) assistanceReceived=false;
@@ -5790,7 +5793,7 @@ export class CCApplication {
             for(let attempt=1;failed(operation);attempt++)operation=base+":"+attempt;
           }
         }
-        const packet={accepted,processed,sent:false,handled:false,approval,dispatch:{operation,channelDelivery:!!approval && !!deliver,processed:processed.promise,submitted:()=>{
+        const packet={accepted,processed,sent:false,handled:false,failedBeforeSend:false,approval,dispatch:{operation,channelDelivery:!!approval && !!deliver,processed:processed.promise,submitted:()=>{
           packet.sent=true;
           // Lead's outbound request goes straight to the ChannelGateway path.
           // Do not wait for a Router session or a second peer-inbox turn.
@@ -5811,6 +5814,9 @@ export class CCApplication {
               await deliver(current.approval,operation);
               current.processed.resolve();
             } catch (error) {
+              // A rejected route or missing artifact has no reserved provider operation.
+              // Lead may retry that same packet after resolving the problem.
+              current.failedBeforeSend=!this.channels.store.receipt(operation) && !this.ledger.receipt(operation);
               this.#event(assistance ? "channel.assistance" : "channel.reply", "Lead ChannelGateway send failed", "lead",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
               current.processed.resolve(error instanceof RoleRunError ? error.code : "handoff-delivery-failed");
             }
