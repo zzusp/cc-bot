@@ -2574,6 +2574,12 @@ export class CCApplication {
       }
     }
     let decision:Decision=routed;
+    // `lead` is the Router's explicit assignment to the task owner.  Lead is
+    // the task session now; normalize this routing action to the normal work
+    // handoff so it creates/continues the task instead of leaving the inbox
+    // source unacknowledged.
+    if (decision.action === "lead")
+      decision = { ...decision, action: "work", instruction: decision.instruction ?? entry.message.text };
     const platformReply=this.channels.usesPlatformReplies(entry.message.channel);
     const associated=decision.taskId && this.ledger.task(decision.taskId);
     const terminal=associated && (associated.phase==="closed" || associated.phase==="delivered");
