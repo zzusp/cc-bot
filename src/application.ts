@@ -4751,9 +4751,9 @@ export class CCApplication {
           (current.operationGoal && (continuation || discussesAuthorization(message)) ? operationReportGuide + " " : "") +
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. Read its question and current task facts, and use TASK.md and the runtime data index for original records as needed. " : "") +
           (inputs.length ? " Recompute from the latest input and effective goal. Earlier waits and no-resend choices are historical. " : "") +
-          " Never use Bash, dws or a provider CLI to send an outward task result; those calls bypass the channel gateway and do not create a task delivery receipt. Use native SendMessage to Router, and let Router perform the channel send. " +
-          (nativeIntent ? " Send ordinary replies and assistance directly to Router using native SendMessage to " +
-            nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line, then JSON containing text, route or deliveryTarget, replyTo when known, disposition {action:'reply'} for a reply or {action:'assist',assistance:{recipientName or recipientRef, text,nextStep,expectedReply,checkAt}} for assistance. Mark final:true only for the final result, otherwise final:false. Include commitments for changed promises. Select the audience and exact source message from the original business request and current evidence; an assistance response is not a replacement for the original result destination. When correcting a previously sent Bot message, include correction:{receiptId,replacement} with the exact recorded receipt ID and replacement text; the host recalls that receipt first and sends the replacement only after the channel confirms the recall. If recall is not confirmed, do not send the replacement. This SendMessage is an internal session handoff: call it an internal return, not an external send or delivery. Before asking Router to perform an outward send, create a Track todo and keep it open until Router replies with the actual channel result; do not claim delivery from the handoff alone. Return the settlement separately. For an official account confirmation, include the private operation checkpoint as operation (stage,nextOwner,nextStep,receiptId,authorization) on the assistance packet, not in text; the Host checks native tool evidence and obtains the authorization verdict before sending the official fields privately. Do not send credentials or private tool output. Keep your collaboration list in context, choose the needed session, send the assignment directly, receive its result, and continue. " : ""),
+          " Never use Bash, dws or a provider CLI to send an outward task result; those calls bypass the channel gateway and do not create a task delivery receipt. Call the ChannelGateway directly and use its actual result. " +
+          (nativeIntent ? " Send ordinary replies and assistance directly through ChannelGateway using the supplied destination " +
+            nativeIntent.receiver + " with " + nativeIntent.reference + " on the first line, then JSON containing text, route or deliveryTarget, replyTo when known, disposition {action:'reply'} for a reply or {action:'assist',assistance:{recipientName or recipientRef, text,nextStep,expectedReply,checkAt}} for assistance. Mark final:true only for the final result, otherwise final:false. Include commitments for changed promises. Select the audience and exact source message from the original business request and current evidence; an assistance response is not a replacement for the original result destination. When correcting a previously sent Bot message, include correction:{receiptId,replacement} with the exact recorded receipt ID and replacement text; the host recalls that receipt first and sends the replacement only after the channel confirms the recall. If recall is not confirmed, do not send the replacement. This is an outward send, not an internal Router handoff. Do not claim delivery until ChannelGateway returns the actual channel result and message ID. Return the settlement separately. For an official account confirmation, include the private operation checkpoint as operation (stage,nextOwner,nextStep,receiptId,authorization) on the assistance packet, not in text; the Host checks native tool evidence and obtains the authorization verdict before sending the official fields privately. Do not send credentials or private tool output. Keep your collaboration list in context, choose the needed session, send the assignment directly, receive its result, and continue. " : ""),
           get workSource() { return responseRequest?.source ?? (inputs[0] && sourceOf(inputs[0])); }, onSupplement: noteProgressRequest, onResult: persistWork, dispatchIntent: nativeIntent,
           ...(!this.#options.run && {sessionName:nativeIncoming?.recipient ?? "cc-lead-"+workEventId.replaceAll("-","")}),
           ...(nativeIncoming && {publisher:nativeIncoming.signal,passivePeer:{
@@ -5668,9 +5668,8 @@ export class CCApplication {
     const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean; handled:boolean; approval?:NativeAssistanceHandoff | NativeReport}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: (()=>Promise<void>)[] = [];
     let received=false, finalReceived=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
-    let receivingRouter: ReturnType<typeof openRoleRunner>|undefined;
-    const target: LeadDispatchIntent = {reference,receiver:this.#routerName(),workEventId,taskId,
-      available:this.startRouter().then(() => {receivingRouter=this.#router;return true;}, () => false),
+    const target: LeadDispatchIntent = {reference,receiver:"channel-gateway",workEventId,taskId,
+      available:Promise.resolve(true),
       observePacket:(text,approval)=>{
         text=text.trim();
         const previous=packets.get(text);
@@ -5683,10 +5682,8 @@ export class CCApplication {
           reports++ === 0 ? ":round-outcome" : ":round-outcome:"+id([text]));
         const packet={accepted,processed,sent:false,handled:false,approval,dispatch:{operation,channelDelivery:!!approval && !!deliver,processed:processed.promise,submitted:()=>{
           packet.sent=true;
-          // A successful Lead -> Router handoff must wake the Router send path
-          // immediately. Do not wait for the resident SDK session to consume a
-          // separate peer-inbox turn: that turn can be idle while the task is
-          // waiting for the channel receipt.
+          // Lead's outbound request goes straight to the ChannelGateway path.
+          // Do not wait for a Router session or a second peer-inbox turn.
           void processPacket(packet);
         }}};
         packets.set(text,packet);
@@ -5697,14 +5694,14 @@ export class CCApplication {
           if (operation === workEventId + ":delivery") finalReceived=true;
           if (assistance) { assistanceReceived=true; target.assistance={...current.approval as NativeAssistanceHandoff,receiptId:operation}; }
           if (final) target.finalReport=current.approval as NativeReport;
-          this.#event("router.delivery.received","Router accepted the Lead handoff and is sending through ChannelGateway","router",
+          this.#event("lead.channel.send","Lead invoked ChannelGateway for the outbound message","lead",
             taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
           if (current.approval && deliver) {
             try {
               await deliver(current.approval,operation);
               current.processed.resolve();
             } catch (error) {
-              this.#event(assistance ? "channel.assistance" : "channel.reply", "Router could not complete the handoff", "router",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
+              this.#event(assistance ? "channel.assistance" : "channel.reply", "Lead ChannelGateway send failed", "lead",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
               current.processed.resolve(error instanceof RoleRunError ? error.code : "handoff-delivery-failed");
             }
           } else current.processed.resolve();
@@ -5720,12 +5717,8 @@ export class CCApplication {
     return {target,payload:()=>[...packets].find(([,packet])=>packet.sent)?.[0],
       get done():Promise<void>{
         const pending=[...packets.values()].filter(packet=>packet.sent).map(v=>v.accepted.promise);
-        const router=receivingRouter;
         const received=Promise.all(pending).then(()=>{});
-        // A real receiver exit is observable. Elapsed time alone is not.
-        return router && pending.length ? Promise.race([received,router.completion().then(()=>{
-          throw new RoleRunError("peer-session-ended");
-        })]) : received;
+        return received;
       },
       received:()=>assistanceReceived ?? received,
       finalReceived:()=>finalReceived,
@@ -5748,7 +5741,7 @@ export class CCApplication {
     this.#receipts.push({ id, kind: kind === "ack" ? "reply" : kind, state, at: new Date(at).toISOString() });
     if (this.#receipts.length > 100) this.#receipts.shift();
     this.#event("channel." + kind, state === "sent" ? "Channel confirmed " + kind : "Channel " + kind + ": " + state,
-      "router", taskId ?? start?.taskId, start ? at - Date.parse(start.at) : undefined,
+      "lead", taskId ?? start?.taskId, start ? at - Date.parse(start.at) : undefined,
       { id: eventId, at, traceId: start?.traceId,
         state: state === "sent" ? "completed" : state === "failed" ? "failed" : "unknown",
         code: reason && /^(?:dingtalk-send:[A-Za-z0-9_.-]{1,64}|dingtalk-send-unconfirmed|channel-transport-no-receipt)$/.test(reason) ? reason : undefined });
