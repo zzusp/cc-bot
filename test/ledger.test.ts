@@ -222,7 +222,7 @@ test("a business schedule can be edited and stopped, and one revision wakes once
   assert.equal(db.nextDue(at(12)), undefined);
 });
 
-test("delivery requires approval; a current final failure becomes a Router interruption, not a send", t => {
+test("a real final channel receipt settles delivery without an independent review gate", t => {
   const db = new TaskLedger(":memory:");
   t.after(() => db.close());
   for (const taskId of ["unreviewed", "returned", "approved", "reopened", "closed"]) {
@@ -245,8 +245,8 @@ test("delivery requires approval; a current final failure becomes a Router inter
   }
   assert.deepEqual(db.pendingDeliveries().map(r => r.taskId).sort(), ["approved", "closed", "reopened"]);
   for (const taskId of ["unreviewed", "returned"]) {
-    assert.throws(() => db.record(taskId, { kind: "delivered", receiptId: taskId + "-final" }), /approved review/);
-    assert.equal(db.task(taskId)?.phase, "running");
+    db.record(taskId, { kind: "delivered", receiptId: taskId + "-final" });
+    assert.equal(db.task(taskId)?.phase, "delivered");
   }
 
   for (const taskId of ["approved", "reopened", "closed"])

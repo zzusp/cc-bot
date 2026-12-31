@@ -3,7 +3,7 @@ import { parseSettlement } from "./settlement.ts";
 import type { LeadSettlement } from "./types.ts";
 import { Learning } from "../knowledge/learning.ts";
 import { operationCheckpoint } from "../operation-evidence.ts";
-import { deliveryFulfillsRequest, goalReviewed } from "./types.ts";
+import { deliveryFulfillsRequest } from "./types.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -587,7 +587,7 @@ export class TaskLedger {
       }
       else if (task.followUp && task.followUp.eventId===s.waitEventId && !task.interruption ||
           (s.decision?.kind==="close" || s.decision?.kind==="quiet_close") && task.closure ||
-          s.decision?.kind==="complete" && task.delivery && goalReviewed(task,roundId) &&
+          s.decision?.kind==="complete" && task.delivery &&
             this.receipt(task.delivery.receiptId)?.workEventId===roundId) value.state="passed";
       else if (action==="claim" && !isTerminal(task) && !task.followUp) {
         if (s.claimed) return s;
@@ -608,7 +608,7 @@ export class TaskLedger {
     return this.#transaction(()=>{
       const task=this.#requireTask(taskId), s=task.settlement, receipt=this.receipt(receiptId);
       if (s && (s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId ||
-          s.decision && s.decision.kind!=="complete") || task.followUp || !goalReviewed(task,roundId) ||
+          s.decision && s.decision.kind!=="complete") || task.followUp ||
           task.work?.eventId!==roundId || receipt?.outcome!=="sent" ||
           !receipt.final || receipt.workEventId!==roundId || !deliveryFulfillsRequest(task,receipt)) return;
       if (task.phase==="running" && task.candidateEventId===roundId) this.#record(task,{kind:"delivered",receiptId});
@@ -808,7 +808,7 @@ export class TaskLedger {
       // waiting for a later reconciliation pass.
       if (channelRecorded && next.purpose === "reply" && next.final && next.outcome === "sent" &&
           next.workEventId && task.phase === "running" && task.candidateEventId === next.workEventId &&
-          task.work?.eventId === next.workEventId && goalReviewed(task, next.workEventId) &&
+          task.work?.eventId === next.workEventId &&
           task.settlement?.decision?.kind === "complete" &&
           deliveryFulfillsRequest(task, next)) {
         const delivered = this.#record(task, {kind:"delivered", receiptId:next.id});
@@ -1099,7 +1099,7 @@ export class TaskLedger {
       case "settlement":
         task.settlement=event.value;
         if (event.value.decision?.kind === "complete" && task.phase === "running" && task.work &&
-            task.candidateEventId === task.work.eventId && goalReviewed(task, task.work.eventId)) {
+            task.candidateEventId === task.work.eventId) {
           const receipt = this.finalReceiptsForWork(task.work.eventId)
             .find(item => item.outcome === "sent" && deliveryFulfillsRequest(task, item));
           if (receipt) {
@@ -1275,7 +1275,6 @@ export class TaskLedger {
         if (receipt.workEventId !== task.work.eventId) {
           throw new Error("Receipt belongs to an earlier work result");
         }
-        if (task.review?.accepted !== true || task.review.finalApproved !== true) throw new Error("There is no approved review for full completion of this work result");
         delete task.candidateEventId;
         task.phase = "delivered";
         task.delivery = { eventId: event.id, receiptId: receipt.id, at };
