@@ -5616,7 +5616,10 @@ export class CCApplication {
     }, true);
     const observed = state === "sent" && !receipt.messageId ? "unknown" : state;
     this.#observedReceipt(receipt.id, delivery || nativeFinalWork ? "delivery" : operation.endsWith(":ack") ? "ack" : "reply", observed, task?.id, receipt.reason);
-    if (task && !delivery && observed==="sent") await this.#settleConfirmedReply(task.id,receipt.id);
+    // A normal outward message is only a message.  It must not advance the
+    // task settlement.  Only an explicitly marked final delivery may settle
+    // the task after its channel receipt is confirmed.
+    if (task && !delivery && nativeFinalWork && observed==="sent") await this.#settleConfirmedReply(task.id,receipt.id);
     return receipt;
   }
 
