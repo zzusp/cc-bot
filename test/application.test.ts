@@ -139,61 +139,8 @@ async function fixture(t: import("node:test").TestContext, run: ApplicationOptio
 // Explicitly selected console input is tested with the actual original SDK Lead and direct channel receipt.
 
 
-test("channel → Router → Work → review → original Work → confirmed delivery", async t => {
-  const workResume: (string | undefined)[] = [];
-  let reviews = 0;
-  const reviewResume: Array<string | undefined> = [];
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "router") {
-      if (turn.objective.includes("passed temporary review")) return result("router", "", {action:"reply",text:"Verified result"});
-      if (turn.message === "Check the fixture") return result("router", "", {
-        action:"work",title:"Fixture check",instruction:"Check the fixture",text:"On it",expectedAt:"2027-01-01T12:00:00Z"
-      });
-      if (turn.evidence?.includes("Control found the original result.")) return result("router", "", {
-        action:"reply",text:"The fixture was verified."
-      });
-      return result("router", "", {action:"control",instruction:"Check original result"});
-    }
-    if (options.role === "control") {
-      assert.ok(turn.evidence?.some(line => line.includes("Fixture check")));
-      return result("control", "Control found the original result.");
-    }
-    if (options.role === "work") {
-      workResume.push(options.resume);
-      if (options.resume) {
-        assert.match(turn.objective, /Fix only the missing condition.*Verify the last condition/);
-        assert.ok(turn.history?.some(line => line.includes("Prior Work report") && line.includes("Partial evidence")));
-        assert.ok(!turn.currentFacts?.some(line => line.includes("Partial evidence")));
-      }
-      return result("work", options.resume ? "Verified result" : "Partial evidence");
-    }
-    reviewResume.push(options.resume);
-    assert.ok(turn.evidence?.includes("Work result to verify: " + (reviews ? "Verified result" : "Partial evidence")));
-    reviews++;
-    return result("review-1", "", { accepted: reviews > 1, finalApproved: reviews > 1, reason: "Verify the last condition." });
-  });
+// Current full native workflow (ordinary estimate, independent finding, remaining check, pending final receipt, and progress on the same task) is exercised in sdk-native-lead-goal-review-contract.
 
-  f.channels.receive(message("original", "Check the fixture"));
-  assert.equal(await f.app.poll(), 1);
-  await f.app.waitForWork();
-  const [task] = f.ledger.tasks();
-  assert.deepEqual(workResume, [undefined, "work"]);
-  assert.equal(reviews, 2);
-  assert.deepEqual(reviewResume, [undefined, "review-1"]);
-  assert.equal(task!.phase, "running");
-  assert.equal(task!.expectedAt, "2027-01-01T12:00:00.000Z");
-  assert.equal(f.sent[1]?.replyTo, "original");
-  assert.equal(f.sent.length, 2);
-
-  await f.app.reconcileDeliveries();
-  assert.equal(f.ledger.task(task!.id)?.phase, "delivered");
-  f.channels.receive(message("progress", "How is it going?", "confirmed-final"));
-  assert.equal(await f.app.poll(), 1);
-  await f.app.waitForControl();
-  assert.equal(f.ledger.tasks().length, 1);
-  assert.equal(f.sent.at(-1)?.text, "The fixture was verified.");
-  assert.equal(f.sent.at(-1)?.replyTo, "progress");
-});
 
 test("model quota pauses Router but does not lose intake", async t => {
   let calls = 0;
@@ -789,44 +736,8 @@ test("ledger stops waking the same unresolved interruption without progress: "+v
   assert.equal(checks,2,"a different breakpoint can still wake the Lead");
 });
 
-test("a missing review disposition is recorded once and patrol resumes the saved result", async t => {
-  let routerDecisions = 0, workRuns = 0, reviewRuns = 0;
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "work") { workRuns++; return result("work", "Internal partial report; signed acceptance evidence was not found."); }
-    if ((options.role === "review" || options.role === "goal-review")) {
-      reviewRuns++; return result("review", "", { accepted: true, reason: "Accurate partial report. Do not publish; this does not finish the task." });
-    }
-    if (turn.objective.includes("passed temporary review")) {
-      routerDecisions++;
-      const schema = (options.outputFormat as {schema?: {properties?: {action?: {enum?: string[]}}}})?.schema;
-      assert.ok(schema?.properties?.action?.enum?.includes("follow_up"));
-      assert.ok(!schema?.properties?.action?.enum?.includes("ignore"));
-      if (routerDecisions < 2) return result("router", "", { action: "ignore" });
-      assert.match(turn.objective, /No external send does not mean no task decision/);
-      return result("router", "", { action: "follow_up", followUp: {
-        kind: "time", nextStep: "Check the signed acceptance evidence", assignee: "Bot", checkAt: "2030-01-01T09:00:00Z"
-      }});
-    }
-    return result("router", "", { action: "work", title: "Unfinished review fixture", text:"好，我来看看" });
-  });
+// Native legacy partial-result recovery continues the exact saved Lead and its work event, retaining an external wait without sending (sdk-native-lead-legacy-recovery).
 
-  f.channels.receive(message("review-fixture", "Continue the internal comparison; do not send it."));
-  await f.app.poll();
-  await f.app.waitForWork();
-  const id = f.ledger.tasks()[0]!.id;
-  assert.equal(routerDecisions, 1);
-  assert.equal(f.ledger.task(id)?.interruption?.reason, "review-decision-missing");
-  assert.equal(f.ledger.nextDue()?.taskId, id);
-  await f.app.patrol();
-  assert.equal(routerDecisions, 2);
-  assert.equal(workRuns, 1);
-  assert.equal(reviewRuns, 1);
-  assert.equal(f.sent.length, 1);
-  assert.ok(f.sent[0]?.id.endsWith(":ack"));
-  assert.equal(f.ledger.task(id)?.interruption, undefined);
-  assert.equal(f.ledger.task(id)?.followUp?.plan.nextStep, "Check the signed acceptance evidence");
-  assert.equal(f.ledger.nextDue(), undefined);
-});
 
 test("a Lead close does not wait on a Goal Review lifecycle gate", async t => {
   let reviewRuns = 0;
@@ -1215,26 +1126,8 @@ test("a matched progress question resumes only its task Lead and does not execut
   assert.equal(f.sent.length, 1);
 });
 
-test("final approved Lead output is sent verbatim without another Router model call", async t => {
-  let router = 0;
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role === "router") {
-      assert.equal(++router, 1);
-      return result("router", "", { action: "work", title: "Whole task" });
-    }
-    if (options.role === "work") return result("original-lead", "The verified result.");
-    assert.ok(turn.evidence?.includes("Work result to verify: The verified result."));
-    return result("review", "", { accepted: true, finalApproved: true, reason: "Verified" });
-  });
-  f.channels.receive(message("whole-task", "Complete this task"));
-  assert.equal(await f.app.poll(), 1);
-  await f.app.waitForWork();
-  const [task] = f.ledger.tasks();
-  assert.equal(task?.review?.finalApproved, true);
-  assert.equal(router, 1);
-  assert.equal(f.sent.at(-1)?.text, "The verified result.");
-  assert.equal(f.sent.at(-1)?.replyTo, "whole-task");
-});
+// The actual native whole-flow test verifies exact Lead final text, one Router decision and a real channel receipt without Router forwarding.
+
 
 test("an interim verdict goes back to Lead decision and reuses this task's Control", async t => {
   let taskId = "";
