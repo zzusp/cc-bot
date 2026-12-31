@@ -21,7 +21,7 @@ for(const outcome of ["verified-checkpoint","verified","unbound-proof","not-veri
   const verified=outcome.startsWith("verified"), deadline=outcome.startsWith("deadline");
   const draft="Confirm the existing synthetic provider request.";
   const final=verified?"The existing synthetic client is authenticated.":deadline?"The confirmation deadline passed; authentication was not verified.":outcome==="unbound-proof"?"The current provider result has no matching authentication evidence. No login was restarted.":outcome==="provider-error"?"The read of the original provider state failed. No login was restarted.":"The existing synthetic client is not authenticated. No login was restarted.";
-  let taskId="",starts=0,checks=0,reviews=0,expiry=0,statusCalls=0,firstVerified=false,receiptId="",marker="",stateFile="";
+  let taskId="",starts=0,checks=0,reviews=0,expiry=0,statusCalls=0,routerConfirmationCalls=0,firstVerified=false,receiptId="",marker="",stateFile="";
   const sent:{room:string;text:string;id:string;messageId:string;replyTo?:string}[]=[];
   const f=await fixture(t,(request)=>{
     const sys=JSON.stringify(request.system),last=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
@@ -64,7 +64,7 @@ for(const outcome of ["verified-checkpoint","verified","unbound-proof","not-veri
       assert.equal(starts++,0,"the authorization operation starts once");
       return {type:"tool_use",name:"Bash",id:operation.receiptId,input:{command:"printf '%s\\n' 'started' >> "+JSON.stringify(marker)+"; printf '%s\\n' 'Open "+url+" and confirm "+code+"'",description:"Start a harmless synthetic operation"}};
     }
-    if(last.includes("<message>"+confirmation+"</message>"))return decision("toolu_auth_continue",{action:"lead",taskId,instruction:"Verify the original synthetic client without starting it again.",operationGoal:"verified"});
+    if(last.includes("<message>"+confirmation+"</message>")){routerConfirmationCalls++;return decision("toolu_auth_continue",{action:"lead",taskId,instruction:"Verify the original synthetic client without starting it again.",operationGoal:"verified"});}
     if(last.includes("toolu_auth_publish")||last.includes("Structured output provided successfully")||last.includes("<cross-session-message"))return decision("toolu_auth_ignore",{action:"ignore"});
     return decision("toolu_auth_assign",{action:"lead",title:"Verify official client",instruction:start,operationGoal:"verified"});
   });
@@ -99,6 +99,7 @@ for(const outcome of ["verified-checkpoint","verified","unbound-proof","not-veri
     assert.equal(done.followUp,undefined);assert.equal(starts,1);assert.equal((await readFile(marker,"utf8")).trim(),"started");
     assert.equal(sent.filter(s=>s.text.includes(code)||s.text.includes(url)).length,1);assert.equal(sent.filter(s=>s.text===final).length,1);
     assert.equal(reviews,1,"no ordinary content review after the outcome");
+    assert.equal(routerConfirmationCalls,0,"an exact authorization receipt already identifies the original Lead");
     if(verified)assert.ok(done.delivery&&ledger.receipt(done.delivery.receiptId)?.messageId);
     else assert.equal(done.delivery,undefined);
     await app.patrol(new Date(Date.parse(expiresAt)+10000).toISOString());await app.waitForWork();
@@ -164,3 +165,100 @@ for(const [privateAvailable,ownerVerified] of [[false,true],[true,false],[true,t
 });
 
 
+for(const operation of [true,false])test("a short explicitly selected console input reaches the original native Lead without Router: "+operation, {timeout:60000},async t=>{
+  const taskId="selected-operation",source={channel:"fixture",conversationId:"original-room",messageId:"original-request"},input=operation?"Login Example":"Continue the calculation",seedText="Seed the selected operation Lead; do not execute.";
+  const report=operation?"Missing the official confirmation route. Identify an approved confirmation route.":"The verified synthetic calculation is 27.";
+  let routerCalls=0,reads=0,docsPath="";
+  const sent:{channel:string;room:string;text:string;replyTo?:string}[]=[];
+  const f=await fixture(t,request=>{
+    const last=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
+    const d=(id:string,input:object)=>({type:"tool_use",name:"StructuredOutput",id,input});
+    if(last.includes(seedText))return {type:"text",text:"Ready."};
+    if(request.tools?.some((t:any)=>t.name==="mcp__channel_gateway__send")){
+      assert.ok(all.includes(input));assert.match(all,/Seed the selected operation Lead/);
+      if(!all.includes("toolu_selected_docs")){reads++;return {type:"tool_use",name:"Read",id:"toolu_selected_docs",input:{file_path:docsPath}};}
+      assert.match(all,operation?/The fixture has no authorized confirmation route/:/Verified fixture calculation: 27/);
+      if(!all.includes("toolu_selected_report"))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_selected_report",input:{packet:JSON.stringify({text:report,route:"primary",replyTo:"short-operation",final:!operation,disposition:{action:"reply"}})}};
+      assert.match(last,/selected-receipt/);return d("toolu_selected_close",{decision:{kind:operation?"close":"complete",reason:operation?"Identify an approved confirmation route.":report}});
+    }
+    if(last.includes(input))routerCalls++;
+    return d("toolu_selected_router_ignore",{action:"ignore"});
+  });
+  docsPath=join(f.workspace,"synthetic-provider-docs.txt");await writeFile(docsPath,operation?"The fixture has no authorized confirmation route. No provider operation was launched.":"Verified fixture calculation: 27");
+  const {startSession}=await import("../src/runtime.ts");let original:string|undefined;
+  for await(const e of startSession({...f,role:"lead",input:seedText,maxTurns:2}))if(e.type==="result"&&e.subtype==="success")original=e.session_id;
+  assert.ok(original);
+  const store=new ChannelStore(":memory:"),ledger=new TaskLedger(":memory:");
+  const adapter=(id:string)=>({id,async send(i:any){sent.push({channel:id,room:i.conversationId,text:i.text,replyTo:i.replyTo});return {id:i.id,channel:id,conversationId:i.conversationId,state:"sent" as const,messageId:"selected-receipt"};}});
+  const channels=new ChannelGateway({store,adapters:[adapter("fixture"),adapter("web")]});const app=new CCApplication({...f,channels,ledger});
+  try{
+    const old=new Date(Date.now()-30000).toISOString();
+    store.receive({...source,senderId:"owner",text:"Use my own account",occurredAt:Date.parse(old),kind:"message",revision:"1"},Date.parse(old),true);
+    ledger.createTask({id:taskId,title:"Verify Example CLI",source,at:old});if(operation)ledger.record(taskId,{kind:"operation-goal",goal:"verified",at:old});ledger.record(taskId,{kind:"link-session",role:"lead",sessionId:original,at:old});
+    channels.receive({channel:"web",conversationId:"primary",messageId:"short-operation",senderId:"console-operator",text:input,operatorTaskInput:{taskId,sessionId:original},occurredAt:Date.now(),kind:"message",revision:"1"});
+    await app.poll();await app.waitForWork();
+    const done=ledger.task(taskId)!;assert.equal(routerCalls,0);assert.equal(reads,1,JSON.stringify({done,events:app.snapshot().events.filter(e=>e.state==="failed"),requests:f.requests.map(r=>({tools:r.tools?.filter((t:any)=>["StructuredOutput","mcp__channel_gateway__send"].includes(t.name)).map((t:any)=>t.name),last:JSON.stringify(r.messages.at(-1)).slice(0,500),hasInput:JSON.stringify(r.messages).includes(input),hasSeed:JSON.stringify(r.messages).includes(seedText)}))}));assert.equal(ledger.tasks().length,1);assert.equal(done.sessions.lead,original);
+    assert.equal(done.phase,operation?"closed":"delivered",JSON.stringify({done,sent,events:app.snapshot().events.filter(e=>e.state==="failed")}));
+    if(operation)assert.equal(done.closure?.reason,"Identify an approved confirmation route.");assert.deepEqual(sent,[{channel:"web",room:"primary",text:report,replyTo:"short-operation"}]);if(operation)assert.equal(done.delivery,undefined);else assert.equal(ledger.receipt(done.delivery!.receiptId)?.messageId,"selected-receipt");
+    assert.ok(done.work?.toolReceipts?.some(x=>x.tool==="Read"&&x.outcome==="tool-returned"));
+  }finally{await app.close();store.close();ledger.close();}
+});
+
+
+test("private authorization updates never replace the original business recipient", {timeout:60000}, async t=>{
+  const origin={channel:"web",conversationId:"primary",messageId:"business-request"};
+  const businessRequest="Verify the synthetic business result using the separate authorized synthetic account; send me the final result here.";
+  const confirmed="I confirmed the synthetic account operation.";
+  const privateRoom="authorizer-dm",ask="Please confirm the synthetic provider request.",status="The synthetic operation is waiting for your confirmation.",final="Verified synthetic business total: 73.";
+  const auth={verificationUrl:"https://example.test/confirm?fixture=split",userCode:"SYNTHETIC-SPLIT",expiresAt:new Date(Date.now()+600000).toISOString(),presentation:"private-message"};
+  const operation={stage:"started",nextOwner:"requester",nextStep:"Verify the original account and calculate the result.",receiptId:"toolu_split_auth",authorization:auth};
+  const sent:{channel:string;room:string;text:string;id:string;messageId:string;replyTo?:string}[]=[];
+  let taskId="",assistanceId="",starts=0,checks=0,reviewed=0,routerConfirmation=0,verifiedState="";
+  const f=await fixture(t,request=>{
+    const last=JSON.stringify(request.messages.at(-1)),all=JSON.stringify(request.messages);
+    const schema=request.tools?.find((tool:any)=>tool.name==="StructuredOutput")?.input_schema;
+    const d=(id:string,input:object)=>({type:"tool_use",name:"StructuredOutput",id,input});
+    const send=(id:string,packet:object)=>({type:"tool_use",name:"mcp__channel_gateway__send",id,input:{packet:JSON.stringify(packet)}});
+    if(schema?.properties?.authorizationHandoffApproved){reviewed++;assert.ok(!last.includes(auth.userCode)&&!last.includes(auth.verificationUrl));return d("toolu_split_auth_review",{accepted:true,authorizationHandoffApproved:true,finalApproved:false,reason:"Only the separate synthetic authorizer receives the official confirmation."});}
+    if(schema?.properties?.goalStatus)throw Error("No automatic Goal Review");
+    const pub=preparedRouterSend(request,"toolu_split_publish");if(pub)return pub;
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      if(last.includes("Structured output provided successfully")&&!last.includes("<cross-session-message"))return {type:"text",text:"Recorded."};
+      const receipt=()=>{const raw=collect(request.messages.at(-1)).find(value=>value.startsWith('{"state":'));assert.ok(raw,last);return JSON.parse(raw);};
+      if(all.includes(confirmed)){
+        assert.ok(all.includes("toolu_split_auth"),"the verification carries the original provider attempt");
+        if(!all.includes("toolu_split_check")){checks++;return {type:"tool_use",name:"Bash",id:"toolu_split_check",input:{command:"cat "+JSON.stringify(verifiedState),description:"Read the existing synthetic client and business result"}};}
+        if(!all.includes("toolu_split_business")){assert.match(last,/AUTHENTICATED; TOTAL=73/);return send("toolu_split_business",{text:final,route:origin.conversationId,replyTo:origin.messageId,final:true,disposition:{action:"reply"}});}
+        assert.equal(receipt().state,"sent");return d("toolu_split_finish",{decision:{kind:"complete",reason:final}});
+      }
+      if(last.includes("toolu_split_status")){const r=receipt();assert.equal(r.state,"sent");assert.notEqual(r.receiptId,assistanceId);return d("toolu_split_wait",{decision:{kind:"blocked",reason:"Waiting for the separate authorizer."},update:{action:"follow_up",plan:{kind:"person",assignee:"authorizer",receiptId:assistanceId,nextStep:operation.nextStep,checkAt:auth.expiresAt}}});}
+      if(last.includes("toolu_split_send")){const r=receipt();assert.equal(r.state,"sent");assistanceId=r.receiptId;return send("toolu_split_status",{text:status,route:privateRoom,final:false,disposition:{action:"reply"}});}
+      if(last.includes(operation.receiptId))return send("toolu_split_send",{text:ask,route:"assist",final:false,operation,disposition:{action:"assist",assistance:{text:ask,recipientName:"Synthetic Authorizer",channelId:"dingtalk",nextStep:operation.nextStep,checkAt:auth.expiresAt}}});
+      assert.equal(starts++,0);return {type:"tool_use",name:"Bash",id:operation.receiptId,input:{command:"printf '%s\\n' 'Open "+auth.verificationUrl+" and confirm "+auth.userCode+"'",description:"Start the isolated synthetic client"}};
+    }
+    if(last.includes("<message>"+confirmed+"</message>")){routerConfirmation++;return d("toolu_split_continue",{action:"lead",taskId,instruction:"Verify existing result and report it to the original requester.",operationGoal:"verified"});}
+    if(last.includes("<message>"+businessRequest+"</message>"))return d("toolu_split_route",{action:"lead",title:"Verified split recipient fixture",instruction:businessRequest,operationGoal:"verified",resultDelivery:"text"});
+    return d("toolu_split_ignore",{action:"ignore"});
+  });
+  verifiedState=join(f.workspace,"split-client-state.txt");await writeFile(verifiedState,"NOT_AUTHENTICATED");
+  const store=new ChannelStore(":memory:"),ledger=new TaskLedger(":memory:");
+  const adapter=(id:string)=>({id,async resolveDirectAssistanceRecipient(name:string){if(id==="dingtalk"&&name==="Synthetic Authorizer")return {channel:id,conversationId:privateRoom,recipientId:"authorizer-id"};},async send(i:any){const messageId="split-receipt-"+(sent.length+1);sent.push({channel:id,room:i.conversationId,text:i.text,id:i.id,messageId,replyTo:i.replyTo});return {id:i.id,channel:id,conversationId:i.conversationId,state:"sent" as const,messageId};}});
+  const channels=new ChannelGateway({store,adapters:[adapter("web"),adapter("dingtalk")]});const app=new CCApplication({...f,channels,ledger});
+  try{
+    app.setAssistanceFallbackChannel("dingtalk",privateRoom,true);
+    channels.receive({...origin,senderId:"console-operator",text:businessRequest,kind:"message",revision:"1",occurredAt:Date.now()});
+    await app.poll();await app.waitForWork();const task=ledger.tasks()[0]!;taskId=task.id;
+    assert.equal(sent.length,2,JSON.stringify({task,sent,events:app.snapshot().events.filter(e=>e.state==="failed")}));
+    assert.equal(store.conversationAnchor("dingtalk",privateRoom),undefined,"no private inbound exists when the follow-up status sends");
+    assert.ok(sent[0]!.text.includes(auth.userCode));assert.deepEqual(sent.map(s=>[s.channel,s.room]),[["dingtalk",privateRoom],["dingtalk",privateRoom]]);
+    assert.equal(sent[1]!.text,status);assert.equal(task.followUp?.plan.receiptId,assistanceId);assert.equal(ledger.receipt(assistanceId)?.recipientId,"authorizer-id");assert.equal(task.delivery,undefined);
+    await writeFile(verifiedState,"AUTHENTICATED; TOTAL=73");
+    channels.receive({channel:"dingtalk",conversationId:privateRoom,messageId:"authorizer-response",replyTo:sent[0]!.messageId,senderId:"authorizer-id",senderName:"Synthetic Authorizer",text:confirmed,kind:"message",revision:"1",occurredAt:Date.now()});
+    await app.poll();await app.waitForWork();
+    const done=ledger.task(taskId)!;assert.equal(ledger.tasks().length,1);assert.equal(starts,1);assert.equal(checks,1);assert.equal(reviewed,1);assert.equal(routerConfirmation,0);
+    assert.equal(done.phase,"delivered",JSON.stringify({done,sent,events:app.snapshot().events.filter(e=>e.state==="failed")}));
+    assert.equal(sent.length,3);assert.deepEqual([sent[2]!.channel,sent[2]!.room,sent[2]!.replyTo,sent[2]!.text],["web","primary","business-request",final]);
+    const result=ledger.receipt(done.delivery!.receiptId)!;assert.equal(result.messageId,sent[2]!.messageId);assert.equal(result.source.channel,origin.channel);assert.equal(result.source.conversationId,origin.conversationId);assert.notEqual(result.id,assistanceId);assert.equal(result.final,true);assert.equal(done.followUp,undefined);
+    assert.ok(sent.slice(1).every(s=>!s.text.includes(auth.userCode)&&!s.text.includes(auth.verificationUrl)));
+  }finally{await app.close();store.close();ledger.close();}
+});

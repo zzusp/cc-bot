@@ -233,7 +233,7 @@ const contactResolutionSchema = {
   }
 };
 
-type RouteContext = { candidates: Task[]; exact: Task[]; quote: Task[]; named?: Task; assistanceTask?: Task; operatorOperation?: Task; accountContinuation?: Task; turn: Turn; candidateEvidence: string[]; recipientSources: SourceRef[] };
+type RouteContext = { candidates: Task[]; exact: Task[]; quote: Task[]; named?: Task; assistanceTask?: Task; operatorTask?: Task; accountContinuation?: Task; turn: Turn; candidateEvidence: string[]; recipientSources: SourceRef[] };
 
 type QueuedBatchWork = { task: Task; requests: { entry: InboxEntry; instruction: string }[] };
 
@@ -2286,7 +2286,7 @@ export class CCApplication {
         ...(accountRequest && !accountContinuation ? ["The current message asks about a login with the requester's own account. No existing task match was established."] : []),
         ...(candidates.some(task => task.work?.permissionDenials?.length) ? [workPermissionEvidence] : []),
         requestReference(entry), this.#replyFacts(entry), senderContext, ...recipients, ...this.#outboundEvidence(source, localReplyTo(entry.message))] };
-    return { candidates, exact, quote, named, assistanceTask, operatorOperation: explicit?.operationGoal ? explicit : undefined, accountContinuation, turn, candidateEvidence, recipientSources };
+    return { candidates, exact, quote, named, assistanceTask, operatorTask: explicit, accountContinuation, turn, candidateEvidence, recipientSources };
   }
 
   async #planBatch(batch: readonly InboxEntry[], context: readonly RouteContext[]): Promise<Map<number, Decision>> {
@@ -2590,14 +2590,14 @@ export class CCApplication {
 
   async #routeEntry(entry: InboxEntry, planned?: Decision, started?: ReadonlySet<string>,
     context = this.#routeContext(entry), workBatch?: Map<string, QueuedBatchWork>) {
-    const { candidates, exact, quote, named, assistanceTask, operatorOperation, accountContinuation, turn } = context;
+    const { candidates, exact, quote, named, assistanceTask, operatorTask, accountContinuation, turn } = context;
     const traceId = traceOf(entry);
     // Selecting the task in its authenticated Work page already establishes its owner.
     // The Lead interprets the new input; Router does not re-decide or refuse for it.
-    const operationReply = assistanceTask?.work?.operation?.authorization ? assistanceTask : undefined;
-    const directOperation = operatorOperation ?? operationReply;
-    if (directOperation && this.#options.run) return this.#applyDecision(entry, candidates, {
-      action: "work", taskId: directOperation.id,
+    const operationReply = !operatorTask && assistanceTask?.work?.operation?.authorization ? assistanceTask : undefined;
+    const directLeadInput = operatorTask ?? operationReply;
+    if (directLeadInput) return this.#applyDecision(entry, candidates, {
+      action: "work", taskId: directLeadInput.id,
       ...(operationReply && {operationGoal:"verified"}),
       instruction: operationReply
         ? "The person replied to the exact issued confirmation. Verify the existing operation if they confirmed; a reply is not proof of completion. Do not initiate a new operation without a new request."
@@ -2608,14 +2608,14 @@ export class CCApplication {
       instruction: "Continue the identified authorization task. Check and prepare the service's official sign-in for this requester within the original task scope. Do not sign in for the user or treat written consent as a completed login. If the user must confirm, tell them the exact next step; verify the resulting session and access before claiming success. Do not send sign-in challenges or credentials to a group or to a different task origin. " + userAuthorizationGuide
     }, workBatch);
     // Batch, new assignments, supplements and already active Lead work keep their existing path.
-    const idleCandidates=(!this.channels.usesPlatformReplies(entry.message.channel) && !planned && !started && !this.#options.run && !assistanceTask && !directOperation && !accountContinuation)
+    const idleCandidates=(!this.channels.usesPlatformReplies(entry.message.channel) && !planned && !started && !this.#options.run && !assistanceTask && !directLeadInput && !accountContinuation)
       ? candidates.filter(task=>!this.#inFlight.has(task.id) && !this.#liveWork.has(task.id) &&
           task.sources.some(source=>inConversation(source,sourceOf(entry)))) : [];
     const quotedIdle=quote.length===1?idleCandidates.find(task=>task.id===quote[0]!.id):undefined;
     const scopedIdle=quotedIdle??(exact.length===1?idleCandidates.find(task=>task.id===exact[0]!.id):undefined)??
       (!quote.length && !exact.length && named ? idleCandidates.find(task=>task.id===named.id) : undefined);
     const inline=scopedIdle?await this.#inlineInquiry(entry,scopedIdle,traceId):undefined;
-    const liveInquiries=(!planned&&!started&&!this.#options.run&&!assistanceTask&&!directOperation&&!accountContinuation)
+    const liveInquiries=(!planned&&!started&&!this.#options.run&&!assistanceTask&&!directLeadInput&&!accountContinuation)
       ? candidates.flatMap(task=>{const live=this.#inlineLiveInquiry(entry,task,traceId);return live?[live]:[];}) : [];
     const routingTurn:Turn={...turn,...(inline&&{route:{to:inline.address,firstLine:inline.reference,taskId:inline.taskId}}),
       ...(liveInquiries.length&&{currentFacts:[...turn.currentFacts??[],
@@ -4589,7 +4589,18 @@ export class CCApplication {
     // The ledger already owns this wake-up. startDueWork checks and consumes
     // the exact notice before the original Lead receives its continuation.
     const ledgerContinuation = (!!recoverRound || !!due && due.kind !== "schedule") && !nativeIncoming && !!this.ledger.task(task.id)?.sessions.lead;
-    if (!this.#options.run && !nativeIncoming && !ledgerContinuation) {
+    // Authenticated task selection and an exact reply to this task's
+    // authorization receipt already identify the original Lead.
+    const selected=this.ledger.task(task.id);
+    const directLeadInput = currentRequests.some(entry => {
+      const message=entry.message;
+      if (message.channel==="web" && message.senderId==="console-operator" &&
+          message.operatorTaskInput?.taskId===task.id && selected) return true;
+      const quoted=quoteOf(entry);
+      return !!(quoted && message.senderId && selected?.work?.operation?.authorization &&
+        this.ledger.taskForAssistanceReply(quoted,message.senderId)?.id===task.id);
+    });
+    if (!this.#options.run && !nativeIncoming && !ledgerContinuation && !directLeadInput) {
       const existing=this.ledger.task(task.id);
       if (existing && existing.phase!=="closed" && existing.phase!=="delivered" && !existing.interruption)
         this.ledger.record(task.id,{id:id([task.id,existing.requirementEventId,"missing-native-assignment"]),
@@ -5895,9 +5906,6 @@ export class CCApplication {
   #failureDiagnostics = new Map<Role, ReturnType<typeof createSdkFailureDiagnostics>>();
 
   async #role(role: Role, turn: Turn, input: TraceScope & { settlementRound?:string; relayCurrent?:()=>boolean; resume?: string; reconstructMissing?: boolean; forkSession?: boolean; receivedSessionEventId?: string; dispatchIntent?: LeadDispatchIntent; openResident?: boolean; workSource?: SourceRef; readOnlyProgress?: boolean; readTaskEvidence?: boolean; replyReview?: boolean; exactReplyDraft?: string; reviewScope?: "outward"; onSupplement?: (entry: InboxEntry) => void; onResult?: (result: RoleResult) => void; onStandalone?: (finish: (deadline?: string) => void) => void; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController; publisherProgress?: PeerPublisherProgress; sessionName?: string; controlPeer?: ControlPeer; controlTeam?: ControlTeam; threadSend?: NativeThreadSend; passivePeer?: PassiveThreadPeer; nativeReplyPeer?: boolean; liveVerification?: boolean; ledgerReminder?: boolean; learnFromReply?: boolean } = {}): Promise<RoleResult> {
-    if (role==="lead" && !this.#options.run && !input.passivePeer && !input.ledgerReminder)
-      throw new RoleRunError("native-lead-input-missing");
-
     const preparingAt = role === "router" && input.traceId && this.#options.resources ? performance.now() : undefined;
     const resources = await this.#options.resources?.(role);
     if (!turn.eventIndex) turn = { ...turn, eventIndex: buildEventIndex(this.#options.dataDir, { taskId: input.taskId, traceId: input.traceId, role, event: turn.event }, (turn.citations ?? []).map(value => ({ kind: "source" as const, value }))) };
