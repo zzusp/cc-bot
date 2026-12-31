@@ -840,40 +840,7 @@ test("a matched progress question resumes only its task Lead and does not execut
 // The actual native whole-flow test verifies exact Lead final text, one Router decision and a real channel receipt without Router forwarding.
 
 
-test("an interim verdict goes back to Lead decision and reuses this task's Control", async t => {
-  let taskId = "";
-  let router = 0, control = 0, leadDecisions = 0;
-  const f = await fixture(t, async (options, turn) => {
-    if ((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The dependency cannot be obtained; the blocked attempt can end."});
-    if (options.role === "router") {
-      assert.equal(++router, 1);
-      return result("router", "", { action: "work", title: "A single whole task" });
-    }
-    if ((options.role === "review" || options.role === "goal-review")) return result("review", "", { accepted: true, finalApproved: false, reason: "Interim evidence" });
-    if (options.role === "control") {
-      assert.equal(++control, 1);
-      assert.equal(options.resume, "original-control");
-      return result("original-control", "No reachable person");
-    }
-    if (options.readOnlyProgress) {
-      assert.equal(options.resume, "original-lead");
-      return result("original-lead", "", ++leadDecisions === 1
-        ? { action: "control", instruction: "Check the recorded owner" }
-        : { action: "close", blockedReport: "The dependency was not available." });
-    }
-    taskId = turn.task!;
-    f.ledger.record(taskId, {kind: "link-session", role: "control", sessionId: "original-control"});
-    return result("original-lead", "Interim proof");
-  });
-  f.channels.receive(message("partial-task", "Handle this task"));
-  await f.app.poll();
-  await f.app.waitForWork();
-  assert.equal(f.ledger.task(taskId)?.phase, "closed");
-  assert.equal(f.ledger.task(taskId)?.delivery, undefined);
-  assert.equal(leadDecisions, 2);
-  assert.equal(control, 1);
-  assert.equal(router, 1);
-});
+// Current native SDK equivalent: sdk-native-review-continuing-contract.test.ts.
 
 for (const liveCheckRequested of [false,true]) test("channel delivers Router's final wording without a host review: " + liveCheckRequested, async t => {
   const expected="The repository says this is a task platform. I saved the platform entry and integration scope." +
@@ -1195,46 +1162,7 @@ test("Router sees relevant participants in the source conversation, not another 
   assert.deepEqual(f.sent.map(({replyTo,text})=>[replyTo,text]),[["ready","Yes, finance approved."]]);
 });
 
-test("the original Lead classifies same-task messages across channels before changing requirements or replying", async t => {
-  const taskId="task-message-transfer", origin={...message("original-intake","Deploy revision A."),channel:"web",conversationId:"primary",senderId:"console-operator"};
-  const status="Is work still queued?", context="Here is the reference note, no action needed.", clarification="Does this still use revision A?", change="Switch to revision B.", resume="The blocker is resolved. Continue revision B.";
-  let executions=0;const classifications:string[]=[];
-  const f=await fixture(t,async (o,turn)=>{
-    if(o.role==="router"){
-      assert.match(o.guidance??"",/explicit request to execute now, choose lead/);
-      return result("router","",turn.message===origin.text?{action:"ignore"}:turn.message===change
-        ? {action:"work",taskId,instruction:"Use revision B.",updatedTitle:"Deploy revision B"}
-        : {action:turn.message===status?"task_progress":"task_message",taskId,text:"Do not send Router-authored text"});
-    }
-    assert.equal(o.role,"work");assert.equal(o.resume,"task-lead");
-    if(o.readOnlyProgress){
-      classifications.push(turn.message);
-      if(turn.message===resume){assert.equal(o.readTaskEvidence,true);return result("task-lead","",{kind:"request",action:"work",instruction:"Continue revision B."});}
-      if(turn.message===status)return result("task-lead","",{kind:"status",action:"reply",text:"It is queued.",replyRoute:"fixture-private"});
-      if(turn.message===context)return result("task-lead","",{kind:"supplement",action:"observe"});
-      if(turn.message===clarification)return result("task-lead","",{kind:"clarification",action:"reply",text:"Yes, revision A.",replyRoute:"fixture-private"});
-      assert.fail("A clearly assigned action must not start a classification turn");
-    }
-    executions++;assert.ok(["Use revision B.","Continue revision B."].includes(turn.objective));
-    return result("task-lead","Revision B verified.\n<lead-verified>Verified the synthetic outcome.</lead-verified>\n<reply-route>fixture-private</reply-route>");
-  },undefined,undefined,undefined,undefined,undefined,true,{},true);
-  f.channels.receive(origin);await f.app.poll();
-  f.ledger.createTask({id:taskId,title:"Deploy revision A",source:{channel:origin.channel,conversationId:origin.conversationId,messageId:origin.messageId}});
-  f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"task-lead"});
-  const add=async(id:string,text:string)=>{f.channels.receive({...message(id,text),channel:"dingtalk",conversationId:"fixture-private"});await f.app.poll();await f.app.waitForControl();await f.app.waitForWork();};
-  await add("status",status);assert.deepEqual(f.sent.map(x=>[x.channel,x.replyTo,x.text]),[["dingtalk","status","It is queued."]]);
-  await add("context",context);assert.equal(f.sent.length,1);
-  await add("clarification",clarification);
-  assert.deepEqual(f.sent.map(x=>[x.channel,x.replyTo,x.text]),[["dingtalk","status","It is queued."],["dingtalk","clarification","Yes, revision A."]]);
-  assert.deepEqual(f.ledger.task(taskId)?.requirementSources,undefined);
-  await add("change",change);
-  assert.deepEqual(classifications,[status,context,clarification]);assert.equal(executions,1);assert.equal(f.ledger.tasks().length,1);
-  const task=f.ledger.task(taskId);assert.equal(task?.title,"Deploy revision B");
-  assert.deepEqual(task?.requirementSources?.map(x=>x.messageId),["change"]);
-  await add("resume",resume);
-  assert.deepEqual(classifications,[status,context,clarification,resume]);
-  assert.equal(executions,2);assert.equal(f.ledger.tasks().length,1);
-});
+// Current native SDK equivalent: sdk-native-crosschannel-classification.test.ts.
 
 // Actual native provider evidence and informational vs operation goals are exercised in sdk-native-lead-goal-review-contract.
 
@@ -1295,34 +1223,7 @@ test("a recall while Router is deciding does not launch the withdrawn request", 
   assert.equal(f.ledger.tasks().length, 0);
 });
 
-test("two review rejections on unchanged requirements turn into a Lead disposition, not another execution", async t => {
-  let executions=0,judgments=0,decisions=0;
-  const closeText="The current client answers, but it does not show which account signed in.";
-  const f=await fixture(t,async(o,turn)=>{
-    if ((o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The same unavailable evidence cannot be recovered; end this attempt, not a successful operation."});
-    if(o.role==="router")return result("router","",{action:"work",title:"Verify client",instruction:"Check the account."});
-    if((o.role === "review" || o.role === "goal-review")){
-      judgments++;
-      return result("review","",{accepted:false,finalApproved:false,reason:"No account identity in the provider output."});
-    }
-    if(o.readOnlyProgress && turn.objective.includes("another automatic retry")){
-      decisions++;
-      return result("lead","",{action:"close",text:closeText});
-    }
-    if(o.role==="work") { executions++;return result("lead","The client responded without an account name."); }
-    throw Error("Unexpected role");
-  },undefined,undefined,undefined,async(_,turn)=>result("reply-review","",{accepted:true,text:turn.message,reason:"Matches the gap."}));
-  f.channels.receive(message("stalled-review","Verify the client account."));
-  await f.app.poll();await f.app.waitForWork();
-  const task=f.ledger.tasks()[0]!;
-  assert.equal(executions,2);
-  assert.equal(judgments,2);
-  assert.equal(decisions,1);
-  assert.equal(task.phase,"closed");
-  assert.ok(f.sent.some(entry=>entry.text===closeText));
-  await f.app.patrol(new Date(Date.now()+60_000).toISOString());await f.app.waitForWork();
-  assert.equal(executions,2);
-});
+// Current native SDK equivalent: sdk-native-review-continuing-contract.test.ts.
 
 // Current native SDK equivalent: sdk-native-progress-facts-contract.test.ts.
 
@@ -1622,44 +1523,7 @@ test("recurring business schedule reaches Router on two distinct due occurrences
   assert.equal(f.ledger.schedules()[0].acknowledgedAt,undefined);
 });
 
-test("partial acceptance is not a task ending; full approval delivers and explicit continuation resumes the same task", async t => {
-  let taskId = "", rounds = 0, endingReviews=0;
-  const f = await fixture(t, async (o, turn) => {
-    if (o.role === "router") return result("router","",{
-      action:"work", ...(taskId && {taskId}), ...(rounds===2 && {resume:true}),
-      title:"Verify all acceptance criteria", instruction:turn.message
-    });
-    if ((o.role === "review" || o.role === "goal-review")) {
-      if (turn.objective === "Independently review whether the task ending matches the effective goal") {
-        endingReviews++;
-        assert.match(turn.currentFacts?.join("\n") ?? "", /one item passed/);
-        return result("ending-review","",{accepted:true,finalApproved:false,reason:"Remaining acceptance criteria are not verified."});
-      }
-      return result("independent-review","",{accepted:true,finalApproved:rounds>1,reason:rounds>1?"All criteria verified":"Partial evidence only"});
-    }
-    if (o.readOnlyProgress) return result("lead","",{action:"close",instruction:"One item passed; no further message needed."});
-    rounds++;
-    return result("lead",rounds===1 ? "Only one item passed; the other acceptance criteria remain." : "All acceptance criteria verified.");
-  });
-  f.channels.receive(message("partial-acceptance","Verify all acceptance criteria."));
-  await f.app.poll(); await f.app.waitForWork();
-  taskId=f.ledger.tasks()[0]!.id;
-  assert.equal(endingReviews,1);
-  assert.equal(f.ledger.task(taskId)?.phase,"running");
-  assert.equal(f.ledger.task(taskId)?.review?.finalApproved,false);
-  assert.equal(f.ledger.events(taskId).some(e=>e.kind==="close" || e.kind==="delivered"),false);
-  f.channels.receive(message("full-acceptance","Continue verifying the outstanding items."));
-  await f.app.poll(); await f.app.waitForWork(); await f.app.reconcileDeliveries();
-  assert.equal(f.ledger.task(taskId)?.phase,"delivered");
-  f.channels.receive(message("reopen-acceptance","Reopen and verify the updated acceptance criteria."));
-  await f.app.poll(); await f.app.waitForWork();
-  assert.equal(f.ledger.tasks().length,1);
-  const events=f.ledger.events(taskId);
-  const resume=events.findLastIndex(e=>e.kind==="resume");
-  assert.ok(resume>=0);
-  assert.ok(events.slice(resume+1).some(e=>e.kind==="start"));
-  assert.equal(rounds,3);
-});
+// Current native SDK equivalent: sdk-native-partial-acceptance-contract.test.ts.
 
 test("closed historical update stays closed until its original Lead actually decides to resume work", async t => {
   const taskId="closed-original";
