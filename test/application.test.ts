@@ -1246,10 +1246,10 @@ test("a missing review disposition is recorded once and patrol resumes the saved
   assert.equal(f.ledger.nextDue(), undefined);
 });
 
-test("review-decision-missing resumes the existing Goal Review session instead of waiting on itself", async t => {
+test("a Lead close does not wait on a Goal Review lifecycle gate", async t => {
   let reviewRuns = 0;
   const f = await fixture(t, async options => {
-    if (options.role !== "goal-review") assert.fail("recovery must resume Review directly");
+    if (options.role !== "goal-review") assert.fail("unexpected reviewer execution");
     reviewRuns++;
     assert.equal(options.resume, "review-session");
     return result("review-session", "", { accepted: true, finalApproved: true,
@@ -1267,8 +1267,9 @@ test("review-decision-missing resumes the existing Goal Review session instead o
   assert.equal(notice?.kind, "interruption");
   await f.app.patrol("2090-01-01T00:00:00Z");
   await f.app.waitForWork();
-  assert.equal(reviewRuns, 1);
+  assert.equal(reviewRuns, 0);
   assert.equal(f.ledger.task(taskId)?.followUp, undefined);
+  assert.equal(f.ledger.task(taskId)?.phase, "running");
   assert.equal(f.ledger.task(taskId)?.sessions["goal-review"], "review-session");
 });
 
@@ -3556,7 +3557,7 @@ test("two unchanged external due checks close without delivery, then a cross-con
   await f.app.patrol(latestAt); await f.app.waitForWork();
   const closed=f.ledger.task(taskId)!;
   assert.equal(checks,2);
-  assert.equal(reviews,1);
+  assert.equal(reviews,0);
   assert.equal(closed.phase,"closed");
   assert.equal(closed.delivery,undefined);
   assert.equal(closed.followUp,undefined);

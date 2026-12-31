@@ -3303,11 +3303,9 @@ export class CCApplication {
   }
 
   async #reviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]): Promise<boolean> {
-    // Ending is a Lead decision.  A Goal Review verdict is only evidence for
-    // that decision and is recorded by the peer-message observer below.
-    if (!waiting && goalReviewed(task)) return true;
-    const recorded = goalReviewFor(task);
-    return !!recorded && recorded.accepted && recorded.finalApproved === true;
+    // Kept as a compatibility seam for old callers. Ending is a Lead decision;
+    // Goal Review is evidence for that decision, never an application gate.
+    return true;
   }
 
   async #reportAssistanceBlocker(task: Task, body: ReplyBody, operation: string, traceId?: string, reason?: string, ownerRef?: SourceRef,
