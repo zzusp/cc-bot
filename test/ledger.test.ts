@@ -769,3 +769,15 @@ test("direct final receipt survives legacy result anchor advancing to its own ou
   assert.equal(ledger.task("echo-anchor")?.phase,"delivered");
   assert.equal(ledger.task("echo-anchor")?.settlement?.decision?.kind,"complete");
 });
+
+test("Legacy Work alias cannot reject the actual current Lead result", t=>{
+  const ledger=new TaskLedger(":memory:"); t.after(()=>ledger.close());
+  ledger.createTask({id:"lead-owner",title:"Same task owner",source});
+  ledger.record("lead-owner",{kind:"start",roundId:"round"});
+  ledger.record("lead-owner",{kind:"link-session",role:"work",sessionId:"legacy-work"});
+  ledger.record("lead-owner",{kind:"link-session",role:"lead",sessionId:"current-lead"});
+  ledger.record("lead-owner",{kind:"work-complete",id:"round",sessionId:"current-lead",reviewOwner:"lead",result:"Actual Lead's result"});
+  assert.equal(ledger.task("lead-owner")?.work?.sessionId,"current-lead");
+  assert.equal(ledger.task("lead-owner")?.sessions.lead,"current-lead");
+  assert.equal(ledger.task("lead-owner")?.sessions.work,"current-lead");
+});

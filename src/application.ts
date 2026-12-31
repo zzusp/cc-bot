@@ -4569,7 +4569,7 @@ export class CCApplication {
       let completed: Task | undefined;
       let operationInputSequence = current.work?.operationInputSequence;
       // No Work ever received this assignment. A session linked by a status lookup is not an executed Lead turn.
-      let executionResume = nativeIncoming?.isRecovery && !current.work ? undefined : current.sessions.lead;
+      let executionResume = current.sessions.lead;
       let verificationReceiptId: string | undefined;
       let forkVerification = false;
       let dispatchIntent: { target: LeadDispatchIntent; done: Promise<void>; received: () => boolean; finalReceived: () => boolean; delivery: () => Promise<void> | undefined; finalDelivery: () => Promise<void>; close: () => void } | undefined;
@@ -4704,18 +4704,12 @@ export class CCApplication {
           forkVerification = !!executionResume;
         }
         const requestPhase = continuation ? "confirmation" : operationInput ? "new-input" : "internal";
-        // A new requester input starts a new execution context for the same task.
-        // Reusing the old SDK transcript here lets a stale follow_up or blocked
-        // disposition win over the current instruction even after the ledger has
-        // started a fresh round. Keep the durable task facts, but let the new turn
-        // recompute the next action from the current input.
-        const staleLifecycle = !!current.interruption || !!current.followUp || !!current.settlement?.rejection;
+        // New input advances the original Lead, including after a wait or interruption.
+        // Retain the native transcript and refresh facts, never create a replacement
+        // session merely because a previous lifecycle decision is stale.
         const freshAfterInput = !ledgerContinuation && !!current.operationGoal && requestPhase === "new-input" && !!operationInput &&
-          operationInputSequence !== operationInput.sequence && staleLifecycle;
-        if (freshAfterInput) {
-          executionResume = undefined;
-          operationInputSequence = operationInput.sequence;
-        }
+          operationInputSequence !== operationInput.sequence;
+        if (freshAfterInput) operationInputSequence = operationInput.sequence;
         const privateNativeOutput = (original?.message.channel === "web" && original.message.senderId === "console-operator") ||
           inputs.some(entry => entry.message.channel === "web" && entry.message.senderId === "console-operator" &&
           entry.message.operatorTaskInput?.taskId === current.id);
@@ -5924,8 +5918,8 @@ export class CCApplication {
         // Query that same operation through ChannelGateway; never send it again.
         let receipt=this.channels.store.receipt(dispatch.operation);
         const deadline=Date.now()+15_000;
-        while (receipt && (receipt.state === "pending" || receipt.state === "unknown") && receipt.providerId && Date.now()<deadline) {
-          receipt=await this.channels.refresh(dispatch.operation,AbortSignal.timeout(Math.max(1,deadline-Date.now())));
+        while (receipt && (receipt.state === "pending" || receipt.state === "unknown") && (receipt.providerId || receipt.echoCheckUntil) && Date.now()<deadline) {
+          receipt=receipt.providerId ? await this.channels.refresh(dispatch.operation,AbortSignal.timeout(Math.max(1,deadline-Date.now()))) : this.channels.store.receipt(dispatch.operation);
           if (!receipt || !["pending","unknown"].includes(receipt.state)) break;
           await new Promise(resolve=>setTimeout(resolve,500));
         }

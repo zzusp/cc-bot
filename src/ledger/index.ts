@@ -1171,7 +1171,11 @@ export class TaskLedger {
         return;
       case "work-complete": {
         if (isTerminal(task)) throw new Error("Resume the closed task before recording work");
-        this.#sameSession(task, "work", event.sessionId);
+        // Lead owns the result; the old Work slot is only a compatibility alias.
+        if (event.reviewOwner === "lead") {
+          task.sessions.lead = event.sessionId;
+          task.sessions.work = event.sessionId;
+        } else this.#sameSession(task, "work", event.sessionId);
         task.phase = "running";
         task.candidateEventId = event.id;
         delete task.goalReview;
@@ -1253,7 +1257,10 @@ export class TaskLedger {
       }
       case "interrupted":
         if (isTerminal(task)) throw new Error("Cannot interrupt a closed task");
-        if (event.sessionId) this.#sameSession(task, "work", event.sessionId);
+        if (event.sessionId) {
+          if (task.sessions.lead === event.sessionId) task.sessions.work = event.sessionId;
+          else this.#sameSession(task, "work", event.sessionId);
+        }
         task.interruption = { eventId: event.id, sessionId: event.sessionId, reason: event.reason,
           detail: event.detail, ...(event.unsentAssignment && {unsentAssignment:event.unsentAssignment}), at };
         return;

@@ -55,7 +55,7 @@ test("Router-selected waiting task receives an unquoted cross-conversation reply
     const publication=preparedRouterSend(request,"toolu_cross_assign"); if(publication)return publication;
     if(last.includes("toolu_cross_assign"))return {type:"tool_use",id:"toolu_cross_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     if(last.includes(answer)&&taskId)return {type:"tool_use",id:"toolu_cross_route_again",name:"StructuredOutput",input:{action:"task_message",taskId,instruction:answer}};
-    return {type:"tool_use",id:"toolu_cross_route",name:"StructuredOutput",input:{action:"lead",title:"Independent external dependency",instruction:"Wait for a new response",outline:{conclusion:"Waiting"},text:"Waiting"}};
+    return {type:"tool_use",id:"toolu_cross_route",name:"StructuredOutput",input:{action:"lead",title:"Independent external dependency",operationGoal:"verified",instruction:"Wait for a new response",outline:{conclusion:"Waiting"},text:"Waiting"}};
   });
   const store=new ChannelStore(join(f.dataDir,"cross-channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"cross-tasks.sqlite"));
   const sent:string[]=[];
