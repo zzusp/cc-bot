@@ -176,7 +176,7 @@ test("the saved Lead conclusion is shown once by native entry identity, with a l
     row("old","Verified result"),
     row("latest","Verified result\n<review-evidence>Private notes\nSecond line</review-evidence>\n<lead-verified>Internal check</lead-verified>")
   ].join("\n")+"\n");
-  const page = await nativeSessionPage({role:"work",dataDir,sessionId,active:false,query:new URLSearchParams()});
+  const page = await nativeSessionPage({role:"lead",dataDir,sessionId,active:false,query:new URLSearchParams()});
   const messages = page?.items ?? [];
   assert.deepEqual(messages.map(m=>m.text),["Verified result","Verified result"]); // identical legitimate turns remain
   assert.equal(showsTaskConclusion(messages,"Verified result","latest:0"),true);
@@ -194,7 +194,7 @@ test("task details use the adopted reviewed text without duplicating the Lead's 
   const at = "2026-12-17T01:22:50Z";
   const task = {
     id: "fixture", title: "Fixture", phase: "closed", createdAt: at, updatedAt: at,
-    closure: { at }, sources: [], sessions: { work: "lead" }, requirementEventId: "requirements",
+    closure: { at }, sources: [], sessions: { lead: "lead" }, requirementEventId: "requirements",
     work: { eventId: "candidate", result: "Draft result", transcriptEntryId: "draft", at },
     review: { eventId: "review", requirementEventId: "requirements", accepted: true, finalApproved: false },
     reviewDisposition: { workEventId: "candidate", reviewId: "review", nativeReviewedText: "Reviewed result" }
@@ -315,7 +315,7 @@ test("a native mid-turn steer is displayed at its actual consumed time, not the 
     {type:"attachment",sessionId,uuid:"attachment",timestamp:queued,attachment:{type:"queued_command",prompt:content}},
     {type:"queue-operation",operation:"remove",reason:"cancelled",sessionId,timestamp:"2026-12-23T09:24:00Z",content}
   ].map(x=>JSON.stringify(x)).join("\n")+"\n");
-  const page=await nativeSessionPage({dataDir,sessionId,query:new URLSearchParams(),active:true,role:"work"});
+  const page=await nativeSessionPage({dataDir,sessionId,query:new URLSearchParams(),active:true,role:"lead"});
   assert.deepEqual(page?.items.map(x=>[x.role,x.text,x.createdAt]),[["user",question,at]]);
 });
 

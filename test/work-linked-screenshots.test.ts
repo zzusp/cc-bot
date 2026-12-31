@@ -16,7 +16,7 @@ const fixtureResult = (sessionId: string, text = "", output?: unknown) => ({
   sessionId, text, output, durationMs: 1, firstOutputMs: 1, usage: { inputTokens: 1, outputTokens: 1 }
 });
 
-test("a second Work turn reads original screenshots through the linked same-room quote chain without redownloading", async t => {
+test("a second Lead turn reads original screenshots through the linked same-room quote chain without redownloading", async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-work-linked-images-"));
   const store = new ChannelStore(join(dir, "channels.sqlite"));
   const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
@@ -32,8 +32,8 @@ test("a second Work turn reads original screenshots through the linked same-room
   }] });
   const runs: { resume?: string; paths: string[]; message: string }[] = [];
   const app = new CCApplication({ channels, ledger, workspace: dir, dataDir: dir, run: withReplyReview(async (options, turn ) => {
-    if (options.role === "work" && options.readOnlyProgress) return fixtureResult("original-work","",{action:"follow_up",followUp:{kind:"time",checkAt:"2030-01-01T06:00:00Z",assignee:"Bot",nextStep:"Recheck the fixture."}});
-    if (options.role === "work") {
+    if (options.role === "lead" && options.readOnlyProgress) return fixtureResult("original-work","",{action:"follow_up",followUp:{kind:"time",checkAt:"2030-01-01T06:00:00Z",assignee:"requester",nextStep:"Recheck the fixture."}});
+    if (options.role === "lead") {
       const paths = (turn.attachments ?? []).map(line => line.replace(/^Local attachment: /, ""));
       assert.equal(paths.length, 2);
       for (const path of paths) assert.deepEqual(await readFile(path), png);
@@ -43,9 +43,9 @@ test("a second Work turn reads original screenshots through the linked same-room
     if ((options.role === "review" || options.role === "goal-review")) return fixtureResult("review", "", { accepted: true, goalStatus:"partial",finalApproved:false,reason: "Verified the fixture reads." });
     if (turn.objective.includes("passed temporary review"))
       return fixtureResult("router", "", { action: "follow_up", followUp: {
-        kind: "time", checkAt: "2030-01-01T06:00:00Z", assignee: "Bot", nextStep: "Recheck the fixture."
+        kind: "time", checkAt: "2030-01-01T06:00:00Z", assignee: "requester", nextStep: "Recheck the fixture."
       } });
-    return fixtureResult("router", "", { action: "work", taskId: ledger.tasks()[0]?.id, title: "Original screenshots" });
+    return fixtureResult("router", "", { action: "lead", taskId: ledger.tasks()[0]?.id, title: "Original screenshots" });
   }) });
   t.after(async () => { await app.close(); store.close(); ledger.close(); await rm(dir, { recursive: true, force: true }); });
   const now = Date.now();
