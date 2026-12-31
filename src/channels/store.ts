@@ -700,6 +700,20 @@ export class ChannelStore {
     return rows.map(row => JSON.parse(row.body) as DeliveryReceipt);
   }
 
+  replyReceipt(match: { channel: string; conversationId: string; replySourceId: string; originalReplyTo?: string; sentText: string }): DeliveryReceipt | undefined {
+    const row = this.#db.prepare(`SELECT body FROM channel_receipt
+      WHERE json_extract(body, '$.channel') = ?
+        AND json_extract(body, '$.conversationId') = ?
+        AND json_extract(body, '$.replySourceId') = ?
+        AND coalesce(json_extract(body, '$.originalReplyTo'), '') = ?
+        AND json_extract(body, '$.sentText') = ?
+        AND json_extract(body, '$.state') IN ('pending', 'unknown', 'sent')
+      ORDER BY rowid DESC LIMIT 1`).get(
+      match.channel, match.conversationId, match.replySourceId, match.originalReplyTo ?? '', match.sentText
+    ) as { body: string } | undefined;
+    return row && (JSON.parse(row.body) as DeliveryReceipt);
+  }
+
   confirmObservedReply(id: string, text: string, sentAt: number): DeliveryReceipt | undefined {
     const prior = this.receipt(id);
     if (!prior || prior.channel !== "dingtalk" || prior.state !== "unknown" || prior.messageId || prior.providerId ||

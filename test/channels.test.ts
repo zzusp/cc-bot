@@ -476,6 +476,26 @@ test("historical delivery confirmation uses one verified same-room quote, never 
   } finally { store.close(); }
 });
 
+test("same logical reply reuses a pending or sent receipt even when recovery creates a new operation id", async () => {
+  let calls = 0;
+  const store = new ChannelStore(":memory:");
+  const adapter: ChannelAdapter = {
+    id: "dingtalk",
+    async send({ id, channel, conversationId }) {
+      calls++;
+      return { id, channel, conversationId, state: "sent", messageId: "provider-" + calls };
+    }
+  };
+  const gateway = new ChannelGateway({ store, adapters: [adapter] });
+  const target = { channel: "dingtalk", conversationId: "chat-a", replySourceId: "request-1", replyTo: "request-1", text: "same reply" };
+  const first = await gateway.send({ ...target, id: "operation-1" });
+  const duplicate = await gateway.send({ ...target, id: "operation-2" });
+  assert.equal(first.messageId, "provider-1");
+  assert.deepEqual(duplicate, first);
+  assert.equal(calls, 1);
+  store.close();
+});
+
 test("historical final delivery only reads the exact native structured reply call", async () => {
   const { nativeReplyText } = await import("../src/console/web-sessions.ts");
   const root = resolve(tmpdir());

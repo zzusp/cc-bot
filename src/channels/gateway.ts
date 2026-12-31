@@ -152,8 +152,12 @@ export class ChannelGateway {
       return receipt;
     }
     if (!adapter.send) return {id,channel,conversationId,state:"failed",reason:"channel-receive-only"};
-    const source = { replySourceId, originalReplyTo: intent.replyTo, ...(channel === "dingtalk" && { submittedAt: Date.now() }) };
+    const source = { replySourceId, originalReplyTo: intent.replyTo, ...(intent.text.trim() && { sentText: intent.text }), ...(channel === "dingtalk" && { submittedAt: Date.now() }) };
     const echoCheckUntil = channel === "dingtalk" && intent.text.trim() && !intent.file ? Date.now() + echoReceiptWindowMs : undefined;
+    if (channel === "dingtalk" && replySourceId && intent.text.trim() && !intent.file) {
+      const logical = this.store.replyReceipt({ channel, conversationId, replySourceId, originalReplyTo: intent.replyTo, sentText: intent.text });
+      if (logical) return logical;
+    }
     const uncertain: DeliveryReceipt = { id, channel, conversationId, state: "unknown", ...source };
     if (!this.store.reserve({ ...uncertain, ...(echoCheckUntil ? { echoCheckUntil, sentText: intent.text } : {}) })) {
       const prior = this.store.receipt(id)!;
