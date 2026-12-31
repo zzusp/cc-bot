@@ -2583,7 +2583,7 @@ export class CCApplication {
     const platformReply=this.channels.usesPlatformReplies(entry.message.channel);
     const associated=decision.taskId && this.ledger.task(decision.taskId);
     const terminal=associated && (associated.phase==="closed" || associated.phase==="delivered");
-    if (platformReply && ["reply","task_message","task_progress","task_verify"].includes(decision.action))
+    if (platformReply && ["reply","task_progress","task_verify"].includes(decision.action))
       decision=terminal ? {...decision,action:"task_message"} : {...decision,action:"work",instruction:decision.instruction ?? entry.message.text};
     if (assistanceTask && decision.action !== "ignore") {
       // An exact reply from the notified recipient already has a task; the Router
