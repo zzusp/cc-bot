@@ -254,7 +254,7 @@ export class TaskLedger {
             ? {reason:"unknown-effect" as const, detail:untrackedRunningDetail}
             : task.review
               ? {reason:"review-decision-missing" as const, detail:"Ledger audit: a reviewed result has no delivery, closure, or active follow-up. Resume this exact result."}
-              : {reason:"unreviewed-result" as const, detail:"Ledger audit: a saved result has no independent Review verdict. Review that result without rerunning the original work."};
+              : {reason:"unreviewed-result" as const, detail:"Ledger audit: a saved result has no current Lead conclusion. Continue that result without rerunning completed work."};
         this.#record(task, {kind:"interrupted", ...next, at:now});
         detected++;
       }

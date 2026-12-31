@@ -1277,23 +1277,30 @@ export class CCApplication {
     return decision;
   }
 
-  // Recover the recorded result, never reconstruct its retired content-review peer.
+  // Re-enter the original Lead with the saved result. The retired application-created
+  // review path cannot progress because only Lead now chooses review and delivery.
   async #recoverSavedReview(task: Task, notice: Extract<DueNotice, {kind:"interruption"}>) {
-    await this.#trackWork(task.id, async () => {
-      let current=this.ledger.currentDueTask(notice), work=current?.work;
-      if (!this.#available() || !current || !work || current.review || !current.sessions.lead ||
-          current.candidateEventId!==work.eventId || current.followUp) return;
-      if (!work.result.trim()) {
-        const reviewSession=current.sessions.review;
-        const found=reviewSession && await nativeSavedReviewDraft(this.#options.dataDir,work.sessionId,reviewSession,work.eventId,work.at);
-        if (!found) {this.#stopUnchangedPatrol(notice,current);return;}
-        const stillDue=this.ledger.currentDueTask(notice);
-        if(stillDue?.work?.eventId!==work.eventId || stillDue.requirementEventId!==current.requirementEventId || stillDue.review)return;
-        current=this.ledger.record(task.id,{kind:"restore-review-candidate",id:work.eventId+":restore-native-draft",
-          workEventId:work.eventId,result:found.candidate,reviewEvidence:found.evidence,receiptEntry:found.receiptEntry});
-      }
-      await this.#finishWork(current,notice.id,notice);
-    },true);
+    let current=this.ledger.currentDueTask(notice), work=current?.work;
+    if (!this.#available() || !current || !work || !current.sessions.lead ||
+        current.candidateEventId!==work.eventId || current.followUp || this.#inFlight.has(task.id)) return;
+    if (!work.result.trim() && !current.review) {
+      const reviewSession=current.sessions.review;
+      const found=reviewSession && await nativeSavedReviewDraft(this.#options.dataDir,work.sessionId,reviewSession,work.eventId,work.at);
+      if (!found) {this.#stopUnchangedPatrol(notice,current);return;}
+      const stillDue=this.ledger.currentDueTask(notice);
+      if(stillDue?.work?.eventId!==work.eventId || stillDue.requirementEventId!==current.requirementEventId || stillDue.review)return;
+      current=this.ledger.record(task.id,{kind:"restore-review-candidate",id:work.eventId+":restore-native-draft",
+        workEventId:work.eventId,result:found.candidate,reviewEvidence:found.evidence,receiptEntry:found.receiptEntry});
+      work=current.work!;
+    }
+    // A recorded send is reconciled on its own operation, not by starting another send.
+    const receipts=this.ledger.finalReceiptsForWork(work.eventId);
+    const delivered=receipts.find(r=>r.outcome==="sent" && deliveryFulfillsRequest(current!,r));
+    if(delivered){this.#finishStoredFinalDelivery(current,delivered);return;}
+    if(receipts.some(r=>r.outcome==="unknown" && this.channels.store.receipt(r.id)))return;
+    await this.#startWork(current,"Continue the saved result from the original task. Do not repeat completed business actions or an uncertain send. Review the actual evidence if necessary; choose the task conclusion and send any outstanding result directly through ChannelGateway.",
+      undefined,undefined,notice.id,undefined,undefined,[],notice,undefined,
+      ["Retained result: "+work.result,...(work.reviewEvidence?["Retained evidence: "+work.reviewEvidence]:[]),"The task has historical work, not a new request. Continue the original Lead session and use the existing workspace and receipts."]);
   }
 
   readonly #patrolAttempted = new Set<string>();
@@ -1544,9 +1551,10 @@ export class CCApplication {
       return notice;
     }
     if (!this.#options.run && task?.work?.reviewOwner==="lead" && !task.work.operation?.authorization &&
-        notice.kind==="interruption" && (notice.reason==="unreviewed-result" || notice.reason==="reply-review-rejected")) {
-      this.#event("patrol.handoff","Ledger notice handed to the original task Lead for saved-result review",
-        "work",task.id,undefined,{traceId:notice.id});
+        notice.kind==="interruption" && (notice.reason==="unreviewed-result" || notice.reason==="reply-review-rejected" ||
+          notice.reason==="review-decision-missing" && !task.settlement)) {
+      this.#event("patrol.handoff","Ledger notice handed to the original task Lead for saved-result continuation",
+        "lead",task.id,undefined,{traceId:notice.id});
       await this.#recoverSavedReview(task,notice);
       return notice;
     }
