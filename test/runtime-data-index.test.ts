@@ -128,3 +128,12 @@ test("factual disagreement guidance reaches decision-making roles without changi
     assert.doesNotMatch(prompt("work",opts), /Neither the newest message nor an existing memory is automatically true/);
   }
 });
+
+test("Lead final lifecycle guidance distinguishes completion from withdrawal", () => {
+  for (const resume of [undefined, "existing-sdk-session"]) {
+    const text = prompt("lead", { resume });
+    assert.match(text, /choose complete when the goal is fulfilled and any required outward result is confirmed/);
+    assert.match(text, /choose close when ending without claiming completion/);
+    assert.doesNotMatch(text, /For a final lifecycle decision, use close rather than/);
+  }
+});
