@@ -95,11 +95,12 @@ for (const batch of [false, true]) test("Router can read a DingTalk screenshot b
 });
 
 
-test("a separately sent addressed request receives the same-room screenshot and identifier and dispatches Work", async t => {
+test("a separately sent addressed request receives the same-room screenshot and identifier and dispatches Lead", {timeout:9000}, async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-router-reference-"));
   const store = new ChannelStore(join(dir, "channels.sqlite"));
   const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
   const now = Date.now(), work = Promise.withResolvers<void>();
+  t.signal.addEventListener("abort",()=>work.resolve(),{once:true});t.after(()=>work.resolve());
   const id = "fixture-screenshot", target = "Same-room batch 823";
   const message = (messageId: string, text: string, extra = {}) => ({
     channel: "dingtalk", conversationId: conversation, senderId: "operator",
@@ -134,8 +135,8 @@ test("a separately sent addressed request receives the same-room screenshot and 
       const path = turn.attachments![0]!.match(/Local attachment: (.*)/)?.[1];
       assert.ok(path);
       assert.deepEqual(await readFile(path), image);
-      output = {action:"work",title:"Review batch 823",instruction:"Investigate Same-room batch 823 with the attached screenshot"};
-    } else if (options.role === "work") {
+      output = {action:"lead",title:"Review batch 823",instruction:"Investigate Same-room batch 823 with the attached screenshot"};
+    } else if (options.role === "lead") {
       assert.match(turn.objective, /Same-room batch 823/);
       assert.equal(turn.attachments?.length, 1);
       const path = turn.attachments![0]!.match(/Local attachment: (.*)/)?.[1];
@@ -154,7 +155,7 @@ test("a separately sent addressed request receives the same-room screenshot and 
   for (let i=0;i<4;i++) channels.acknowledge(channels.nextBatch(10).map(row=>row.sequence));
   channels.receive(message("request","小小鹏，查一下这个"),now);
   await app.poll();
-  await work.promise;
+  await Promise.race([work.promise,app.waitForWork().then(()=>assert.fail("The same-room screenshot did not reach Lead"))]);
   assert.equal(ledger.tasks().length,1);
   assert.equal(store.pendingCount(),0);
 });

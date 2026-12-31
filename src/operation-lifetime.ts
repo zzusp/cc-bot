@@ -8,5 +8,5 @@ export function retainedOperationDeadline(task: Task | undefined, workEventId: s
   if (!authorization) return;
   // The native owner is independent of delivery reconciliation. An approved attempt
   // must not lose its process just because its channel receipt is still pending.
-  if (task.interruption?.reason === "disconnected") return authorization.expiresAt;
+  if ((receipt?.outcome === "unknown" && receipt.assistance) || task.interruption?.reason === "disconnected") return authorization.expiresAt;
 }

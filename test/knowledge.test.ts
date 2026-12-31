@@ -16,14 +16,14 @@ async function instance(t: TestContext) {
   return dir;
 }
 
-test("an empty instance gives contact lookup to Router, Work and Contact", async (t) => {
+test("an empty instance gives contact lookup to Router, Lead and Contact", async (t) => {
   const k = await openKnowledge(await instance(t));
   assert.equal(await readFile(k.memoryIndexPath, "utf8"), "# Shared memory\n\n");
   assert.equal(await readFile(k.contactsIndexPath, "utf8"), "# Contacts\n\n");
   assert.deepEqual(k.session("router").indexPaths, [k.memoryIndexPath, k.contactsIndexPath]);
   assert.match(k.session("router").guidance, /namesakes|same display name/);
-  assert.deepEqual(k.session("work").additionalDirectories,[k.memoryDir,k.contactsDir]);
-  assert.match(k.session("work").guidance,/lasting responsibility is explicitly assigned/);
+  assert.deepEqual(k.session("lead").additionalDirectories,[k.memoryDir,k.contactsDir]);
+  assert.match(k.session("lead").guidance,/lasting responsibility is explicitly assigned/);
   const control = k.session("control");
   assert.deepEqual(control.indexPaths, [k.memoryIndexPath]);
   assert.deepEqual(control.additionalDirectories, [k.memoryDir]);

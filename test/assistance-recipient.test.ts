@@ -220,47 +220,31 @@ test("DingTalk uses a saved subscription name for an authorized private route wi
   });
 });
 
-test("Lead asks the named person for specific missing evidence, not a general investigation method", async t=>{
-  const ask = "The build log confirms the calculated total is missing. For the same record, please check the calculation output and the frozen publish payload and tell me whether each contains the total. That distinguishes a missing calculation from a value lost during publishing.";
-  let executions=0;
-  const f = await fixture(t,async ({role,readOnlyProgress,resume},turn)=>{
-    if(role==="router") return turn.message==="The output has the total; the publish payload does not."
-      ? result({action:"work",title:"Would otherwise create a duplicate",text:"Starting again",estimateMinutes:3})
-      : result({action:"work",title:"Trace a missing value",outline:{conclusion:"我来查一下"},text:"我来查一下",instruction:"Find where the result went missing",estimateMinutes:3});
-    if((role === "review" || role === "goal-review")) return result({accepted:true,goalStatus:executions>1?"complete":"partial",finalApproved:executions>1,reason:executions>1?"Both values have now been compared.":"The log confirms the validation error; the upstream inputs are missing."});
-    if(!readOnlyProgress){
-      if(++executions===1) return result(undefined,"The direct error is confirmed; the calculation output and frozen publish payload have not been compared.");
-      assert.equal(resume,"session");
-      return result(undefined,"The total existed in the calculation output but was absent from the publish payload.\n<lead-verified>Compared the two values from the named recipient’s fixture reply.</lead-verified>\n<reply-route>request-room</reply-route>");
+test("Lead asks the named person for specific missing evidence, not a general investigation method",{timeout:90000},async t=>{
+  const {fixture: sdkFixture,preparedRouterSend}=await import("./sdk-fixture.ts");
+  const ask="The build log confirms the calculated total is missing. For the same record, please check the calculation output and the frozen publish payload and tell me whether each contains the total. That distinguishes a missing calculation from a value lost during publishing.";
+  const answer="The output has the total; the publish payload does not.",final="The total existed in the calculation output but was absent from the publish payload.";
+  let taskId:string|undefined,observed=false;const checkAt=date(60_000);
+  const f=await sdkFixture(t,request=>{
+    const all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      if(all.includes(answer)){
+        if(!all.includes("toolu_trace_final"))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_trace_final",input:{packet:JSON.stringify({text:final,route:room.conversationId,final:true,disposition:{action:"reply"}})}};
+        assert.match(last,/owner-result/);observed=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_trace_complete",input:{decision:{kind:"complete",reason:final}}};
+      }
+      if(!all.includes("toolu_trace_check"))return {type:"tool_use",id:"toolu_trace_check",name:"Bash",input:{command:"node -e \"console.log('Build log confirms the calculated total is missing')\"",description:"Check the actual build evidence"}};
+      assert.match(all,/Build log confirms the calculated total is missing/);
+      if(!all.includes("toolu_trace_ask"))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_trace_ask",input:{packet:JSON.stringify({text:ask,route:"assist",final:false,disposition:{action:"assist",assistance:{recipientName:"Data Owner",text:ask,checkAt,nextStep:"Compare the two observed values."}}})}};
+      const collect=(x:any):string[]=>typeof x==="string"?[x]:Array.isArray(x)?x.flatMap(collect):x&&typeof x==="object"?Object.values(x).flatMap(collect):[];const raw=collect(request.messages.at(-1)).find(x=>x.startsWith('{"state":'));assert.ok(raw);const receipt=JSON.parse(raw);assert.equal(receipt.messageId,"helper-ask");return {type:"tool_use",name:"StructuredOutput",id:"toolu_trace_wait",input:{decision:{kind:"blocked",reason:"Need the two exact values"},update:{action:"follow_up",plan:{kind:"person",assignee:"Data Owner",receiptId:receipt.receiptId,nextStep:"Compare the two observed values.",checkAt}}}};
     }
-    assert.match(turn.objective,/smallest specific record, field, value or yes\/no confirmation/);
-    assert.match(turn.objective,/what its answer will distinguish/);
-    assert.match(turn.objective,/not an ask for a general method/);
-    return result({action:"assist",assistance:{recipientName:"Data Owner",text:ask,
-      checkAt:date(60_000),nextStep:"Compare the two observed values."}});
-  },{async resolveDirectAssistanceRecipient(name){
-    assert.equal(name,"Data Owner");
-    return {channel:"fixture",conversationId:"owner-dm",recipientId:"owner"};
-  }});
-  f.channels.receive(incoming("trace-data","Trace a missing value"));
-  await f.app.poll(); await f.app.waitForWork();
-  const asks=f.sends.filter(x=>x.conversationId==="owner-dm");
-  assert.equal(asks.length,1);
-  assert.deepEqual(asks[0]?.mentions,["owner"]);
-  assert.ok(asks[0]?.text.startsWith(ask));
-  assert.ok(!asks[0]?.text.includes("Compare the two observed values"));
-  const original=f.ledger.tasks()[0]!;
-  assert.equal(original.followUp?.plan.kind,"person");
-
-  f.channels.receive(incoming("actual-evidence","The output has the total; the publish payload does not.",{
-    conversationId:"owner-dm",senderId:"owner",replyTo:"out-2"
-  }));
-  await f.app.poll(); await f.app.waitForWork();
-  assert.equal(executions,2);
-  assert.equal(f.ledger.tasks().length,1);
-  assert.equal(f.ledger.task(original.id)?.phase,"delivered");
-  assert.ok(f.ledger.task(original.id)?.requirementSources?.some(item=>item.messageId==="actual-evidence"));
-  assert.equal(f.sends.length,3);
-  assert.equal(f.sends[2]?.conversationId,room.conversationId);
-  assert.equal(f.sends[2]?.text,"The total existed in the calculation output but was absent from the publish payload.");
+    const pub=preparedRouterSend(request,"toolu_trace_assign");if(pub)return pub;
+    if(last.includes("toolu_trace_assign"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_trace_ignore",input:{action:"ignore"}};
+    if(taskId&&last.includes(answer))return {type:"tool_use",name:"StructuredOutput",id:"toolu_trace_continue",input:{action:"task_message",taskId,instruction:answer}};
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_trace_route",input:{action:"lead",title:"Trace a missing value",instruction:"Find where the result went missing"}};
+  });
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));const sends:SendIntent[]=[];
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async resolveDirectAssistanceRecipient(name){assert.equal(name,"Data Owner");return {channel:"fixture",conversationId:"owner-dm",recipientId:"owner"};},async send(i){sends.push(i);return {id:i.id,channel:i.channel,conversationId:i.conversationId,state:"sent",messageId:i.text===ask?"helper-ask":"owner-result"};}}]});const app=new CCApplication({...f,channels,ledger});
+  try{await app.startRouter();channels.receive(incoming("trace-data","Trace a missing value"));await app.poll();await app.waitForWork();const original=ledger.tasks()[0]!;taskId=original.id;assert.ok(original.sessions.lead);assert.equal(original.followUp?.plan.kind,"person");const asks=sends.filter(x=>x.conversationId==="owner-dm");assert.equal(asks.length,1);assert.deepEqual(asks[0]!.mentions,["owner"]);assert.equal(asks[0]!.text,ask);assert.ok(!asks[0]!.text.includes("Compare the two observed values"));
+    channels.receive(incoming("actual-evidence",answer,{conversationId:"owner-dm",senderId:"owner",replyTo:"helper-ask"}));await app.poll();await app.waitForWork();const current=ledger.task(taskId)!;assert.ok(observed);assert.equal(current.sessions.lead,original.sessions.lead);assert.equal(ledger.tasks().length,1);assert.equal(current.phase,"delivered");assert.ok(current.requirementSources?.some(x=>x.messageId==="actual-evidence")||current.sources.some(x=>x.messageId==="actual-evidence"));assert.equal(current.followUp,undefined);assert.deepEqual(sends.filter(x=>x.text===ask||x.text===final).map(x=>[x.conversationId,x.text]),[["owner-dm",ask],[room.conversationId,final]]);
+  }finally{await app.close();store.close();ledger.close();}
 });

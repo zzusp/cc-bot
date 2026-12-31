@@ -90,7 +90,7 @@ test("a Lead contact edit refreshes the same profile for ordinary later requests
     const prior = contactFactsForTurn(await knowledge.readContactsIndex(), "Cora handles Editor and prefers DingTalk DM.");
     assert.match(prior[0]!, /people\/cora\.md/);
     assert.doesNotMatch(prior[0]!, /DingTalk DM/);
-    const hook = knowledge.session("work").hooks.PostToolBatch![0]!.hooks[0]!;
+    const hook = knowledge.session("lead").hooks.PostToolBatch![0]!.hooks[0]!;
     await writeFile(file, "# Cora\n\n> Editor technical confirmations through DingTalk DM.\n\nSource: verified owner update.\n");
     await hook({session_id:"contact-update", transcript_path:join(dataDir,"fixture.jsonl"), cwd:dataDir,
       hook_event_name:"PostToolBatch", tool_calls:[{tool_name:"Edit", tool_use_id:"edit-contact", tool_input:{file_path:file}}]},

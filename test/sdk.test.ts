@@ -198,7 +198,7 @@ test("a pending channel receipt preserves the original native operation owner", 
   let shellId: string | undefined;
   let shellFinished = false;
   let persisted: string | undefined;
-  const runner = openRoleRunner({ ...f, role: "work", abortController: controller });
+  const runner = openRoleRunner({ ...f, role: "lead", abortController: controller });
   const result = await finishRoleRun(() => runner.run({
     objective: "Start the operation and report its handoff", message: "Do not wait for the command to finish"
   }, event => {
@@ -221,6 +221,7 @@ test("a pending channel receipt preserves the original native operation owner", 
     assistance:{...source,authorizationRequester:source,checkAt:expiresAt}} as import("../src/ledger/types.ts").Receipt;
   assert.equal(retainedOperationDeadline(task,"candidate",{...pending,outcome:"failed"}),undefined);
   assert.equal(retainedOperationDeadline({...task,candidateEventId:"replacement"},"candidate",pending),undefined);
+  assert.equal(retainedOperationDeadline(task,"candidate",pending),expiresAt,"the approved attempt survives until the external confirmation expires even if delivery is pending");
   runner.finishStandaloneBy(retainedOperationDeadline(task,"candidate",pending));
   await writeFile(signalFile, "approved");
   const { setTimeout: delay } = await import("node:timers/promises");
@@ -250,7 +251,7 @@ test("Lead can stop its own non-actionable background attempt and report the mis
   const evidence = new OperationEvidence();
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const result = await runRole({ ...f, role: "work", abortController: controller }, {
+  const result = await runRole({ ...f, role: "lead", abortController: controller }, {
     objective: "Stop the attempt if the handoff cannot be made", message: "There is no confirmation surface"
   }, event => {
     evidence.observe(event);

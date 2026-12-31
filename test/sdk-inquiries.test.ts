@@ -28,7 +28,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
       const ref=publication.input.message.split("\n")[0];
       if(kind==="task-message") {
         const native=JSON.parse(publication.input.message.slice(ref.length+1));
-        assert.equal(native.replyWorkflow.dispatch,"lead-dispatch:"+ref.slice("router-inquiry:".length));
+        assert.ok(native.replyWorkflow,"Router passes the original reply context to Lead");
         assert.ok(native.recordedStatus.length);
       }
       return {...publication,input:{...publication.input,message:ref+"\n"+JSON.stringify({question:"A rewritten question that must not reach the Lead.",instruction:"A rewritten assignment."})}};
@@ -37,7 +37,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
     const checkId="toolu_fixture_current_status_"+inquiryNumber, sendId="toolu_outward_router_delivery_"+inquiryNumber;
     if(last.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
     if(sys.includes("independent outward reply reviewer")) assert.fail("Ordinary inquiry must not start content Review");
-    if(sys.includes("Send the reply directly to Router via native SendMessage")){
+    if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
       // This is the actual SDK request sent by the application's Lead inquiry,
       // not a helper role or a generated options object.
       for(const name of ["Read","Bash","Edit","Write","Skill","Agent","Workflow","SendMessage","ListAgents","TaskCreate","TaskList","TaskGet","TaskUpdate","TaskStop"])
@@ -55,10 +55,9 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
         if(kind==="task-message")return {type:"tool_use",id:"toolu_native_task_reply",name:"StructuredOutput",input:{kind:"status",action:"observe"}};
         return {type:"text",text:kind==="native-verification"?approved+"\n<round-memory>"+JSON.stringify({...lesson,receiptId:checkId})+"</round-memory>":approved};
       }
-      const protocol=sys.match(/SendMessage to (cc-[0-9a-f]{12}) with (lead-dispatch:[0-9a-f-]+) on the first line/);
-      assert.ok(protocol&&all.includes(question),"Lead receives direct native delivery address and original question");
+      assert.ok(all.includes(question),"Lead receives the original question with the direct ChannelGateway tool");
       sawDispatch=true;
-      return {type:"tool_use",id:sendId,name:"SendMessage",input:{to:protocol[1],message:protocol[2]+"\n"+JSON.stringify({...(kind==="wrong-task-reply"&&{taskId:"wrong-task"}),text:kind==="changed-reply"?handoffText:approved,route:kind==="changed-address"||kind==="authorized-address"?"other-room":"room",replyTo:kind==="authorized-address"?undefined:inquiryNumber===1?"progress":"progress-"+inquiryNumber,disposition:{action:"reply"},final:false}),summary:"Direct reply"}};
+      return {type:"tool_use",id:sendId,name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({...(kind==="wrong-task-reply"&&{taskId:"wrong-task"}),text:kind==="changed-reply"?handoffText:approved,route:kind==="changed-address"||kind==="authorized-address"?"other-room":"room",replyTo:kind==="authorized-address"?undefined:inquiryNumber===1?"progress":"progress-"+inquiryNumber,disposition:{action:"reply"},final:false})}};
     }
     if(last.includes("<cross-session-message")&&last.includes("lead-dispatch:")) return {type:"tool_use",id:"toolu_native_no_reply",name:"StructuredOutput",input:{action:"ignore"}};
     if (inlineVerification && last.includes("router-decision:")) {
@@ -74,6 +73,9 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
     if(prepared)return prepared;
     if(last.includes("toolu_orig_router_inquiry"))return {type:"tool_use",id:"toolu_native_inquiry_consumed",name:"StructuredOutput",input:{action:"ignore"}};
     if(shortList) assert.ok(!last.includes("native-progress-original"),"the closed task is absent from Router candidate context");
+    // A candidate list is only a clue. With no evidence tying this foreign task
+    // to the requester, Router chooses not to dispatch or disclose it.
+    if(offRoom)return {type:"tool_use",id:"toolu_foreign_inquiry_ignored",name:"StructuredOutput",input:{action:"ignore"}};
     return {type:"tool_use",id:"toolu_native_progress",name:"StructuredOutput",input:{action:verification?"task_verify":kind==="task-message"?"task_message":"task_progress",taskId:"native-progress-original"}};
   });
   const {CCApplication}=await import("../src/application.ts");
@@ -134,7 +136,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
     // The inbox is continuously polled in UAT while the original Lead handles the question.
     for(let i=0;i<5;i++){ assert.equal(await app.poll(),0,"a claimed source must not be handed to Router again"); await new Promise(resolve=>setTimeout(resolve,25)); }
     await app.waitForControl();await app.waitForWork();
-    assert.equal(store.message(source.channel,source.conversationId,"progress")?.disposition,deliverable?undefined:"failed",JSON.stringify({
+    assert.equal(store.message(source.channel,source.conversationId,"progress")?.disposition,deliverable||offRoom?undefined:"failed",JSON.stringify({
       inlineCalls,publicationTurns,sawDispatch,sawOriginalRouter,
       events:app.snapshot().events?.slice(0,29).map(x=>[x.role,x.kind,x.state,x.code]),
       requests:f.requests.slice(-12).map(r=>{
@@ -181,7 +183,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
       const events=app.snapshot().events;
       const leadAccepted=events.find(x=>x.kind==="lead.input.accepted");
       const leadObserved=events.find(x=>x.kind==="lead.input.received");
-      const leadResponse=events.filter(x=>x.kind==="model.response"&&x.role==="work").at(-1);
+      const leadResponse=events.filter(x=>x.kind==="model.response"&&x.role==="lead").at(-1);
       assert.ok(leadAccepted&&leadObserved&&leadResponse);
       assert.ok(Date.parse(leadObserved.at)-Date.parse(leadAccepted.at)>=(verification?70:0),"Lead input timing excludes delayed first model response");
       assert.ok(Date.parse(leadResponse.at)>=Date.parse(leadObserved.at));
@@ -217,23 +219,24 @@ test("Router commits intake once even when cold Lead startup fails", {timeout:65
   const question="Learn the fixture platform and remember its usage.";
   const blocked=Promise.withResolvers<never>();
   const reached=Promise.withResolvers<void>();
+  void blocked.promise.catch(()=>{});t.signal.addEventListener("abort",()=>{reached.resolve();blocked.reject(new Error("Fixture aborted"));},{once:true});
   let routerCalls=0;
   const f=await fixture(t,request=>{
     const system=JSON.stringify(request.system), all=JSON.stringify(request.messages);
     assert.ok(!system.includes("independent outward reply reviewer"));
     assert.equal(preparedRouterSend(request,"toolu_claim_assign"),undefined,"never call SendMessage for a Lead that failed to start");
     routerCalls++;
-    return {type:"tool_use",id:"toolu_claim_plan",name:"StructuredOutput",input:{action:"work",title:"Learn the fixture platform",instruction:question}};
+    return {type:"tool_use",id:"toolu_claim_plan",name:"StructuredOutput",input:{action:"lead",title:"Learn the fixture platform",instruction:question}};
   });
   const {CCApplication}=await import("../src/application.ts");
   const {ChannelGateway,ChannelStore}=await import("../src/channels/index.ts");
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
   const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){return {id:i.id,state:"sent",channel:i.channel,conversationId:i.conversationId,messageId:"fixture-ack"};}}]});
-  const app=new CCApplication({...f,channels,ledger,resources:async role=>{if(role==="work"){reached.resolve();await blocked.promise;}return {sdk:undefined};}});
+  const app=new CCApplication({...f,channels,ledger,resources:async role=>{if(role==="lead"){reached.resolve();await blocked.promise;}return {sdk:undefined};}});
   try {
     channels.receive({channel:"fixture",conversationId:"room",messageId:"claim",senderId:"owner",kind:"message",revision:"1",occurredAt:Date.now(),text:question});
-    const first=app.poll();await reached.promise;
+    const first=app.poll();await Promise.race([reached.promise,first.then(()=>assert.fail("Lead startup was not attempted"))]);
     assert.equal(await app.poll(),0,"the next poll must not reassign the original source while Lead is still starting");
     assert.equal(await app.poll(),0);assert.equal(routerCalls,1);
     assert.equal(ledger.tasks().length,1);

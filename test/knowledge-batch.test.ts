@@ -44,14 +44,14 @@ test("batch indexing ignores unrelated files and refreshes contact edits by Rout
   await writeFile(contact, "# Contact demo\n\n> Lookup only.\n");
   const refreshed = trackRefreshes(t, k);
   const argv = { session_id: "fixture", transcript_path: join(workspace, "fixture.jsonl"), cwd: workspace };
-  const submit = async (role: "work" | "router" | "control" | "review", tool_calls: ToolCall[]) => {
+  const submit = async (role: "lead" | "router" | "control" | "review", tool_calls: ToolCall[]) => {
     const hook = k.session(role).hooks.PostToolBatch?.[0].hooks[0];
     assert.ok(hook);
     await hook({ ...argv, hook_event_name: "PostToolBatch", tool_calls }, undefined, { signal: new AbortController().signal });
   };
-  await submit("work", [call("Read", "read", memory), call("Write", "unrelated", join(workspace, "draft.md"))]);
+  await submit("lead", [call("Read", "read", memory), call("Write", "unrelated", join(workspace, "draft.md"))]);
   assert.deepEqual(refreshed, []);
-  await submit("work", [call("Write", "memory", memory), call("Edit", "same-memory", memory), call("Write", "private-contact", contact)]);
+  await submit("lead", [call("Write", "memory", memory), call("Edit", "same-memory", memory), call("Write", "private-contact", contact)]);
   assert.deepEqual([...refreshed].sort(), [k.memoryIndexPath,k.contactsIndexPath].sort());
   refreshed.length=0;
   await writeFile(contact, "# Contact demo\n\n> New Router correction.\n");
@@ -230,11 +230,11 @@ test("Router and Lead learn in their current turn, including before task complet
   t.after(()=>rm(data,{recursive:true,force:true}));
   const knowledge = await openKnowledge(data);
   assert.match(knowledge.session("router").guidance,/user corrects a lasting rule/);
-  assert.match(knowledge.session("work").guidance,/even while the task is still in progress/);
+  assert.match(knowledge.session("lead").guidance,/even while the task is still in progress/);
   assert.match(knowledge.session("router").guidance,/Do not treat a reported factual correction as established merely because it is newer/);
   assert.match(knowledge.session("router").guidance,/If the conflict is unresolved, keep the previous entry/);
-  assert.match(knowledge.session("work").guidance,/If the conflict is unresolved, do not replace the durable factual record/);
-  for (const role of ["router", "work"] as const) {
+  assert.match(knowledge.session("lead").guidance,/If the conflict is unresolved, do not replace the durable factual record/);
+  for (const role of ["router", "lead"] as const) {
     const guidance = knowledge.session(role).guidance;
     assert.match(guidance, /reusable conclusion/);
     assert.match(guidance, /one \*\*Clues:\*\* section when there is a known source/);
