@@ -832,8 +832,12 @@ export class CCApplication {
       }
       const inputs = await Promise.all(batch.map(entry => Promise.all([this.#readMissingQuote(entry), this.#routerTurnImages(entry)] as const)));
       const context = batch.length > 1 ? batch.map((entry, i) => this.#routeContext(entry, ...inputs[i]!)) : undefined;
+      // An explicit task selection or exact authorization reply already has an
+      // owner. Process such intake normally instead of asking Router to plan
+      // the whole batch first (which can stop these unrelated original Leads).
+      const planContext = context?.some(item => item.operatorTask || item.assistanceTask?.work?.operation?.authorization) ? undefined : context;
       let batchPlanningCompactionFailed = false;
-      const planned = context ? await this.#planBatch(batch, context).catch(async error => {
+      const planned = planContext ? await this.#planBatch(batch, planContext).catch(async error => {
         if (compactionFailed(error)) {
           // A full batch can exceed the remaining prompt budget even though
           // each message is processable on its own. Reset the resident Router
@@ -850,9 +854,9 @@ export class CCApplication {
         this.#recordSourceFailure(batch, error);
         return undefined;
       }) : undefined;
-      if (context && !planned && !batchPlanningCompactionFailed) return admitted.length - batch.length;
+      if (planContext && !planned && !batchPlanningCompactionFailed) return admitted.length - batch.length;
       const started = planned ? new Set<string>() : undefined;
-      const workBatch = planned ? new Map<string, QueuedBatchWork>() : undefined;
+      const workBatch = planned || (context && !planContext) ? new Map<string, QueuedBatchWork>() : undefined;
       const applied: { entry: InboxEntry; position: number }[] = [];
       let processed = admitted.length - batch.length;
       for (const [index, entry] of batch.entries()) {
