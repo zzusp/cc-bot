@@ -1156,95 +1156,9 @@ test("Lead result is not blocked by an application-created Goal Review", async t
 
 // Current native original Lead equivalent: sdk-native-idle-estimate-contract.test.ts.
 
-for (const supported of [true, false]) test("explicit authorization resumes the original task with the account holder's official sign-in: " + supported, async t => {
-  const question="自己的账号能不能给这次查询授权？";
-  const authorize="用我的账号继续这次只读查询，我自己确认登录。";
-  const response=supported
-    ? "用你的账号就行，你在平台上确认登录后，我接着查。"
-    : "你的账号可以用，但这个环境没有你能确认登录的终端。";
-  let workRuns=0;
-  const f=await fixture(t,async(options,turn)=>{
-    if(options.role==="goal-review") return result("goal-review","",{accepted:true,goalStatus:"complete",finalApproved:true,reason:"Fixture evidence satisfies the goal."});
-    if(options.role==="router"){
-      assert.match(options.guidance??"",/a non-actionable hypothetical question alone does not start authorization/i);
-      assert.match(options.guidance??"",/continue the same task and check the provider-supported flow/i);
-      if(turn.message===question)return result("router","",{action:"reply",text:"先看平台能不能给这次查询单独授权。"});
-      assert.equal(turn.message,authorize);
-      return result("router","",{action:"work",taskId:"existing-authorization",instruction:"Prepare the official sign-in for the verified requester's account"});
-    }
-    assert.equal(options.role,"work");
-    assert.equal(options.resume,"original-lead");
-    assert.equal(turn.task,"existing-authorization");
-    assert.equal(turn.message,authorize);
-    assert.match(options.guidance??"",/prefer that identity/i);
-    assert.match(options.guidance??"",/account holder personally complete login and verification/i);
-    assert.match(options.guidance??"",/separate Bot account or delegated grant is not a prerequisite/i);
-    assert.match(options.guidance??"",/explicitly authorizes retaining that login, do not force sign-out/i);
-    assert.match(options.guidance??"",/retaining a login does not authorize additional operations/i);
-    assert.match(options.guidance??"",/do not work around the provider's verification/i);
-    assert.match(options.guidance??"",/no local connections or retained production connection configuration/i);
-    assert.match(options.guidance??"",/do not invent a link, completed approval, or verified access/i);
-    workRuns++;
-    return result("original-lead",response+"\n<lead-verified>Checked official authorization options in the synthetic fixture.</lead-verified>");
-  });
-  const original=message("auth-original","能查一下这个只读数据吗？");
-  const source={channel:original.channel,conversationId:original.conversationId,messageId:original.messageId};
-  f.ledger.createTask({id:"existing-authorization",title:"Existing read-only check",source});
-  f.ledger.record("existing-authorization",{kind:"link-session",role:"work",sessionId:"original-lead"});
-  f.ledger.record("existing-authorization",{kind:"close",reason:"Previous account request stopped"});
-  f.channels.receive(message("auth-question",question,"auth-original"));
-  await f.app.poll();await f.app.waitForWork();
-  assert.equal(workRuns,0);
-  assert.equal(f.ledger.task("existing-authorization")?.phase,"closed");
-  f.channels.receive(message("auth-consent",authorize,"auth-question"));
-  await f.app.poll();await f.app.waitForWork();
-  assert.equal(workRuns,1);
-  assert.equal(f.ledger.tasks().length,1);
-  assert.equal(f.ledger.task("existing-authorization")?.sessions.work,"original-lead");
-  assert.ok(f.sent.some(s=>s.text===response));
-});
+// Current native SDK equivalent: sdk-native-account-context-contract.test.ts.
 
-test("a short unquoted account instruction resumes the uniquely matched login task", async t => {
-  const history=[
-    "如果使用我的账号，是否可以使用 Example CLI 查询只读数据",
-    "Example 平台使用自己的身份登录就行"
-  ];
-  const ask="用我的账号试试登录";
-  let lead=0, refusal=0;
-  const f=await fixture(t,async(o,turn)=>{
-    if ((o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"No private verification surface is available; the blocked attempt may end."});
-    if(o.role==="router"){
-      if(turn.message===ask){refusal++;return result("router","",{action:"reply",text:"不能使用你的个人账号"});}
-      return result("router","",{action:"ignore"});
-    }
-    if((o.role === "review" || o.role === "goal-review"))return result("operation-review","",{accepted:true,finalApproved:false,reason:"Fixture checks capability only"});
-    if(o.readOnlyProgress){
-      assert.match((turn.currentFacts??[]).join(" "),/Recorded checkpoint:/);
-      return result("existing-cli-lead","",{action:"close",blockedSummary:{blocker:"A private verification surface is missing.",ask:""}});
-    }
-    assert.equal(o.role,"work");assert.equal(o.resume,"existing-cli-lead");assert.equal(turn.task,"old-cli");assert.equal(turn.message,ask);
-    assert.match(turn.objective,/Requested operation outcome: verified/);
-    assert.doesNotMatch(turn.objective,/supported native tools|operation-checkpoint/);
-    assert.ok(!("assignmentHint" in turn));
-    assert.match((turn.history??[]).join(" "),/Example CLI/);
-    lead++;
-    return result("existing-cli-lead",'还没发起登录。\n<operation-checkpoint>{"stage":"not-started","nextOwner":"lead","nextStep":"Find the official private verification surface"}</operation-checkpoint>');
-  });
-  const origin={channel:"fixture",conversationId:"another-room",messageId:"initial-cli"};
-  for(const [id,title] of [["old-cli","接入并验证 Example CLI"],["old-web","排查 Example 平台无法登录"]]){
-    f.ledger.createTask({id,title,source:{...origin,messageId:"initial-"+id}});
-    f.ledger.record(id,{kind:"link-session",role:"work",sessionId:id==="old-cli"?"existing-cli-lead":"existing-web"});
-    f.ledger.record(id,{kind:"close",reason:"Ended earlier"});
-  }
-  for(const [i,text] of history.entries()){f.channels.receive(message("context-"+i,text));await f.app.poll();}
-  f.channels.receive(message("authorization-confirmation",ask));
-  await f.app.poll();await f.app.waitForWork();
-  assert.equal(lead,1);assert.equal(refusal,0);
-  assert.equal(f.ledger.tasks().length,2);
-  assert.equal(f.ledger.task("old-web")?.phase,"closed");
-  assert.ok(f.sent.some(x=>x.text==="A private verification surface is missing."));
-  assert.equal(f.ledger.task("old-cli")?.delivery,undefined);
-});
+// Current native SDK equivalent: sdk-native-account-context-contract.test.ts.
 
 test("an account question and context from another sender never auto-start a login", async t => {
   let leads=0,questions=0;
@@ -1267,40 +1181,7 @@ test("an account question and context from another sender never auto-start a log
 // Exact recipient selection, verified DingTalk file targets and invalid-target
 // correction now execute through the real SDK Lead and actual ChannelGateway
 // in sdk-native-lead-recipient-contract.test.ts.
-test("a quoted headless-login question carries the same requester's prior account context through Router and Lead", async t => {
-  const consent = "Handler 用我授权的钉钉账号，登录我自己确认";
-  const earlier = "Handler 支持哪种登录方式？";
-  const ask = "无头登录方式";
-  const other = "另一个人声明可以使用他的账号";
-  const answer = "服务器不用开浏览器。可以用你授权的钉钉账号，由你在钉钉扫码并确认。我还没启动登录。";
-  let lead = 0;
-  const f = await fixture(t, async (options, turn) => {
-    if (options.role==="goal-review") return result("goal-review","",{accepted:true,goalStatus:"complete",finalApproved:true,reason:"Fixture evidence satisfies the current goal."});
-    if (options.role === "router" && turn.message !== ask) return result("router", "", { action:"ignore" });
-    assert.match((turn.history ?? []).join("\n"), /Handler 用我授权的钉钉账号/);
-    assert.doesNotMatch((turn.history ?? []).join("\n"), /另一个人声明/);
-    assert.match(options.guidance ?? "", /dedicated account is not required/);
-    if (options.role === "router") return result("router", "", { action:"work", taskId:"login-info", instruction:"Explain headless sign-in only; do not initiate login." });
-    assert.equal(options.role,"work");
-    assert.equal(options.resume,"existing-login-lead");
-    assert.match(turn.objective,/do not initiate login/);
-    lead++;
-    return result("existing-login-lead",answer + "\n<lead-verified>Fixture checked the documented method; no login was started.</lead-verified>");
-  });
-  const initial = message("login-method", earlier);
-  const source = {channel:initial.channel,conversationId:initial.conversationId,messageId:initial.messageId};
-  f.ledger.createTask({id:"login-info",title:"验证 Handler CLI 登录方式",source});
-  f.ledger.record("login-info",{kind:"link-session",role:"work",sessionId:"existing-login-lead"});
-  f.ledger.record("login-info",{kind:"close",reason:"Earlier inquiry complete"});
-  f.channels.receive(message("account-choice",consent)); await f.app.poll();
-  f.channels.receive({...message("other-account",other),senderId:"other"}); await f.app.poll();
-  f.channels.receive(initial); await f.app.poll();
-  f.channels.receive({...message("earlier-answer","先看服务器支持什么登录方式","login-method"), own:true}); await f.app.poll();
-  f.channels.receive(message("headless-method",ask,"earlier-answer")); await f.app.poll(); await f.app.waitForWork();
-  assert.equal(lead,1);
-  assert.equal(f.ledger.tasks().length,1);
-  assert.ok(f.sent.some(sent => sent.text === answer));
-});
+// Current native SDK equivalent: sdk-native-account-context-contract.test.ts.
 
 // Actual native Goal Review findings (including erroneous judgments and suggested reply text) are exercised in sdk-native-lead-goal-review-contract; a changed requirement arriving during a real Goal Review is exercised in sdk-native-lead-legacy-recovery.
 
