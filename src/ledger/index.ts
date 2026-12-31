@@ -609,7 +609,7 @@ export class TaskLedger {
       const task=this.#requireTask(taskId), s=task.settlement, receipt=this.receipt(receiptId);
       if (s && (s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId ||
           s.decision && s.decision.kind!=="complete") || task.followUp ||
-          task.work?.eventId!==roundId || receipt?.outcome!=="sent" ||
+          receipt?.outcome!=="sent" ||
           !receipt.final || receipt.workEventId!==roundId || !deliveryFulfillsRequest(task,receipt)) return;
       if (task.phase==="running" && task.candidateEventId===roundId) this.#record(task,{kind:"delivered",receiptId});
       if (task.phase!=="delivered" || task.delivery?.receiptId!==receiptId) return;
