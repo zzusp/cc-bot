@@ -15,9 +15,19 @@ test("Lead settlement waits only for a dependency that prevents remaining work",
   assert.match(settlementGuide,/never put the Bot's own display name, Lead, Work or the current session in follow_up\.assignee/i);
   assert.match(settlementGuide,/a timer assigned to yourself is not an external dependency/i);
   assert.match(settlementGuide,/successful send and a matching receipt/i);
-  assert.match(settlementGuide,/not complete or closed/i);
+  assert.match(settlementGuide,/keep the task active/i);
   assert.match(settlementGuide,/never treat a generated draft.*external delivery/i);
   assert.match(settlementGuide,/do not choose close merely to preserve an unresolved delivery gap/i);
+  assert.match(settlementGuide,/create one Track todo before contacting Router/i);
+  assert.match(settlementGuide,/actual channel result/i);
+  assert.match(settlementGuide,/successful send and a matching receipt/i);
+  assert.match(settlementGuide,/keep the Track todo open/i);
+});
+
+test("outward delivery guidance keeps an unconfirmed Router handoff open", () => {
+  assert.match(settlementGuide,/If that send or receipt is missing, keep the Track todo open/i);
+  assert.match(settlementGuide,/keep the task active/i);
+  assert.doesNotMatch(settlementGuide,/parse.*recipient|infer.*recipient/i);
 });
 
 test("Lead may block while choosing a timed follow-up", () => {
