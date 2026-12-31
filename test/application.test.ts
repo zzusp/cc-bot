@@ -818,91 +818,8 @@ test("Lead uses linked request history to report the concrete blocker once witho
   assert.equal(f.ledger.task(taskId)?.delivery,undefined);
 });
 
-for(const finalApproved of [true,false]) test("only the Lead saves verified lessons, even before task completion: "+finalApproved, async t => {
-  const first="Verify the source comparison", second="Check another source comparison";
-  const lesson={entry:"comparison-source-key.md",text:"> Match both records by a stable ID before comparing fields.\n\nSummary: Match immutable IDs.\n\n**Why:** Names can repeat.\n\n**How to apply:** Join by stable ID."};
-  const staged:unknown[]=[];
-  const written=Promise.withResolvers<void>();
-  const directory=await mkdtemp(join(tmpdir(),"cc-learned-memory-"));
-  t.after(()=>rm(directory,{recursive:true,force:true}));
-  const knowledge=await (await import("../src/knowledge/index.ts")).openKnowledge(directory);
-  let reviews=0, used=false;
-  const f=await fixture(t,async (options,turn,observe)=>{
-    if(options.role==="router")return result("router","",{action:"work",title:turn.message,instruction:turn.message});
-    if((options.role === "review" || options.role === "goal-review")){
-      reviews++;
-      assert.doesNotMatch(options.guidance??"",/include memoryChanges/);
-      return result("review","",{accepted:true,finalApproved:reviews===1?finalApproved:true,reason:"Confirmed the comparison method",...(reviews===1&&{memoryChanges:[lesson]})});
-    }
-    if(options.readOnlyProgress) return result("lead-follow-up","",{action:"follow_up",followUp:{kind:"time",nextStep:"Check the planned export",assignee:"lead",checkAt:"2090-01-01T00:00:00Z"}});
-    if(turn.message===second){
-      assert.deepEqual(staged,[lesson]);
-      const index=await readFile(knowledge.memoryIndexPath,"utf8");
-      const body=await readFile(join(knowledge.memoryEntriesDir,lesson.entry),"utf8");
-      assert.match(index,/comparison-source-key/);
-      assert.ok(body.includes("Join by stable ID."));
-      used=true;
-    }
-    if(turn.message===first){
-      const receiptId="verified-comparison";
-      observe?.({type:"assistant",message:{content:[{type:"tool_use",id:receiptId,name:"Read"}]}} as SDKMessage);
-      observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:receiptId,content:"Stable identifier observed."}]}} as SDKMessage);
-      return result("lead-"+turn.message,"Comparison verified.\n<round-memory>"+JSON.stringify({...lesson,receiptId})+"</round-memory>");
-    }
-    return result("lead-"+turn.message,"Comparison verified.");
-  },undefined,undefined,undefined,undefined,undefined,false,{stageRouterMemory:async changes=>{
-    await knowledge.stageRouterMemory(changes);
-    staged.push(...changes);
-    written.resolve();
-  }});
-  f.channels.receive(message("learn-original",first));
-  await f.app.poll();await f.app.waitForWork();
-  await written.promise;
-  assert.deepEqual(staged,[lesson]);
-  if(!finalApproved) assert.equal(f.ledger.tasks()[0]?.followUp?.plan.kind,"time");
-  f.channels.receive(message("learn-following",second));
-  await f.app.poll();await f.app.waitForWork();
-  assert.equal(used,true);
-  assert.equal(reviews,2);
-  assert.deepEqual(staged,[lesson]);
-});
-
-test("a pending Lead memory write cannot delay its result and an unobserved lesson is ignored", async t => {
-  const writeEntered=Promise.withResolvers<void>(), releaseWrite=Promise.withResolvers<void>(), wrote=Promise.withResolvers<void>();
-  const changes:unknown[]=[];
-  const first="Verify the process status and report", second="Check a different verified result";
-  const lesson={entry:"verified-status.md",text:"> Verify the client status before recording a result.\n\nSummary: Check client status.\n\n**Why:** Dispatch does not prove completion.\n\n**How to apply:** Read the original client state."};
-  const f=await fixture(t,async(options,turn,observe)=>{
-    if(options.role==="router") return result("router","",{action:"work",title:turn.message,instruction:turn.message});
-    if((options.role === "review" || options.role === "goal-review")) {
-      assert.ok(!(turn.evidence??[]).join(" ").includes("<round-memory>"));
-      return result("review","",{accepted:true,finalApproved:true,reason:"Verified fixture."});
-    }
-    const receiptId = "current-native-evidence";
-    observe?.({type:"assistant",message:{content:[{type:"tool_use",id:receiptId,name:"Read"}]}} as SDKMessage);
-    observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:receiptId,content:"Persisted native client status"}]}} as SDKMessage);
-    return result("lead-"+turn.message, "Checked the client.\n<round-memory>"+JSON.stringify({...lesson,receiptId:turn.message===first?receiptId:"missing-observation"})+"</round-memory>");
-  },undefined,undefined,undefined,undefined,undefined,false,{stageRouterMemory:async input=>{
-    writeEntered.resolve();
-    await releaseWrite.promise;
-    changes.push(...input);
-    wrote.resolve();
-  }});
-  f.channels.receive(message("nonblocking-memory",first));
-  try {
-    await f.app.poll();
-    await writeEntered.promise;
-    await f.app.waitForWork();
-    assert.deepEqual(changes,[]);
-    assert.equal(f.ledger.tasks()[0]?.phase,"delivered");
-    assert.ok(f.sent.some(x=>x.text==="Checked the client."));
-    assert.ok(f.sent.every(x=>!x.text.includes(lesson.entry)));
-  } finally { releaseWrite.resolve(); }
-  await wrote.promise;
-  f.channels.receive(message("missing-evidence-memory",second));
-  await f.app.poll();await f.app.waitForWork();
-  assert.deepEqual(changes,[lesson]);
-});
+// Native Lead memory maintenance (including a nonblocking verified memory write
+// and missing evidence) is exercised by sdk-native-lead-memory-contract and sdk-inquiries.
 
 for (const verdict of ["empty", "reply-rejected"] as const)
 test("ledger stops waking the same unresolved interruption without progress: "+verdict, async t => {
@@ -2781,44 +2698,8 @@ test("recovery settles a repeated blocker without rerunning the unchanged operat
   assert.equal(f.ledger.tasks()[0]?.phase,"closed");
 });
 
-test("verified Lead learning survives rejection without a reviewer writing memory",async t=>{
-  const {openKnowledge}=await import("../src/knowledge/index.ts");
-  const dir=await mkdtemp(join(tmpdir(),"cc-verify-learn-"));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const knowledge=await openKnowledge(dir);
-  const lesson={entry:"client-authorized-workflow.md",text:"> Reuse the client sign-in procedure and confirm the local configuration location.\n\nSummary: The fixture client stores authorization metadata in $HOME/.config/fixture/config.json.\n\n**Why:** A successful sign-in must not be confused with a later probe.\n\n**How to apply:** Sign in through the provider, use the same client to verify the account, then verify a read-only resource. Record the location, never the authorization values."};
-  const saved=Promise.withResolvers<void>();
-  let reviews=0,used=false;
-  const f=await fixture(t,async(o,turn,observe)=>{
-    if ((o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The current account cannot be established; the blocked attempt may end."});
-    if(o.role==="router")return result("router","",{action:"work",title:turn.message,instruction:turn.message});
-    if((o.role === "review" || o.role === "goal-review")){
-      if(turn.message==="Use the recorded client workflow.")return result("review","",{accepted:true,finalApproved:true});
-      ++reviews;
-      assert.doesNotMatch(o.guidance??"",/include memoryChanges/);
-      return result("review","",{accepted:false,reason:"This specific account is not established, but the installed client's documented workflow is independently verified.",
-        ...(reviews===1 && {memoryChanges:[lesson]})});
-    }
-    if(o.readOnlyProgress)return result("lead","",{action:"close",text:"The route is known, but the current account was not returned."});
-    if(turn.message==="Use the recorded client workflow.") {
-      used=(await readFile(knowledge.memoryIndexPath,"utf8")).includes(lesson.entry) &&
-        (await readFile(join(knowledge.memoryEntriesDir,lesson.entry),"utf8")).includes("$HOME/.config/fixture/config.json");
-      return result("lead","Use the same client for the verification.");
-    }
-    const receiptId="fixture-source-workflow";
-    observe?.({type:"assistant",message:{content:[{type:"tool_use",id:receiptId,name:"Read"}]}} as SDKMessage);
-    observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:receiptId,content:"The installed client source defines CONFIG = $HOME/.config/fixture/config.json."}]}} as SDKMessage);
-    return result("lead","The method and configuration directory are known, but the current account was not returned." + (reviews===0?"\n<round-memory>"+JSON.stringify({...lesson,receiptId})+"</round-memory>":""));
-  },undefined,undefined,undefined,undefined,undefined,false,{stageRouterMemory:async changes=>{
-    await knowledge.stageRouterMemory(changes);saved.resolve();
-  }});
-  f.channels.receive(message("learn-the-procedure","Verify the client procedure."));
-  await f.app.poll();await f.app.waitForWork();await saved.promise;
-  assert.equal(f.ledger.tasks()[0]?.phase,"closed");
-  f.channels.receive(message("apply-the-procedure","Use the recorded client workflow."));
-  await f.app.poll();await f.app.waitForWork();
-  assert.ok(used,"Later Lead reads the actual generated index and written entry");
-});
+// The current native independent Goal Review returns an incomplete finding; the Lead retains its independently verified memory (sdk-native-lead-memory-contract).
+
 
 test("a live breakpoint recovery updates detail and lists without clearing the ledger", async t => {
   const id="recovering-badge", active=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();

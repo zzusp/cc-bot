@@ -8,12 +8,13 @@ import test from "node:test";
 
 import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 
-for (const [kind,reviewAvailable] of [["named-progress",true],["quoted-local-outside-shortlist",true],["quoted-foreign-outside-shortlist",true],["progress",true],["progress",false],["task-message",true],["verification",true],["native-verification",true],["native-verification",false],["wrong-task-reply",true],["changed-reply",true],["changed-address",true],["authorized-address",true]] as const)
+for (const [kind,reviewAvailable] of [["named-progress",true],["quoted-local-outside-shortlist",true],["quoted-foreign-outside-shortlist",true],["progress",true],["progress",false],["task-message",true],["verification",true],["native-verification",true],["native-verification",false],["native-verification-pending-memory",true],["native-verification-unobserved",true],["wrong-task-reply",true],["changed-reply",true],["changed-address",true],["authorized-address",true]] as const)
 test("native inquiry replies directly from the original Lead turn: " + kind + (reviewAvailable ? " (review available but unused)" : " (review unavailable)"), {timeout:45000}, async t => {
-  let question=kind==="named-progress"?"请按「Fixture sign-in」任务记录，说下当时的结果。":kind==="native-verification"?"核实的结果呢":"Did the fixture sign in?", draft="The previous attempt signed in; the current account was not checked.", approved=draft;
+  const nativeVerification=kind.startsWith("native-verification"), pendingMemory=kind==="native-verification-pending-memory", unobservedMemory=kind==="native-verification-unobserved";
+  let question=kind==="named-progress"?"请按「Fixture sign-in」任务记录，说下当时的结果。":nativeVerification?"核实的结果呢":"Did the fixture sign in?", draft="The previous attempt signed in; the current account was not checked.", approved=draft;
   const offRoom=kind==="quoted-foreign-outside-shortlist", shortList=kind==="quoted-local-outside-shortlist"||offRoom;
-  const verification=kind==="verification"||kind==="native-verification"||shortList;
-  const inlineVerification=kind==="native-verification"||kind==="named-progress";
+  const verification=kind==="verification"||nativeVerification||shortList;
+  const inlineVerification=nativeVerification||kind==="named-progress";
   let inlineCalls=0, publicationTurns=0, inquiryNumber=1;
   const deliverable=!offRoom && kind!=="wrong-task-reply" && kind!=="changed-address";
   const handoffText=kind==="changed-reply"?"Lead revised the reply before dispatch.":approved;
@@ -53,7 +54,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
       if(verification&&last.includes("fixture-current-status")) sawFreshEvidence=true;
       if(all.includes(sendId)){
         if(kind==="task-message")return {type:"tool_use",id:"toolu_native_task_reply",name:"StructuredOutput",input:{kind:"status",action:"observe"}};
-        return {type:"text",text:kind==="native-verification"?approved+"\n<round-memory>"+JSON.stringify({...lesson,receiptId:checkId})+"</round-memory>":approved};
+        return {type:"text",text:nativeVerification?approved+"\n<round-memory>"+JSON.stringify({...lesson,receiptId:unobservedMemory?"missing-native-evidence":checkId})+"</round-memory>":approved};
       }
       assert.ok(all.includes(question),"Lead receives the original question with the direct ChannelGateway tool");
       sawDispatch=true;
@@ -83,7 +84,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
   const sent:{text:string;replyTo?:string;conversationId?:string}[]=[];
-  const dingTalk=kind==="native-verification" || shortList ? new DingTalkChannel({selfSenderId:"cc",transport:{
+  const dingTalk=nativeVerification || shortList ? new DingTalkChannel({selfSenderId:"cc",transport:{
     async run(args){
       assert.ok(args.includes("+messages-reply"));
       const targetFlag = shortList ? "--chat-id" : "--group";
@@ -98,7 +99,8 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
   }}]});
   const {openKnowledge}=await import("../src/knowledge/index.ts");
   const knowledge=await openKnowledge(f.dataDir);
-  const savedMemory=Promise.withResolvers<void>();
+  const savedMemory=Promise.withResolvers<void>(), releaseMemory=Promise.withResolvers<void>();
+  let stageCalls=0;
   let reviewStarts=0;
   const app=new CCApplication({...f,channels,ledger,resources:async role=>{
     if(role==="review") {
@@ -106,6 +108,8 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
       if (!reviewAvailable) throw new Error("Content reviewer unavailable in this scenario");
     }
     return {sdk:undefined};  },stageRouterMemory:async changes=>{
+    stageCalls++;
+    if(pendingMemory)await releaseMemory.promise;
     await knowledge.stageRouterMemory(changes);
     savedMemory.resolve();
   }});
@@ -157,8 +161,16 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
     assert.equal(ledger.task("native-progress-original")?.phase,verification?"closed":"queued");
     if(shortList) {assert.equal(ledger.tasks().length,10);assert.ok(app.snapshot().events?.some(e=>e.kind==="lead.input.received"&&e.taskId==="native-progress-original"));}
     if(verification)assert.ok(sawFreshEvidence,"a native read was actually completed before drafting");
-    if(kind==="native-verification") {
-
+    if(nativeVerification && unobservedMemory) {
+      assert.equal(stageCalls,0,"an unobserved lesson is not a durable fact");
+      await assert.rejects(readFile(join(knowledge.memoryEntriesDir,"fixture-cli.md"),"utf8"),{code:"ENOENT"});
+    } else if(nativeVerification) {
+      if(pendingMemory){
+        assert.equal(stageCalls,1,"the real verification requested the memory write");
+        assert.equal(sent.length,1,"an outstanding memory write did not hold the actual channel receipt");
+        await assert.rejects(readFile(join(knowledge.memoryEntriesDir,"fixture-cli.md"),"utf8"),{code:"ENOENT"});
+        releaseMemory.resolve();
+      }
       let timer:ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([savedMemory.promise,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Lead memory was not saved")),3000);})]);
@@ -188,7 +200,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
       assert.ok(Date.parse(leadObserved.at)-Date.parse(leadAccepted.at)>=(verification?70:0),"Lead input timing excludes delayed first model response");
       assert.ok(Date.parse(leadResponse.at)>=Date.parse(leadObserved.at));
       assert.ok(!events.some(x=>x.role==="review"),"ordinary inquiry starts no Review");
-      if(kind==="native-verification") {
+      if(nativeVerification) {
       for (const [number,sender] of [[2,"owner"],[3,"another-requester"]] as const){
         inquiryNumber=number;
         question="Verification follow-up "+number+"?";
@@ -212,7 +224,7 @@ test("native inquiry replies directly from the original Lead turn: " + kind + (r
       }
     }
     assert.ok(!f.requests.some(r=>JSON.stringify(r.messages).includes("Speak directly to your teammate from this original session.")));
-  } finally {await app.close();store.close();ledger.close();}
+  } finally {releaseMemory.resolve();await app.close();store.close();ledger.close();}
 });
 
 test("Router commits intake once even when cold Lead startup fails", {timeout:65000}, async t=>{
