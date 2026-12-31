@@ -2037,7 +2037,7 @@ export class CCApplication {
         task.phase !== "running" || task.candidateEventId !== workEventId || task.work?.eventId !== workEventId ||
         task.followUp || task.settlement?.decision && task.settlement.decision.kind !== "complete" ||
         !deliveryFulfillsRequest(task, receipt)) return false;
-    if (goalReviewed(task, workEventId)) {
+    if (task.settlement?.decision?.kind === "complete" || goalReviewed(task, workEventId)) {
       this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
       return true;
     }
@@ -4574,8 +4574,12 @@ export class CCApplication {
         if (directFinal?.correction) candidate.correction = directFinal.correction;
         candidate.artifact??=directFinal?.artifact;
         const route = effectiveDeliveryTarget?.conversationId ?? directFinal?.route ?? replySelection;
-        const destination = route ? (this.#destination(active,route) ?? this.#leadDestination(active,route)) : undefined;
-        const quotedMessageId = directFinal?.replyTo ?? effectiveDeliveryTarget?.replyTo?.messageId;
+        // Bind the result to the exact source used by the actual final send, not
+        // a fresh conversation anchor (which can already be our own message).
+        const finalReceipt = directFinal && this.ledger.receipt(workEventId + ":delivery");
+        const sentSource = finalReceipt && this.channels.store.message(finalReceipt.source.channel,finalReceipt.source.conversationId,finalReceipt.source.messageId,true);
+        const destination = finalReceipt && sentSource ? {source:finalReceipt.source,sequence:sentSource.sequence} : route ? (this.#destination(active,route) ?? this.#leadDestination(active,route)) : undefined;
+        const quotedMessageId = finalReceipt?.source.messageId ?? directFinal?.replyTo ?? effectiveDeliveryTarget?.replyTo?.messageId;
         const quotedEntry = destination && quotedMessageId
           ? this.channels.store.message(destination.source.channel, destination.source.conversationId, quotedMessageId, true)
           : undefined;
@@ -4846,6 +4850,10 @@ export class CCApplication {
             // watchdog.
             await this.#settleLead(task.id, workEventId);
             return;
+          }
+          if (settlementDecision?.kind === "complete") {
+            const confirmed = this.ledger.finalReceiptsForWork(workEventId).find(receipt=>receipt.outcome==="sent" && deliveryFulfillsRequest(recorded,receipt));
+            if (confirmed) { this.ledger.finishGoalReviewedDelivery(task.id,workEventId,confirmed.id); return; }
           }
           const goalOnlyResult = candidateForDelivery && !recorded.review && !recorded.work?.operation?.authorization;
           if (goalOnlyResult) {
@@ -5854,7 +5862,7 @@ export class CCApplication {
                 typeof route!=="string" || !route.trim() || reply.taskId!==undefined && reply.taskId!==nativeIntent.taskId)
               return failure("The handoff needs text, a destination and the current task.");
             const {text}=reply;
-            const target=reply.deliveryTarget;
+            const target=reply.deliveryTarget && typeof reply.deliveryTarget === "object" ? reply.deliveryTarget : undefined;
             if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && reply.disposition?.action!=="assist")
               return failure("An official confirmation belongs to the private assistance operation, not an ordinary reply.");
             // The sender owns the actual native text. The host reads bound fields for delivery.

@@ -749,3 +749,18 @@ test("a Goal Reviewed final result settles its exact selected cross-conversation
   assert.deepEqual(delivered.sources,[source],"a destination is not a new task origin");
   assert.equal(ledger.receipt(sent.id)?.messageId,"actual-provider-message");
 });
+
+test("direct final receipt survives legacy result anchor advancing to its own outgoing message", t=>{
+  const ledger=new TaskLedger(":memory:"); t.after(()=>ledger.close());
+  const target={channel:"another-channel",conversationId:"private-recipient",messageId:"inbound-anchor"};
+  ledger.createTask({id:"echo-anchor",title:"Direct completion",source});
+  ledger.record("echo-anchor",{kind:"start",roundId:"round"});
+  ledger.record("echo-anchor",{kind:"link-session",role:"work",sessionId:"lead"});
+  ledger.recordReceipt({id:"round:delivery",taskId:"echo-anchor",source:target,final:true,workEventId:"round",outcome:"sent",messageId:"outgoing-id"},true);
+  ledger.record("echo-anchor",{kind:"work-complete",id:"round",sessionId:"lead",result:"Done",resultRequest:{source:{...target,messageId:"outgoing-id"},sequence:2}});
+  ledger.leadResult("echo-anchor","round",0,"complete",{decision:{kind:"complete",reason:"Confirmed send"}});
+  ledger.finishGoalReviewedDelivery("echo-anchor","round","round:delivery");
+  assert.equal(ledger.task("echo-anchor")?.phase,"delivered");
+  assert.equal(ledger.task("echo-anchor")?.delivery?.receiptId,"round:delivery");
+  assert.equal(ledger.task("echo-anchor")?.review,undefined);
+});

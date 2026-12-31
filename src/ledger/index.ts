@@ -1354,7 +1354,8 @@ export class TaskLedger {
     // when the original request came from another conversation.
     const destinations = purpose === "reply" && task.work?.resultRequest ? [task.work.resultRequest.source] : task.sources;
     if (!receipt || receipt.taskId !== task.id || receipt.purpose !== purpose || receipt.outcome !== "sent" ||
-      !destinations.some(source => sameSource(source, receipt.source))) {
+      !destinations.some(source => sameSource(source, receipt.source)) &&
+      !(purpose === "reply" && receipt.final && receipt.workEventId === task.work?.eventId && deliveryFulfillsRequest(task, receipt))) {
       throw new Error("No confirmed " + purpose + " receipt for this task and source");
     }
     return receipt;

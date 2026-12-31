@@ -158,8 +158,11 @@ export interface Receipt {
 }
 
 export const deliveryFulfillsRequest = (task: Task, receipt: Receipt): boolean =>
-  (!task.work?.resultRequest || (["channel", "conversationId", "messageId"] as const).every(key =>
-    task.work!.resultRequest!.source[key] === receipt.source[key])) &&
+  (!task.work?.resultRequest || (task.work.resultRequest.source.channel === receipt.source.channel &&
+    task.work.resultRequest.source.conversationId === receipt.source.conversationId &&
+    (task.work.resultRequest.source.messageId === receipt.source.messageId ||
+      // Older direct sends could re-read the newly emitted own message as their anchor.
+      receipt.final === true && receipt.workEventId === task.work.eventId && task.work.resultRequest.source.messageId === receipt.messageId))) &&
   (!task.review || task.review.requirementEventId === task.requirementEventId) &&
   (!task.resultDelivery || (task.resultDelivery.kind === "artifact") === receipt.fileAttached);
 

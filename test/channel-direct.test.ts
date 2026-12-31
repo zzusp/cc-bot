@@ -34,6 +34,7 @@ test("Lead's direct ChannelGateway tool returns the provider receipt without Rou
     assert.equal(observed,true,JSON.stringify({sent,tasks:ledger.tasks(),events:app.snapshot().events.filter(e=>e.state==="failed")}));
     assert.deepEqual(sent.filter(x=>[ordinary,final].includes(x)),[ordinary,final]);
     assert.ok(ledger.tasks()[0]?.work);
+    assert.equal(ledger.tasks()[0]?.phase,"delivered");
     assert.ok(statusCalls>=1,"accepted provider operation was checked directly before Lead settlement");
     assert.ok(!app.snapshot().events.some(e=>e.kind==="router.delivery.received" || e.kind==="router.intent.queued"));
   }finally{await app.close();ledger.close();store.close();}
