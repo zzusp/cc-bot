@@ -1307,7 +1307,7 @@ export class TaskLedger {
       }
       case "close":
       case "cancel":
-        if (task.settlement?.state === "open") {
+        if (task.settlement && (task.settlement.state === "open" || event.kind === "close" && task.settlement.decision?.kind === "close")) {
           task.settlement = { ...task.settlement, state: "passed" };
           delete task.settlement.claimed;
         }

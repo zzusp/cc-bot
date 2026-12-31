@@ -4112,36 +4112,25 @@ export class CCApplication {
   }
 
   async #applyLeadClose(task:Task) {
-    const s=task.settlement;
-    const decision = s?.decision;
-    if (!s || !decision || task.phase!=="running" || task.requirementEventId!==s.requirement ||
-        task.interruption || task.followUp && task.followUp.eventId===s.waitEventId) return;
-    const completesWithoutOutwardDelivery = decision.kind === "complete" &&
-      !task.work?.resultRequest && !task.resultDelivery;
-    if (decision.kind!=="close" && decision.kind!=="quiet_close" && !completesWithoutOutwardDelivery) return;
-    const final=this.ledger.receipt(s.roundId+":delivery");
-    const report=this.ledger.receipt(s.roundId+":round-outcome");
+    const s=task.settlement, decision=s?.decision;
+    if (!s || !decision || task.phase!=="running" || task.requirementEventId!==s.requirement || task.followUp && task.followUp.eventId===s.waitEventId) return;
+    const final=this.ledger.receipt(s.roundId+":delivery"), report=this.ledger.receipt(s.roundId+":round-outcome");
     const receipt=final ?? report;
-    // The inbound source alone is not an outward result destination. Only wait
-    // for a final receipt when Work explicitly selected a result route.
-    const needsFinal=!!final || !!task.review?.finalApproved && !!task.work?.resultRequest &&
-      !this.channels.usesPlatformReplies(task.work.resultRequest.source.channel);
-    if ((!decision.waiting && needsFinal && !final) || receipt && receipt.outcome!=="sent") return;
-    const waiting=decision.waiting ? s.checkedFollowUp : undefined;
-    if (decision.scope === "round") {
-      // A Lead close is a task decision, not an internal round state.  Keep
-      // no round-close marker that can leave the task card running or make
-      // recovery depend on another hidden round transition.
-      this.ledger.record(task.id,{kind:"close",reason:decision.reason,...(waiting && {waiting})});
+    if (decision.kind==="close" || decision.kind==="quiet_close") {
+      // Closing is the owner's explicit decision, not an assertion that an
+      // attempted delivery succeeded. Keep only an actual confirmed receipt.
+      const waiting=decision.waiting ? s.checkedFollowUp : undefined;
+      this.ledger.record(task.id,{kind:"close",reason:decision.reason,...(receipt?.outcome === "sent" && receipt.messageId && {reportReceiptId:receipt.id}),...(waiting && {waiting})});
       this.#continueAutonomousSchedule(this.ledger.task(task.id) ?? task);
       return;
     }
-    if (receipt?.outcome === "sent" && deliveryFulfillsRequest(task, receipt)) {
-      this.ledger.finishGoalReviewedDelivery(task.id, s.roundId, receipt.id);
-      this.#continueAutonomousSchedule(task);
+    if (decision.kind!=="complete" || task.work?.resultRequest || task.resultDelivery || task.interruption) return;
+    if (final) {
+      if (final.outcome === "sent" && deliveryFulfillsRequest(task,final)) this.ledger.finishGoalReviewedDelivery(task.id,s.roundId,final.id);
       return;
     }
-    this.ledger.record(task.id,{kind:"close",reason:decision.reason,reportReceiptId:receipt?.id,...(waiting && {waiting})});
+    if (receipt && receipt.outcome!=="sent") return;
+    this.ledger.record(task.id,{kind:"close",reason:decision.reason,reportReceiptId:receipt?.id});
     this.#continueAutonomousSchedule(this.ledger.task(task.id) ?? task);
   }
 
@@ -5929,7 +5918,7 @@ export class CCApplication {
           else await this.#observeReply(recorded,receipt);
         }
         const state=receipt?.state === "sent" && receipt.messageId ? "sent" : receipt?.state === "sent" ? "unknown" : receipt?.state ?? (recorded?.outcome === "failed" || outcome ? "failed" : "unknown");
-        return {content:[{type:"text" as const,text:JSON.stringify({state,receiptId:receipt?.id ?? recorded?.id,messageId:receipt?.messageId ?? recorded?.messageId,reason:receipt?.reason ?? outcome})}]};
+        return {content:[{type:"text" as const,text:JSON.stringify({state,receiptId:receipt?.id ?? recorded?.id,messageId:receipt?.messageId ?? recorded?.messageId,reason:state === "sent" ? undefined : receipt?.reason ?? outcome})}]};
       })]}) : undefined;
       const askedRouter = new Set<string>();
       let leadRunner: ReturnType<typeof openRoleRunner> | undefined;

@@ -781,3 +781,16 @@ test("Legacy Work alias cannot reject the actual current Lead result", t=>{
   assert.equal(ledger.task("lead-owner")?.sessions.lead,"current-lead");
   assert.equal(ledger.task("lead-owner")?.sessions.work,"current-lead");
 });
+
+test("recorded Lead close still ends the task after legacy settlement exhaustion", t=>{
+  const ledger=new TaskLedger(":memory:");t.after(()=>ledger.close());
+  ledger.createTask({id:"lead-close",title:"Close from Lead decision",source});
+  ledger.record("lead-close",{kind:"start",roundId:"round"});
+  ledger.record("lead-close",{kind:"link-session",role:"lead",sessionId:"lead"});
+  ledger.leadResult("lead-close","round",0,"close",{decision:{kind:"close",reason:"No more work requested"}});
+  const s=ledger.task("lead-close")!.settlement!;
+  ledger.record("lead-close",{kind:"settlement",value:{...s,state:"exhausted"}});
+  ledger.record("lead-close",{kind:"close",reason:s.decision!.reason});
+  assert.equal(ledger.task("lead-close")?.phase,"closed");
+  assert.equal(ledger.task("lead-close")?.settlement?.state,"passed");
+});
