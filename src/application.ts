@@ -5655,7 +5655,7 @@ export class CCApplication {
 
   #prepareDispatchIntent(taskId: string, workEventId: string, traceId?: string, reference = "lead-dispatch:" + randomUUID(),
     deliver?: (approval: NativeAssistanceHandoff | NativeReport, operation: string) => Promise<NativeDispatchOutcome>) {
-    const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean}>();
+    const packets = new Map<string, {accepted:ReturnType<typeof Promise.withResolvers<void>>; processed:ReturnType<typeof Promise.withResolvers<NativeDispatchOutcome>>; dispatch:NativeDispatch; sent:boolean; handled:boolean; approval?:NativeAssistanceHandoff | NativeReport}>();
     const deliveries: Promise<void>[] = [], finalDeliveries: (()=>Promise<void>)[] = [];
     let received=false, finalReceived=false, assistanceReceived:boolean | undefined, reports=0, requests=0;
     let receivingRouter: ReturnType<typeof openRoleRunner>|undefined;
@@ -5671,30 +5671,39 @@ export class CCApplication {
         const final=approval && "route" in approval && approval.final;
         const operation=workEventId+(assistance ? (requests++===0 ? ":assistance" : ":assistance:"+id([text])) : !approval || final ? ":delivery" :
           reports++ === 0 ? ":round-outcome" : ":round-outcome:"+id([text]));
-        const packet={accepted,processed,sent:false,dispatch:{operation,channelDelivery:!!approval && !!deliver,processed:processed.promise,submitted:()=>{
+        const packet={accepted,processed,sent:false,handled:false,approval,dispatch:{operation,channelDelivery:!!approval && !!deliver,processed:processed.promise,submitted:()=>{
           packet.sent=true;
-          if (final) target.finalReport=approval as NativeReport;
-          if (assistance) target.assistance={...approval as NativeAssistanceHandoff,receiptId:operation};
+          // A successful Lead -> Router handoff must wake the Router send path
+          // immediately. Do not wait for the resident SDK session to consume a
+          // separate peer-inbox turn: that turn can be idle while the task is
+          // waiting for the channel receipt.
+          void processPacket(packet);
         }}};
         packets.set(text,packet);
+        const processPacket = async (current: typeof packet) => {
+          if (current.handled) return;
+          current.handled = true;
+          received=true;
+          if (operation === workEventId + ":delivery") finalReceived=true;
+          if (assistance) { assistanceReceived=true; target.assistance={...current.approval as NativeAssistanceHandoff,receiptId:operation}; }
+          if (final) target.finalReport=current.approval as NativeReport;
+          this.#event("router.delivery.received","Router accepted the Lead handoff and is sending through ChannelGateway","router",
+            taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
+          if (current.approval && deliver) {
+            try {
+              await deliver(current.approval,operation);
+              current.processed.resolve();
+            } catch (error) {
+              this.#event(assistance ? "channel.assistance" : "channel.reply", "Router could not complete the handoff", "router",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
+              current.processed.resolve(error instanceof RoleRunError ? error.code : "handoff-delivery-failed");
+            }
+          } else current.processed.resolve();
+          current.accepted.resolve();
+        };
         this.#routerPeers.set(text,()=>{
           this.#routerPeers.delete(text);
           packet.sent=true;
-          received=true;
-          if (operation === workEventId + ":delivery") finalReceived=true;
-          if (assistance) { assistanceReceived=true; target.assistance={...approval as NativeAssistanceHandoff,receiptId:operation}; }
-          if (final) target.finalReport=approval as NativeReport;
-          this.#event("router.delivery.received","Resident Router received the original Lead's outward message","router",
-            taskId,undefined,{id:"lead-to-router:"+operation,state:"completed",traceId});
-          if (approval && deliver) {
-            const send=()=>deliver(approval,operation).then(processed.resolve,error=>{
-              this.#event(assistance ? "channel.assistance" : "channel.reply", "Router could not complete the handoff", "router",taskId,undefined,{id:operation+":error",traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-delivery-failed"});
-              processed.resolve(error instanceof RoleRunError ? error.code : "handoff-delivery-failed");
-            });
-            if (final) finalDeliveries.push(send);
-            else deliveries.push(send());
-          } else processed.resolve();
-          accepted.resolve();
+          void processPacket(packet);
         });
         return packet.dispatch;
       }};
