@@ -314,7 +314,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
   };
   const operator = options.env?.CC_BOT_CONSOLE_OPERATOR || "Operator";
   const taskAt = (id: string) => ledger.task(decodeURIComponent(id)) ?? webError(404, "TASK_NOT_FOUND");
-  const contexts = async (scope: "router" | "work", task?: Task) => {
+  const contexts = async (scope: "router" | "lead", task?: Task) => {
     const live = projectContextWindow(history.contextEvents(scope, task?.id), task && !task.sessions.lead ? "task-not-started" : undefined,
       (modelSettings?.forRole(scope).env ?? options.env ?? process.env).CLAUDE_CODE_AUTO_COMPACT_WINDOW);
     const sessionId = task?.sessions.lead;
@@ -373,7 +373,7 @@ export function createWebAPI({ app, channels, ledger, knowledge, history, option
       const task = taskAt(taskRow[1]!);
       switch (taskRow[2]) {
         case undefined: return ok(project(task, history.leadExecutionMilliseconds(task.id)));
-        case "context-window": return ok(await contexts("work", task));
+        case "context-window": return ok(await contexts("lead", task));
         case "learning": return ok({ status: "unavailable", reason: "CC_SDK_LEARNING_PROVENANCE_UNAVAILABLE", reviews: null, changes: null });
         case "session": return ok(await session(task));
         case "record": {

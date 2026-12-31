@@ -91,16 +91,16 @@ test("native SDK attaches an API failure to its one terminal result", { timeout:
   assert.ok(results[0]?.failure?.code, "SDK StopFailure attached its real API error category");
 });
 
-test("Work retains one explicit SDK denial without keeping its arguments", { timeout: 25000 }, async t => {
+test("Lead retains one explicit SDK denial without keeping its arguments", { timeout: 25000 }, async t => {
   const f = await fixture(t, (_, n) => n === 1
     ? { type: "tool_use", name: "Bash", id: "toolu_permission_fixture", input: { command: "node -e \"process.stdout.write('harmless_fixture')\"" } }
     : { type: "text", text: "Exit fixture." });
-  const work = openRoleRunner({ ...f, role: "work", hooks: {PreToolUse:[{matcher:"Bash", hooks:[async () => ({
+  const lead = openRoleRunner({ ...f, role: "lead", hooks: {PreToolUse:[{matcher:"Bash", hooks:[async () => ({
     hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"Explicit fixture denial"}
   })]}]} });
   try {
-    const result = await work.run({ objective: "Try the harmless fixture command.", message: "Permission fixture" });
+    const result = await lead.run({ objective: "Try the harmless fixture command.", message: "Permission fixture" });
     assert.deepEqual(result.permissionDenials, [{ tool: "Bash", count: 1 }]);
     assert.doesNotMatch(JSON.stringify(result.permissionDenials), /harmless_fixture|toolu_permission_fixture/);
-  } finally { await work.close(); }
+  } finally { await lead.close(); }
 });

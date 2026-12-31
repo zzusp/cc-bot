@@ -151,7 +151,7 @@ export class ConsoleHistory {
     return { events, nextCursor: rows.length > limit ? events.at(-1)?.id : undefined };
   }
 
-  contextEvents(role: "router" | "work", taskId?: string): ConsoleEvent[] {
+  contextEvents(role: "router" | "lead" | "work", taskId?: string): ConsoleEvent[] {
     const rows = taskId ? this.#contextTask.all(taskId, role) : this.#contextScope.all(role);
     const compact = taskId ? this.#compactTask.get(taskId, role) : this.#compactScope.get(role);
     if (compact) rows.push(compact);

@@ -9,7 +9,7 @@ test("completed task Lead reports real SDK context categories before its session
   const f=await fixture(t,()=>({type:"text",text:"Verified the fixture."}));
   let sampled: Promise<SDKControlGetContextUsageResponse> | undefined;
   let resultRecorded=false;
-  const result=await runRole({...f,role:"work"},{message:"Check the report.",objective:"Verify the fixture."},(event,readContext)=>{
+  const result=await runRole({...f,role:"lead"},{message:"Check the report.",objective:"Verify the fixture."},(event,readContext)=>{
     if(event.type==="result" && event.subtype==="success" && readContext) sampled=readContext();
   },undefined,()=>{resultRecorded=true;});
   assert.match(result.text,/Verified the fixture/);

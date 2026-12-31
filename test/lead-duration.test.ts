@@ -10,7 +10,7 @@ import { createWebAPI } from "../src/console/web-api.ts";
 
 const at = "2026-12-14T16:00:00.000Z";
 const event = (id: string, kind = "session.result", more: Partial<ConsoleEvent> = {}): ConsoleEvent =>
-  ({ id, kind, label: kind, taskId: "lead-task", role: "work", at, ...more });
+  ({ id, kind, label: kind, taskId: "lead-task", role: "lead", at, ...more });
 const turn = (id: string, timingMs: number, more: Partial<ConsoleEvent> = {}) =>
   event(id, "session.result", { leadExecution: true, timingSource: "sdk", timingMs, ...more });
 
@@ -24,6 +24,7 @@ test("task details report unique completed SDK execution measurements after even
     turn("second", 3_655, { state: "failed" }),
     turn("progress", 20_000, { leadExecution: false }),
     turn("control", 30_000, { role: "control" }),
+    turn("team", 35_000, { role: "work" }),
     turn("review", 40_000, { role: "review" }),
     turn("host", 50_000, { timingSource: "host" }),
     turn("other", 999, { taskId: "different-task" }),
@@ -63,7 +64,7 @@ test("older retained history is backfilled only for turns tied to a recorded Wor
     event("legacy-record", "work.recorded"),
     event("start-later-progress", "role.start"), turn("read-only-later", 500, { leadExecution: undefined }),
     event("start-other", "role.start", { taskId: "other" }), turn("other-result", 800, { leadExecution: undefined, taskId: "other" })
-  ]) insert.run(row.id, JSON.stringify(row));
+  ]) insert.run(row.id, JSON.stringify({...row, role:"work"}));
   old.close();
   const history = new ConsoleHistory(path);
   t.after(async () => { history.close(); await rm(dir, { recursive: true, force: true }); });

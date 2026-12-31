@@ -63,20 +63,20 @@ test("a task context window reads the latest saved Lead input after console hist
   const sessionId = "17b397d1-eda5-44ba-912c-e231f2fa678a";
   const foreignId = "17b397d1-eda5-44ba-912c-e231f2fa678b";
   const taskRows = new Map([
-    ["old", {id: "old", sessions: {work: sessionId}}],
-    ["missing", {id: "missing", sessions: {work: foreignId}}],
-    ["never-started", {id: "never-started", sessions: {work: undefined}}]
+    ["old", {id: "old", sessions: {lead: sessionId}}],
+    ["missing", {id: "missing", sessions: {lead: foreignId}}],
+    ["never-started", {id: "never-started", sessions: {lead: undefined}}]
   ]);
   const dir = join(dataDir, "claude", "projects", "fixture");
   await mkdir(dir, { recursive: true });
   const base = { id: "before-trim", at: "2026-12-14T01:00:00.000Z", kind: "session.context",
-    label: "SDK", role: "work" as const, taskId: "old",
+    label: "SDK", role: "lead" as const, taskId: "old",
     contextWindow: { compactId: "latest", estimatedTokens: 222, maxTokens: 1000, autoCompactEnabled: true,
       categories: [{ key: "messages", tokens: 222 }] } };
   history.append([base, ...Array.from({length: 2_000}, (_, i) => ({
     at: base.at, id: "other-" + i, role: "router" as const, kind: "tool.call", label: "Other"
   }))]);
-  assert.equal(history.contextEvents("work", "old").length, 0);
+  assert.equal(history.contextEvents("lead", "old").length, 0);
 
   const row = (id: string, timestamp: string, values: object, attrs: object = {}, model = "fixture") =>
     JSON.stringify({type: "assistant", sessionId, timestamp, ...attrs, message:{id,model,usage:values,content:[{type:"text",text:"never projected"}]}}) + "\n";
@@ -101,7 +101,8 @@ test("a task context window reads the latest saved Lead input after console hist
   assert.deepEqual(await get("/tasks/missing/context-window"), {status:"unavailable", reason:undefined, configuredSdkWindow:1000});
   assert.deepEqual(await get("/tasks/never-started/context-window"), {status:"unavailable", reason:"task-not-started", configuredSdkWindow:1000});
   assert.deepEqual(await get("/router/context-window"), {status:"unavailable", reason:undefined, configuredSdkWindow:1000});
-  history.append([{...base, id:"after-trim"}]);
+  history.append([{...base, id:"after-trim"},
+    {...base, id:"team-different-window", role:"work", contextWindow:{...base.contextWindow, estimatedTokens:999}}]);
   assert.deepEqual(await get("/tasks/old/context-window"), {
     status:"ready", basis:"sdk-session-estimate", tokens:222, configuredSdkWindow:1000, sdkWindow:1000,
     requestAt:base.at, categories:base.contextWindow.categories
