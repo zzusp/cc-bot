@@ -2583,13 +2583,26 @@ export class CCApplication {
     // The Lead interprets the new input; Router does not re-decide or refuse for it.
     const operationReply = !operatorTask && assistanceTask?.work?.operation?.authorization ? assistanceTask : undefined;
     const directLeadInput = operatorTask ?? operationReply;
-    if (directLeadInput) return this.#applyDecision(entry, candidates, {
-      action: "work", taskId: directLeadInput.id,
-      ...(operationReply && {operationGoal:"verified"}),
-      instruction: operationReply
-        ? "The person replied to the exact issued confirmation. Verify the existing operation if they confirmed; a reply is not proof of completion. Do not initiate a new operation without a new request."
-        : "Handle the latest operator message directly on this selected task. If it asks for action, act within the existing authorized scope. If it asks for information, answer without starting or repeating the operation."
-    }, workBatch);
+    if (directLeadInput) {
+      const decision: Decision = {
+        action: "work", taskId: directLeadInput.id,
+        ...(operationReply && {operationGoal:"verified"}),
+        instruction: operationReply
+          ? "The person replied to the exact issued confirmation. Verify the existing operation if they confirmed; a reply is not proof of completion. Do not initiate a new operation without a new request."
+          : "Handle the latest operator message directly on this selected task. If it asks for action, act within the existing authorized scope. If it asks for information, answer without starting or repeating the operation."
+      };
+      // The owner is already known. If it is live, deliver the input into that
+      // native turn instead of queueing a new execution behind its pending team.
+      if (!this.#options.run && this.#liveWork.has(directLeadInput.id)) {
+        this.channels.store.saveRouterDecision(entry.sequence, decision);
+        let deferred=false;
+        if (!await this.#dispatchLead(entry,candidates,decision,traceId,undefined,()=>{deferred=true;}) &&
+            !deferred && this.channels.store.currentControlSource(entry.sequence) && this.#available())
+          this.#recordSourceFailure([entry],new RoleRunError("peer-not-received"),"lead",directLeadInput.id);
+        return false;
+      }
+      return this.#applyDecision(entry,candidates,decision,workBatch);
+    }
     if (accountContinuation && this.#options.run) return this.#applyDecision(entry, candidates, {
       action: "work", taskId: accountContinuation.id, operationGoal: "verified",
       instruction: "Continue the identified authorization task. Check and prepare the service's official sign-in for this requester within the original task scope. Do not sign in for the user or treat written consent as a completed login. If the user must confirm, tell them the exact next step; verify the resulting session and access before claiming success. Do not send sign-in challenges or credentials to a group or to a different task origin. " + userAuthorizationGuide
