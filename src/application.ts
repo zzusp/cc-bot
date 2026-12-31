@@ -4054,15 +4054,16 @@ export class CCApplication {
   #workResultsRecovered = false;
   #deferredReviews = new Map<string, string>();
   readonly #deliveryFailureNotified = new Set<string>();
-  // A Lead can return a terminal decision before actually handing its final
-  // result to Router.  Give that exact Lead one direct recovery turn, but do
+  // A Lead can return a terminal decision before actually sending its final
+  // result through ChannelGateway. Give that exact Lead one recovery turn, but do
   // not keep creating identical sends on every settlement patrol.
   readonly #finalDeliveryRecoveryAttempts = new Set<string>();
 
   async #recoverUnsentFinalDelivery(task: Task, workEventId: string, traceId?: string): Promise<boolean> {
     const work = task.work;
     const key = task.id + ":" + workEventId;
-    if (!work?.resultRequest || !task.sessions.lead || this.#finalDeliveryRecoveryAttempts.has(key)) return false;
+    const request = work?.resultRequest?.source ?? task.resultDelivery?.source;
+    if (!work || !request || !task.sessions.lead || this.#finalDeliveryRecoveryAttempts.has(key)) return false;
     this.#finalDeliveryRecoveryAttempts.add(key);
     const dispatch = this.#prepareDispatchIntent(task.id, workEventId, traceId, undefined,
       async (approval, operation) => {
@@ -4096,7 +4097,7 @@ export class CCApplication {
           "Use the recorded result exactly once. Do not rerun tools, change the result, ask another session to verify it, or resend an existing channel message.",
           "Call mcp__channel_gateway__send with the final result and mark final:true. Return the settlement separately after the actual send result."
         ],
-        evidence:["Recorded final destination: " + JSON.stringify(work.resultRequest.deliveryTarget ?? work.resultRequest.source), "Recorded result: " + work.result]
+        evidence:["Recorded final delivery request: " + JSON.stringify(work.resultRequest?.deliveryTarget ?? request), "Recorded result: " + work.result]
       }, {
         taskId:task.id, traceId, resume:task.sessions.lead, readOnlyProgress:true, ledgerReminder:true,
         settlementRound:workEventId, schema:settlementSchema, dispatchIntent:dispatch.target,
@@ -4228,11 +4229,11 @@ export class CCApplication {
       }
       this.#applyLeadClose(task);
       const afterClose = this.ledger.task(taskId);
-      if (afterClose?.settlement?.decision?.kind === "complete" && afterClose.work?.resultRequest &&
+      if (afterClose?.settlement?.decision?.kind === "complete" && (afterClose.work?.resultRequest || afterClose.resultDelivery) &&
           !this.ledger.finalReceiptsForWork(round).some(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(afterClose, receipt))) {
         // Do not turn a missing final handoff into a generic Ledger notice.
         // Resume the same Lead once with a real dispatch intent so the result
-        // can reach Router and obtain the normal channel receipt.
+        // can reach ChannelGateway and obtain the normal channel receipt.
         await this.#recoverUnsentFinalDelivery(afterClose, round, "final-delivery-recovery:" + round);
         // Keep the missing handoff as the only outstanding fact.  A generic
         // Ledger notice would obscure the real problem and repeat the wrong
@@ -4926,6 +4927,12 @@ export class CCApplication {
           if (settlementDecision?.kind === "complete") {
             const confirmed = this.ledger.finalReceiptsForWork(workEventId).find(receipt=>receipt.outcome==="sent" && deliveryFulfillsRequest(recorded,receipt));
             if (confirmed) { this.ledger.finishGoalReviewedDelivery(task.id,workEventId,confirmed.id); return; }
+            if (!finalHandoff && (recorded.work?.resultRequest || recorded.resultDelivery)) {
+              // An explicit delivery request is known even before the Lead selects a send route.
+              // Continue the same saved result now instead of leaving an open settlement.
+              await this.#settleLead(task.id, workEventId);
+              return;
+            }
           }
           const goalOnlyResult = candidateForDelivery && !recorded.review && !recorded.work?.operation?.authorization;
           if (goalOnlyResult) {
