@@ -4302,6 +4302,14 @@ export class CCApplication {
       const s=task.settlement;
       if (!s || s.state!=="open" || task.phase!=="running" || task.followUp || task.interruption ||
           this.#inFlight.has(task.id)) continue;
+      const alreadySent = this.ledger.finalReceiptsForWork(s.roundId)
+        .find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(task, receipt));
+      if (alreadySent) {
+        // The channel receipt is authoritative even after a process restart.
+        // Close directly instead of replaying the Lead settlement turn.
+        this.ledger.finishGoalReviewedDelivery(task.id, s.roundId, alreadySent.id);
+        continue;
+      }
       const resultSource = task.work?.resultRequest?.source;
       const ordinarySent = resultSource && this.ledger.recentReceiptsInScope(task.id, resultSource)
         .find(receipt => receipt.outcome === "sent" && receipt.final !== true);
