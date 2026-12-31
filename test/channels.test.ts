@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { ChannelGateway, ChannelStore, DingTalkChannel, FeishuChannel } from "../src/channels/index.ts";
 import { startChannelLookup, queryChannelLookup } from "../src/channels/lookup.ts";
 import type { ChannelAdapter, DingTalkTransport, InboundMessage } from "../src/channels/index.ts";
@@ -506,6 +507,45 @@ test("an admitted inbound message is not handed to Router again until a restart 
     assert.equal(store.recoverUnfinishedHandoffs(), 1);
     assert.deepEqual(store.nextBatch(1).map(row => row.message.messageId), ["router-once"]);
   } finally { store.close(); }
+});
+
+test("restart preserves durable Control admission and acknowledges older deferred rows", async () => {
+  const path=await mkdtemp(join(tmpdir(),"cc-deferred-admission-"));
+  const db=join(path,"inbox.sqlite");let store=new ChannelStore(db);
+  try {
+    store.receive(msg("deferred"));const first=store.nextBatch(1)[0]!;
+    store.deferControl(first.sequence,{instruction:"Check the fixture",candidates:[]});
+    store.saveControlResult(first.sequence,{text:"Verified evidence",at:new Date().toISOString()});
+    assert.equal(store.recoverUnfinishedHandoffs(),0);
+    assert.equal(store.pendingControl(1,[])[0]?.entry.handedOffAt,first.handedOffAt);
+    assert.deepEqual(store.nextBatch(1),[]);
+    store.acknowledge([first.sequence]);assert.equal(store.pendingCount(),0);
+    // An earlier release cleared the admission timestamp on persisted lookups.
+    // The durable lookup is already proof of handoff; no new routing is needed.
+    store.receive(msg("legacy-deferred"));const legacy=store.nextBatch(1)[0]!;
+    store.deferControl(legacy.sequence,{instruction:"Check existing evidence",candidates:[]});
+    store.saveControlResult(legacy.sequence,{text:"Saved result",at:new Date().toISOString()});
+    store.close();const old=new DatabaseSync(db);
+    try{old.prepare("UPDATE channel_inbox SET handed_off_at=NULL WHERE sequence=?").run(legacy.sequence);}finally{old.close();}
+    store=new ChannelStore(db);assert.deepEqual(store.nextBatch(1),[]);
+    assert.equal(store.pendingControl(1,[])[0]?.result?.text,"Saved result");
+    store.acknowledge([legacy.sequence]);assert.equal(store.pendingCount(),0);
+    assert.equal(store.pendingControl(1,[]).length,0);
+  }finally{store.close();await rm(path,{recursive:true,force:true});}
+});
+
+test("explicit recovery re-admits the selected failed task source only once",()=>{
+  const store=new ChannelStore(":memory:");
+  try{
+    store.receive(msg("failed-task"));const first=store.nextBatch(1)[0]!;
+    store.recordFailure([first.sequence],"failed",undefined,"original-task");
+    assert.deepEqual(store.nextBatch(1),[]);
+    assert.equal(store.requeueFailedForTask("unrelated-task"),0);
+    assert.equal(store.requeueFailedForTask("original-task"),1);
+    assert.deepEqual(store.nextBatch(1).map(row=>row.sequence),[first.sequence]);
+    assert.deepEqual(store.nextBatch(1),[]);
+    store.acknowledge([first.sequence]);assert.equal(store.pendingCount(),0);
+  }finally{store.close();}
 });
 
 test("historical final delivery only reads the exact native structured reply call", async () => {

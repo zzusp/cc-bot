@@ -536,7 +536,8 @@ export class ChannelStore {
 
   acknowledge(sequences: readonly number[], keepCorrection = false): void {
     this.#transaction(() => {
-      const accept = this.#db.prepare(`UPDATE channel_inbox SET acknowledged = 1, reply_recovery = NULL, router_decision = NULL WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0`);
+      const accept = this.#db.prepare(`UPDATE channel_inbox AS inbox SET acknowledged = 1, reply_recovery = NULL, router_decision = NULL
+        WHERE sequence = ? AND acknowledged = 0 AND (handed_off_at IS NOT NULL OR EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence))`);
       const remove = this.#db.prepare("DELETE FROM channel_control_lookup WHERE sequence = ?");
       const removeCorrection = this.#db.prepare("DELETE FROM channel_correction WHERE sequence = ?");
       const removeTaskFailure = this.#db.prepare("DELETE FROM channel_task_failure WHERE sequence = ?");
@@ -551,8 +552,9 @@ export class ChannelStore {
   }
 
   recoverUnfinishedHandoffs(): number {
-    return Number(this.#db.prepare(`UPDATE channel_inbox SET handed_off_at = NULL
-      WHERE acknowledged = 0 AND handed_off_at IS NOT NULL AND router_decision IS NULL`).run().changes);
+    return Number(this.#db.prepare(`UPDATE channel_inbox AS inbox SET handed_off_at = NULL
+      WHERE acknowledged = 0 AND handed_off_at IS NOT NULL AND router_decision IS NULL
+        AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)`).run().changes);
   }
 
   correction(sequence: number): MessageCorrection | undefined {
@@ -581,7 +583,8 @@ export class ChannelStore {
 
   recordFailure(sequences: readonly number[], disposition: NonNullable<InboxEntry["disposition"]>, replyRecovery?: RouterReplyRecovery, taskId?: string): void {
     this.#transaction(() => {
-      const mark = this.#db.prepare("UPDATE channel_inbox SET acknowledged = ?, reply_recovery = ? WHERE sequence = ? AND handed_off_at IS NOT NULL AND acknowledged = 0");
+      const mark = this.#db.prepare(`UPDATE channel_inbox AS inbox SET acknowledged = ?, reply_recovery = ?
+        WHERE sequence = ? AND acknowledged = 0 AND (handed_off_at IS NOT NULL OR EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence))`);
       const removeTaskFailure = this.#db.prepare("DELETE FROM channel_task_failure WHERE sequence = ?");
       const saveTaskFailure = this.#db.prepare("INSERT INTO channel_task_failure(sequence, task_id) VALUES (?, ?) ON CONFLICT(sequence) DO UPDATE SET task_id=excluded.task_id");
       for (const sequence of sequences) {
@@ -594,7 +597,8 @@ export class ChannelStore {
 
   /** Requeue failed inbound messages when their original task is resumed. */
   requeueFailedForTask(taskId: string): number {
-    return Number(this.#db.prepare(`UPDATE channel_inbox AS inbox SET acknowledged = 0, reply_recovery = NULL
+    return Number(this.#db.prepare(`UPDATE channel_inbox AS inbox SET acknowledged = 0, reply_recovery = NULL,
+      handed_off_at = CASE WHEN EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence) THEN handed_off_at ELSE NULL END
       WHERE inbox.acknowledged = ? AND EXISTS (SELECT 1 FROM channel_task_failure f
         WHERE f.sequence = inbox.sequence AND f.task_id = ?)` ).run(failed, taskId).changes);
   }
@@ -606,7 +610,9 @@ export class ChannelStore {
   }
 
   queueRejectedRouterReplies(): void {
-    this.#db.prepare("UPDATE channel_inbox AS inbox SET acknowledged = 0 WHERE acknowledged = ? AND reply_recovery IS NOT NULL AND NOT (" +
+    this.#db.prepare(`UPDATE channel_inbox AS inbox SET acknowledged = 0,
+      handed_off_at = CASE WHEN EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence) THEN handed_off_at ELSE NULL END
+      WHERE acknowledged = ? AND reply_recovery IS NOT NULL AND NOT (` +
       superseded("inbox") + ")").run(failed);
   }
 
