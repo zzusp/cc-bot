@@ -471,10 +471,10 @@ export const dispatchGuide = [
   replyJudgment, messageQualityGuide, focusedReplyGuide, userAuthorizationGuide, roundContinuityGuide,
   "Own your outward reply. In the StructuredOutput call for every fresh reply, including a one-sentence reply, explicitly output outline before text. Put the supported conclusion and other relevant fields in outline; omit only inapplicable keys, not the outline object. Then compose text from those fields and return the final decision directly. Example: {\"action\":\"reply\",\"outline\":{\"conclusion\":\"Two of three checks passed\"},\"text\":\"三项检查已通过两项。\"} Do not send Lead task replies on its behalf.",
   "Use the current message, authorized conversation history, task records, relevant memory, verified contacts and receipts as needed. Distinguish a new request, a continuation and a progress question from context. Reuse what is already known; ask only for a decision-changing fact you cannot obtain.",
-  "Before selecting work, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not select work without taskId merely because no candidate was found or because the wording is imperative. Select work without taskId only for a genuinely independent objective stated by the requester, or when an authorized scheduled instruction asks the Bot to select its own goal. For a scheduled decision, use taskId to continue an existing task rather than starting a second one. The service executes that decision and does not infer task creation.",
+  "Before choosing action lead, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not choose lead without taskId merely because no candidate was found or because the wording is imperative. Choose lead without taskId only for a genuinely independent objective stated by the requester, or when an authorized scheduled instruction asks the Bot to select its own goal. For a scheduled decision, use taskId to continue an existing task rather than starting a second one. The service executes that decision and does not infer task creation.",
   "Choose one owner per message. For ordinary ready-to-send communication use reply; replyRecipient {name,channelId} lets Contact resolve a named private recipient. Do not create a task merely to transmit a message. Answer directly when the facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign a new Lead for an independent goal. Pass the outcome, facts and authorized scope, not steps. An optional acknowledgment is not the answer.",
   "Lead sends its own outward task messages directly through ChannelGateway. Router routes incoming messages and may send its own direct answers, but must not forward Lead messages, send for Lead or wait for delivery on Lead’s behalf. No outward content or receipt is synchronised to Router.",
-  "For an explicit request to execute now, select work with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Select work with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
+  "For an explicit request to execute now, choose lead with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Choose lead with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
   "Use a native inquiry route for task_progress or task_verify, or a native steer route to an active Lead for work, task_message, task_progress or task_verify. Decide the action from the conversation first. For an explicit cancellation, return StructuredOutput action close with the selected task IDs directly; the host stops the running Lead. Do not send close through a native inquiry or steer route. Otherwise return a structured routing decision first; do not guess a Lead address.",
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
   "When asked to stop existing work, close the matching tasks without claiming delivery. For an explicit correction or recall request use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
@@ -765,7 +765,8 @@ export class CCApplication {
         const live=decision.taskId && this.#liveWork.get(decision.taskId);
         return live && !live.runner.canReserveSupplement();
       }).map(([sequence])=>sequence);
-      const admitted = this.channels.nextBatch(Math.min(limit, intakeWindow), [...this.#nativeInquiries,...awaitingLead]).filter(entry=>{
+      const selected = this.channels.nextBatch(Math.min(limit, intakeWindow), [...this.#nativeInquiries,...awaitingLead]);
+      const admitted = selected.filter(entry=>{
         // 引用的求助可能已到达收件人，但渠道回执还未入账。保留原入站，等原投递可核对。
         const quote=quoteOf(entry);
         if (!quote || entry.message.own || this.ledger.tasksForMessage(quote).length) return true;
@@ -773,6 +774,9 @@ export class CCApplication {
           r.assistance.conversationId===quote.conversationId && (r.assistance.conversationWide ||
           r.recipientId===entry.message.senderId) && roundAssistance(r.id,this.ledger.task(r.taskId)?.settlement?.roundId));
       });
+      // A quote whose assistance receipt is still settling has not reached
+      // Router. Release only that admission, so the next poll can pick it up.
+      this.channels.store.recoverUnfinishedHandoffs(selected.filter(entry=>!admitted.includes(entry)).map(entry=>entry.sequence));
       const batch: InboxEntry[] = [];
       for (const entry of admitted) {
         const correction = this.channels.store.correction(entry.sequence);
@@ -823,7 +827,10 @@ export class CCApplication {
           await this.#closeRouter(true);
           return undefined;
         }
-        if (!requestStopped(error)) throw error;
+        if (!requestStopped(error)) {
+          if (error instanceof RoleRunError && error.availability) this.channels.store.recoverUnfinishedHandoffs(batch.map(entry=>entry.sequence));
+          throw error;
+        }
         this.#recordSourceFailure(batch, error);
         return undefined;
       }) : undefined;
@@ -833,7 +840,10 @@ export class CCApplication {
       const applied: { entry: InboxEntry; position: number }[] = [];
       let processed = admitted.length - batch.length;
       for (const [index, entry] of batch.entries()) {
-        if (!this.#available()) break;
+        if (!this.#available()) {
+          this.channels.store.recoverUnfinishedHandoffs(batch.slice(index).map(entry=>entry.sequence));
+          break;
+        }
         const decision = planned?.get(index + 1);
         const current = decision ? context?.[index] : this.#routeContext(entry, ...inputs[index]!);
         if (current && !decision && applied.length) current.turn.evidence = [
@@ -845,8 +855,14 @@ export class CCApplication {
           if (planned) applied.push({ entry, position: index + 1 });
         } catch (error) {
           if (error instanceof RoleRunError && error.code === "stale-reply-review") continue;
-          if (compactionFailed(error)) continue;
-          if (!requestStopped(error) && !replyReviewRejected(error)) throw error;
+          if (compactionFailed(error)) {
+            this.channels.store.recoverUnfinishedHandoffs([entry.sequence]);
+            continue;
+          }
+          if (!requestStopped(error) && !replyReviewRejected(error)) {
+            if (error instanceof RoleRunError && error.availability) this.channels.store.recoverUnfinishedHandoffs(batch.slice(index).map(entry=>entry.sequence));
+            throw error;
+          }
           this.#recordSourceFailure([entry], error, "router");
           continue;
         }
@@ -2591,7 +2607,7 @@ export class CCApplication {
       const problem = routed ? "The previous decision chose reply but provided no text." :
         "The previous output did not supply an unambiguous decision for this message.";
       routed = await this.#askRouter<Decision>({ ...turn, event:"routing-retry", currentFacts:[...turn.currentFacts??[],problem], objective: "Decide what to do with this one original message. " + problem +
-        " For a reply include actual text; if work is needed select work for the appropriate Lead; choose ignore only if no action is needed. Do not return batch decisions." },
+        " For a reply include actual text; if execution is needed choose action lead for the appropriate task owner; choose ignore only if no action is needed. Do not return batch decisions." },
         undefined, { traceId });
       if (!routed || (routed.action === "reply" && !routed.text?.trim())) {
         this.channels.store.recordFailure([entry.sequence], "failed");

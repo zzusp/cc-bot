@@ -49,6 +49,8 @@ test("Router guidance judges audience and current task scope before dispatch", a
   assert.match(guidance, /candidate task.*recorded overall and scoped owners/i);
   assert.match(guidance, /A task match identifies a possible subject, never the person who should answer/i);
   assert.match(guidance, /Candidate tasks are clues, not a closed list/i);
+  assert.match(guidance,/Before choosing action lead/);
+  assert.doesNotMatch(guidance,/select work with taskId/);
   assert.match(guidance, /Do not conclude that no task matches merely because the program.s candidates are empty or incomplete/i);
   assert.match(guidance, /current handler is another participant.*do not reply, dispatch or paraphrase/i);
   assert.match(guidance, /recent channel conversation/i);
@@ -453,13 +455,43 @@ test("model quota pauses Router but does not lose intake", async t => {
   assert.equal(calls, 2);
 });
 
+test("a quota pause releases every unprocessed message in an admitted batch", async t=>{
+  let calls=0;
+  const f=await fixture(t,async(_options,turn)=>{
+    calls++;
+    if(calls===1)throw new RoleRunError("rate_limit","quota");
+    const batch=readBatch(turn);assert.ok(batch);return result("router","",ignoreBatch(batch));
+  });
+  f.channels.receive(message("quota-a","First"));f.channels.receive(message("quota-b","Second"));
+  await assert.rejects(f.app.poll(),/rate_limit/);
+  assert.equal(f.channels.store.pendingCount(),2);assert.equal(await f.app.poll(),0);
+  f.ledger.setModelAvailability("available");assert.equal(await f.app.poll(),2);
+  assert.equal(calls,2);assert.equal(f.channels.store.pendingCount(),0);
+});
+
+test("an early assistance quote reaches Router exactly once after its receipt is confirmed",async t=>{
+  let routed=0;
+  const f=await fixture(t,async(options)=>{assert.equal(options.role,"router");routed++;return result("router","",{action:"ignore"});});
+  const source={channel:"fixture",conversationId:"test-room",messageId:"request"};
+  f.ledger.createTask({id:"early-quote",source,title:"External evidence"});
+  f.ledger.record("early-quote",{kind:"start",roundId:"early-round"});
+  f.ledger.record("early-quote",{kind:"link-session",role:"lead",sessionId:"original"});
+  const receipt={id:"early-round:assistance",taskId:"early-quote",source,recipientId:"alice",purpose:"assistance" as const,
+    assistance:{channel:"fixture",conversationId:"test-room",nextStep:"Read the reply",checkAt:"2090-01-01T00:00:00Z"}};
+  f.ledger.recordReceipt({...receipt,outcome:"unknown"});
+  f.channels.receive({...message("early-answer","Signed evidence","provider-id"),senderId:"alice"});
+  assert.equal(await f.app.poll(),0);assert.equal(await f.app.poll(),0);assert.equal(routed,0);assert.equal(f.channels.store.pendingCount(),1);
+  f.ledger.recordReceipt({...receipt,outcome:"sent",messageId:"provider-id"});
+  assert.equal(await f.app.poll(),1);assert.equal(await f.app.poll(),0);assert.equal(routed,1);assert.equal(f.channels.store.pendingCount(),0);
+});
+
 test("Control sees a bounded current Work observation, not a completion or a child transcript", async t => {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const waiting = "One fixture check passed; the actual verification is still running.";
   let controlFacts: any;
   const f = await fixture(t, async (options, turn, observe) => {
-    if (options.role === "work") {
+    if (options.role === "lead") {
       observe?.({ type: "system", subtype: "init", session_id: "live-work" } as SDKMessage);
       observe?.({ type: "assistant", session_id: "live-work", parent_tool_use_id: null,
         message: { content: [{ type: "text", text: waiting + " ".repeat(820) + "TRUNCATED_END" }] } } as SDKMessage);
@@ -475,7 +507,7 @@ test("Control sees a bounded current Work observation, not a completion or a chi
     }
     if ((options.role === "review" || options.role === "goal-review")) return result("review", "", { accepted: true });
     if (turn.message === "Perform synthetic fixture check")
-      return result("router", "", { action: "work", title: "Synthetic fixture check" });
+      return result("router", "", { action: "lead", title: "Synthetic fixture check" });
     if (turn.evidence?.includes("Current native Work is running; no completion receipt."))
       return result("router", "", { action: "reply", text: "The check is still running." });
     if (turn.objective.includes("passed temporary review"))
@@ -485,7 +517,7 @@ test("Control sees a bounded current Work observation, not a completion or a chi
   try {
     f.channels.receive(message("start-current", "Perform synthetic fixture check"));
     await f.app.poll();
-    await started.promise;
+    await Promise.race([started.promise,f.app.waitForWork().then(()=>assert.fail("Lead did not enter the observed execution"))]);
     f.channels.receive(message("ask-current", "What is the latest progress?", "start-current"));
     assert.equal(await f.app.poll(), 1);
     await f.app.waitForControl();
@@ -1586,7 +1618,7 @@ test("a matched progress question resumes only its task Lead and does not execut
   const f = await fixture(t, async (options, turn) => {
     roles.push(options.role);
     if (options.role === "router") return result("router", "", { action: "task_progress", taskId: "assigned-task" });
-    assert.equal(options.role, "work");
+    assert.equal(options.role, "lead");
     assert.equal(options.resume, "assigned-lead");
     assert.equal(options.readOnlyProgress, true);
     assert.equal(turn.task, "assigned-task");
@@ -1596,12 +1628,12 @@ test("a matched progress question resumes only its task Lead and does not execut
   const m = message("original-progress", "Check the fixture");
   const source = { channel: m.channel, conversationId: m.conversationId, messageId: m.messageId };
   f.ledger.createTask({ id: "assigned-task", title: "Fixture progress", source });
-  f.ledger.record("assigned-task", { kind: "link-session", role: "work", sessionId: "assigned-lead" });
+  f.ledger.record("assigned-task", { kind: "link-session", role: "lead", sessionId: "assigned-lead" });
   const before = f.ledger.task("assigned-task");
   f.channels.receive(message("ask-progress", "缺的是入口还是权限？", "original-progress"));
   await f.app.poll();
   await f.app.waitForControl();
-  assert.deepEqual(roles, ["router", "work"]);
+  assert.deepEqual(roles, ["router", "lead"]);
   assert.equal(f.ledger.tasks().length, 1);
   assert.equal(f.ledger.task("assigned-task")?.phase, before?.phase);
   assert.equal(f.ledger.task("assigned-task")?.work, undefined);
@@ -2654,7 +2686,7 @@ test("Router sees relevant participants in the source conversation, not another 
     answered = true;
     assert.match(options.guidance??"", /authorized conversation history.*ask only for a decision-changing fact/);
     assert.match(options.guidance??"", /Choose one owner per message.*do not also delegate/);
-    assert.match(options.guidance??"", /receipt of a draft, and confirmed outward delivery.*do not resend blindly/);
+    assert.match(options.guidance??"", /Lead sends its own outward task messages directly through ChannelGateway.*must not forward Lead messages/);
     return result("router","",{action:"reply",text:"Yes, finance approved."});
   });
   for(const entry of [message("paused",earlier),{...message("private",elsewhere),conversationId:"other-room"},
@@ -2673,7 +2705,7 @@ test("the original Lead classifies same-task messages across channels before cha
   let executions=0;const classifications:string[]=[];
   const f=await fixture(t,async (o,turn)=>{
     if(o.role==="router"){
-      assert.match(o.guidance??"",/explicit request to execute now, select work/);
+      assert.match(o.guidance??"",/explicit request to execute now, choose lead/);
       return result("router","",turn.message===origin.text?{action:"ignore"}:turn.message===change
         ? {action:"work",taskId,instruction:"Use revision B.",updatedTitle:"Deploy revision B"}
         : {action:turn.message===status?"task_progress":"task_message",taskId,text:"Do not send Router-authored text"});
@@ -2837,7 +2869,7 @@ test("a fresh action does not wait for Control on the superseded disposition", {
 test("Router acknowledgment is sent without review and the Lead starts", {timeout:5000}, async t=>{
   let acceptanceReviews=0; const started=Promise.withResolvers<void>();
   const f=await fixture(t, async (o,turn)=>{
-    if(o.role==="router") return result("router","",{action:"work",title:"Authorized action",text:"我来处理。",instruction:"Run the official client.",operationGoal:"verified",estimateMinutes:4});
+    if(o.role==="router") return result("router","",{action:"lead",title:"Authorized action",text:"我来处理。",instruction:"Run the official client.",operationGoal:"verified",estimateMinutes:4});
     if((o.role === "review" || o.role === "goal-review")) return result("review","",{accepted:true,finalApproved:false,reason:"Fixture confirmed an outstanding user action."});
     if(o.readOnlyProgress) return result("lead","",{action:"close",instruction:"Fixture stopped."});
     started.resolve();
@@ -2851,9 +2883,10 @@ test("Router acknowledgment is sent without review and the Lead starts", {timeou
   });
   f.channels.receive(message("work-with-rejected-ack","Start the authorized task"));
   const poll=f.app.poll();
-  await Promise.all([started.promise,poll]);
+  await poll;
+  await Promise.race([started.promise,f.app.waitForWork().then(()=>assert.fail("Lead did not start after acceptance"))]);
   await f.app.waitForWork();
-  assert.ok(f.ledger.tasks()[0]?.sessions.work);
+  assert.ok(f.ledger.tasks()[0]?.sessions.lead);
   assert.equal(acceptanceReviews,0);
   assert.ok(f.sent.some(intent=>intent.id.endsWith(":ack")));
 });
@@ -2899,9 +2932,9 @@ test("a recall while Router is deciding does not launch the withdrawn request", 
   const f = await fixture(t, async (options, turn) => {
     if (options.role === "router" && turn.message === "Start the withdrawn operation") {
       entered.resolve(); await proceed.promise;
-      return result("router", "", {action:"work", title:"Should not exist", operationGoal:"started"});
+      return result("router", "", {action:"lead", title:"Should not exist", operationGoal:"started"});
     }
-    if (options.role === "work") works++;
+    if (options.role === "lead") works++;
     return result("router","",{action:"ignore"});
   });
   const original = message("withdrawn", "Start the withdrawn operation");

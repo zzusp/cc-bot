@@ -509,6 +509,25 @@ test("an admitted inbound message is not handed to Router again until a restart 
   } finally { store.close(); }
 });
 
+test("releasing abandoned admissions preserves other in-flight and durable decisions",()=>{
+  const store=new ChannelStore(":memory:");
+  try{
+    for(const id of ["abandoned","owned","deferred","decided"])store.receive(msg(id));
+    const entries=store.nextBatch(4);const [abandoned,owned,deferred,decided]=entries;assert.ok(abandoned&&owned&&deferred&&decided);
+    store.deferControl(deferred.sequence,{instruction:"Check",candidates:[]});
+    store.saveRouterDecision(decided.sequence,{action:"ignore"});
+    assert.equal(store.recoverUnfinishedHandoffs([abandoned.sequence,deferred.sequence,decided.sequence]),1);
+    assert.deepEqual(store.nextBatch(4).map(e=>e.message.messageId),["abandoned"]);
+    assert.ok(store.message("fixture","chat-a","owned")?.handedOffAt);
+    assert.ok(store.pendingControl(1,[])[0]?.entry.handedOffAt);
+    assert.equal(store.pendingRouterDecisions().get(decided.sequence)?.action,"ignore");
+    store.acknowledge([abandoned.sequence,deferred.sequence]);
+    assert.deepEqual(store.nextBatch(4).map(e=>e.message.messageId),["decided"]);
+    store.acknowledge([owned.sequence,decided.sequence]);
+    assert.equal(store.pendingCount(),0);
+  }finally{store.close();}
+});
+
 test("restart preserves durable Control admission and acknowledges older deferred rows", async () => {
   const path=await mkdtemp(join(tmpdir(),"cc-deferred-admission-"));
   const db=join(path,"inbox.sqlite");let store=new ChannelStore(db);

@@ -551,10 +551,12 @@ export class ChannelStore {
     });
   }
 
-  recoverUnfinishedHandoffs(): number {
+  recoverUnfinishedHandoffs(sequences?: readonly number[]): number {
+    if (sequences?.length === 0) return 0;
     return Number(this.#db.prepare(`UPDATE channel_inbox AS inbox SET handed_off_at = NULL
       WHERE acknowledged = 0 AND handed_off_at IS NOT NULL AND router_decision IS NULL
-        AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)`).run().changes);
+        AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)
+        ${sequences ? "AND sequence IN (SELECT value FROM json_each(?))" : ""}`).run(...(sequences ? [JSON.stringify(sequences)] : [])).changes);
   }
 
   correction(sequence: number): MessageCorrection | undefined {
