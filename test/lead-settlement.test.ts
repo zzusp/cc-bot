@@ -12,6 +12,8 @@ test("Lead settlement waits only for a dependency that prevents remaining work",
   assert.doesNotMatch(settlementGuide,/quiet_close/);
   assert.match(settlementGuide,/A person follow-up receipt must be an external assistance receipt/i);
   assert.match(settlementGuide,/Internal collaboration is never a wait condition/i);
+  assert.match(settlementGuide,/never put the Bot's own display name, Lead, Work or the current session in follow_up\.assignee/i);
+  assert.match(settlementGuide,/a timer assigned to yourself is not an external dependency/i);
 });
 
 test("Lead may block while choosing a timed follow-up", () => {
