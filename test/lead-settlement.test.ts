@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {parseSettlement,settlementGuide} from "../src/ledger/settlement.ts";
+import {dispatchGuide} from "../src/application.ts";
 
 
 test("Lead settlement waits only for a dependency that prevents remaining work",()=>{
@@ -28,6 +29,13 @@ test("outward delivery guidance keeps an unconfirmed Router handoff open", () =>
   assert.match(settlementGuide,/If that send or receipt is missing, keep the Track todo open/i);
   assert.match(settlementGuide,/keep the task active/i);
   assert.doesNotMatch(settlementGuide,/parse.*recipient|infer.*recipient/i);
+});
+
+test("Router sends Lead outward requests without an approval gate", () => {
+  assert.match(dispatchGuide,/native Lead request to send an outward message is already the send instruction/i);
+  assert.match(dispatchGuide,/do not route it through content Review, Goal Review or another approval gate/i);
+  assert.match(dispatchGuide,/calling the existing ChannelGateway/i);
+  assert.match(dispatchGuide,/sent with message ID, failed with reason, or still pending/i);
 });
 
 test("Lead may block while choosing a timed follow-up", () => {
