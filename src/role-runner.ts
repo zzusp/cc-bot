@@ -566,7 +566,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           const cancelled = event.terminal_reason === "aborted_streaming" || event.terminal_reason === "aborted_tools";
           const availability = cancelled ? undefined : providerAvailability(turn.error, status);
           const detail = [event.subtype, event.stop_reason, event.terminal_reason].filter(Boolean).join(" ");
-          const code = cancelled ? "session-cancelled" : isCompactionFailure(turn.error, detail) ? "compaction-failed" :
+          const code = cancelled ? "session-cancelled" : event.subtype !== "success" && event.startup_failure_reason === "resume_target_not_found" ? "resume-target-not-found" : isCompactionFailure(turn.error, detail) ? "compaction-failed" :
             status === 400 && !availability ? "http-400" : (status != null && (!turn.error || turn.error === "unknown") ? "http-" + status : turn.error ?? event.subtype);
           take();
           rejectTurn(turn, new RoleRunError(code, availability, event.session_id));

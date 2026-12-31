@@ -4805,11 +4805,11 @@ export class CCApplication {
         if (nativeIntent) nativeIncoming?.bindWorkReply?.({
           deliver:{tool:"mcp__channel_gateway__send"}
         });
-        workResult = await this.#role("lead", {
+        const executeLead = (reconstructMissing=false) => this.#role("lead", {
           objective: current.operationGoal ? "Requested operation outcome: " + current.operationGoal : instruction,
           ...(current.operationGoal && {operationAttempt: { prior:priorAttempt, request:requestPhase, expiresAt:previousChallenge?.expiresAt }}),
-          message, task: task.id, ...(originalLeadContinuation&&!recoverRound&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation ? attachments : workAttachments, citations: sources.map(requestReference),
-          history: originalLeadContinuation ? priorFacts : freshAfterInput
+          message, task: task.id, ...(originalLeadContinuation&&!recoverRound&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation && !reconstructMissing ? attachments : workAttachments, citations: sources.map(requestReference),
+          history: originalLeadContinuation && !reconstructMissing ? priorFacts : freshAfterInput
             ? [
                 ...(original ? ["Original task request: " + original.message.text] : []),
                 ...inputs.map(entry => "Current requester instruction: " + entry.message.text)
@@ -4818,6 +4818,7 @@ export class CCApplication {
           currentFacts: ["Original business assignment and independently chosen result audience: "+JSON.stringify({source:current.source,text:original?.message.text}),
             ...sources.map(entry=> "Task source: "+JSON.stringify({source:sourceOf(entry),text:entry.message.text,assistanceResponse:!!(quoteOf(entry)&&this.ledger.taskForAssistanceReply(quoteOf(entry)!,entry.message.senderId)),recentReceipts:this.ledger.recentReceiptsInScope(current.id,sourceOf(entry)).filter(receipt=>receipt.source.messageId===entry.message.messageId).map(receipt=>this.#receiptEvidence(receipt))})),
             "Choose the result destination based on the business assignment and actual unanswered feedback, not just the most recent assistance confirmation.",
+            ...(reconstructMissing ? ["The crashed SDK session had no saved transcript. Its original task, round, workspace and channel receipts are retained; reconstruct the missing conversation in this replacement Lead session. Inspect the existing TASK.md, workspace and recorded effects first; recover the remaining result without repeating any completed or uncertain effect."] : []),
             ...assistanceFacts, ...(originalLeadContinuation?[instruction,"Current external commitments and internal check: "+JSON.stringify({expectedAt:current.expectedAt,checkInAt:current.checkInAt,checkAt:current.followUp?.plan.checkAt})]:[]),
             ...this.#deliveryFacts(current), ...(current.operationGoal ? [
             "Required final outcome: " + current.operationGoal,
@@ -4829,7 +4830,7 @@ export class CCApplication {
           evidence: [
             ...(!freshAfterInput && current.interruption ? ["Recorded work interruption: " + JSON.stringify(current.interruption)] : []),
           ]
-        }, { resume: executionResume,
+        }, { resume: reconstructMissing ? undefined : executionResume, reconstructMissing,
           ...(!this.#options.run && {settlementRound:workEventId,schema:settlementSchema}),
           ledgerReminder:ledgerContinuation, forkSession: forkVerification, taskId: task.id, traceId, handoff, guidance: workGuide + " " + leadReplyRouteGuide + " " + commitmentGuide + " " + userAuthorizationGuide + " " + requesterReplyGuide + " " +
             "For a missing handoff item, use the clarification address and first line to ask only for that item. The return reference is not an outward reply route. " +
@@ -4844,6 +4845,13 @@ export class CCApplication {
             bindContext:nativeIncoming.bindContext,reference:nativeIncoming.reference,ready:nativeIncoming.ready,onReceived:nativeIncoming.received,readyFirst:true
           }}),
           ...(current.operationGoal && {onStandalone: (finish: (deadline?: string) => void) => { finishStandalone = finish; }}) });
+        try { workResult = await executeLead(); }
+        catch (error) {
+          if (!recoverRound || !executionResume || forkVerification || !(error instanceof RoleRunError) || error.code !== "resume-target-not-found") throw error;
+          // No native transcript exists to resume. Keep the task and round,
+          // reconstruct one Lead context from the saved workspace and receipts.
+          workResult = await executeLead(true);
+        }
       } catch (error) {
         dispatchIntent?.close();
         await dispatchIntent?.delivery();
@@ -5861,7 +5869,7 @@ export class CCApplication {
   #routerBotSetting: string | undefined;
   #failureDiagnostics = new Map<Role, ReturnType<typeof createSdkFailureDiagnostics>>();
 
-  async #role(role: Role, turn: Turn, input: TraceScope & { settlementRound?:string; relayCurrent?:()=>boolean; resume?: string; forkSession?: boolean; receivedSessionEventId?: string; dispatchIntent?: LeadDispatchIntent; openResident?: boolean; workSource?: SourceRef; readOnlyProgress?: boolean; readTaskEvidence?: boolean; replyReview?: boolean; exactReplyDraft?: string; reviewScope?: "outward"; onSupplement?: (entry: InboxEntry) => void; onResult?: (result: RoleResult) => void; onStandalone?: (finish: (deadline?: string) => void) => void; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController; publisherProgress?: PeerPublisherProgress; sessionName?: string; controlPeer?: ControlPeer; controlTeam?: ControlTeam; threadSend?: NativeThreadSend; passivePeer?: PassiveThreadPeer; nativeReplyPeer?: boolean; liveVerification?: boolean; ledgerReminder?: boolean; learnFromReply?: boolean } = {}): Promise<RoleResult> {
+  async #role(role: Role, turn: Turn, input: TraceScope & { settlementRound?:string; relayCurrent?:()=>boolean; resume?: string; reconstructMissing?: boolean; forkSession?: boolean; receivedSessionEventId?: string; dispatchIntent?: LeadDispatchIntent; openResident?: boolean; workSource?: SourceRef; readOnlyProgress?: boolean; readTaskEvidence?: boolean; replyReview?: boolean; exactReplyDraft?: string; reviewScope?: "outward"; onSupplement?: (entry: InboxEntry) => void; onResult?: (result: RoleResult) => void; onStandalone?: (finish: (deadline?: string) => void) => void; schema?: Record<string, unknown>; guidance?: string; handoff?: PeerHandoff; relay?: PeerRelay; supplementRelay?: ResidentRelay; publisher?: AbortController; publisherProgress?: PeerPublisherProgress; sessionName?: string; controlPeer?: ControlPeer; controlTeam?: ControlTeam; threadSend?: NativeThreadSend; passivePeer?: PassiveThreadPeer; nativeReplyPeer?: boolean; liveVerification?: boolean; ledgerReminder?: boolean; learnFromReply?: boolean } = {}): Promise<RoleResult> {
     if (role==="lead" && !this.#options.run && !input.passivePeer && !input.ledgerReminder)
       throw new RoleRunError("native-lead-input-missing");
 
@@ -6313,6 +6321,11 @@ export class CCApplication {
         }
         if (input.taskId && !input.relay && !input.threadSend && !input.replyReview && !isolatedReadback && event.type === "system" && event.subtype === "init") {
           this.ledger.record(input.taskId, { kind: "link-session", role, sessionId: event.session_id });
+          if (role === "lead" && input.reconstructMissing) {
+            const settlement=this.ledger.task(input.taskId)?.settlement;
+            if (settlement && settlement.roundId===input.settlementRound && settlement.state==="open")
+              this.ledger.record(input.taskId,{kind:"settlement",value:{...settlement,sessionId:event.session_id}});
+          }
         }
         if (handoffReference && !handoffReceived && event.type === "user" && event.origin?.kind === "peer" &&
             nativePeerBodies(event.origin).some(body=>body?.includes(handoffReference) && (input.exactReplyDraft === undefined ||
