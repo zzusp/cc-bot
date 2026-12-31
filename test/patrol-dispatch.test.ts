@@ -121,7 +121,7 @@ test("patrol reserves each task through decision and starts at most four distinc
     dataDir:dir,workspace:dir,channels,ledger,
     run:withReplyReview(async ({role,resume},turn) => {
       if((role === "review" || role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return decision("review",{accepted:true,finalApproved:true,reason:"The fixture task-specific result is verified."});
-      assert.equal(role,"work");
+      assert.equal(role,"lead");
       assert.ok(resume?.startsWith("lead-"));
       const taskId = JSON.parse(turn.message).taskId as string;
       inspected.push(taskId);
@@ -172,13 +172,13 @@ test("one patrol keeps its reservation across Control until one durable task sta
       await control.promise;
       return {sessionId:"control",text:"The observed prerequisite was restored.",durationMs:1};
     }
-    if (options.role === "work" && options.readOnlyProgress) {
+    if (options.role === "lead" && options.readOnlyProgress) {
       checks++;
       return decision("lead-original",checks === 1
         ? {action:"control",instruction:"Check whether the prerequisite was restored"}
         : {action:"work",instruction:"Resume with the verified prerequisite"});
     }
-    if (options.role === "work") {
+    if (options.role === "lead") {
       starts++;
       await work.promise;
       throw new Error("The fixture stops after observing durable start");
@@ -192,7 +192,7 @@ test("one patrol keeps its reservation across Control until one durable task sta
     await delay(50);
     assert.equal(checks,1,"the other notice must not enter this task while Control holds it");
     control.resolve();
-    await until(() => starts === 1,"expected real Work to start");
+    await until(() => starts === 1,"expected the original Lead to resume");
     for (let i = 0; i < 3; i++) app.dispatchPatrol();
     await app.waitForPatrol();
     assert.equal(checks,2);
