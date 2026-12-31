@@ -86,6 +86,7 @@ for (const stage of ["running", "returned", "reviewed", "delivery-not-started", 
     let marker="";
     const f=await fixture(t,(req,i)=>{
       const system=JSON.stringify(req.system),all=JSON.stringify(req.messages),last=JSON.stringify(req.messages.at(-1));
+      if(req.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.outcome && tool.input_schema?.properties?.use))return {type:"tool_use",name:"StructuredOutput",id:"toolu_restart_memory_"+i,input:{outcome:"unchanged",use:"unknown",changes:[]}};
       const publication=preparedRouterSend(req,"toolu_restart_pub_"+i);if(publication)return publication;
       if(last.includes("toolu_restart_pub_")&&!last.includes("<turn>"))return {type:"tool_use",id:"toolu_restart_idle_"+i,name:"StructuredOutput",input:{action:"ignore"}};
       if(last.includes("Structured output provided successfully")&&!last.includes("<turn>"))return {type:"text",text:"Recorded."};
