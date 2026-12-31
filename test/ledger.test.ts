@@ -794,3 +794,20 @@ test("recorded Lead close still ends the task after legacy settlement exhaustion
   assert.equal(ledger.task("lead-close")?.phase,"closed");
   assert.equal(ledger.task("lead-close")?.settlement?.state,"passed");
 });
+
+test("late public commitment receipts keep the newer confirmed value per field", t=>{
+  const db=new TaskLedger(":memory:");t.after(()=>db.close());
+  const taskId="late-commitments";db.createTask({id:taskId,title:"Independently revise time promises",source});
+  const a={id:"older",taskId,source,commitments:{expectedAt:at(20),checkInAt:at(10)},purpose:"reply" as const};
+  const b={id:"newer",taskId,source,commitments:{expectedAt:null},purpose:"reply" as const};
+  db.recordReceipt({...a,outcome:"unknown"});db.recordReceipt({...b,outcome:"sent",messageId:"newer-sent"});
+  db.recordReceipt({...a,outcome:"sent",messageId:"older-sent"});
+  assert.equal(db.receipt(a.id)?.outcome,"sent");
+  assert.equal(db.task(taskId)?.expectedAt,undefined);
+  assert.equal(db.task(taskId)?.checkInAt,at(10));
+  const c={id:"third",taskId,source,commitments:{checkInAt:at(30)},purpose:"reply" as const};
+  const d={id:"fourth",taskId,source,commitments:{checkInAt:at(40)},purpose:"reply" as const};
+  db.recordReceipt({...c,outcome:"unknown"});db.recordReceipt({...d,outcome:"unknown"});
+  db.recordReceipt({...c,outcome:"sent",messageId:"third-sent"});assert.equal(db.task(taskId)?.checkInAt,at(30));
+  db.recordReceipt({...d,outcome:"sent",messageId:"fourth-sent"});assert.equal(db.task(taskId)?.checkInAt,at(40));
+});

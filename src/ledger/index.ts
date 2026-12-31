@@ -828,7 +828,20 @@ export class TaskLedger {
       }
       if (next.purpose === "reply" && next.commitments && next.outcome === "sent" && next.messageId &&
           (current?.outcome !== "sent" || !current.messageId) && !isTerminal(task)) {
-        this.#record(task, { id: "commitments:" + next.id, at: next.at, kind: "commitments", commitments: next.commitments });
+        // Provider confirmations may arrive out of issue order. Keep each
+        // public commitment field from the newest confirmed message that set it.
+        const commitments = {...next.commitments};
+        const superseded = this.#db.prepare(`SELECT 1 FROM receipts
+          WHERE rowid > (SELECT rowid FROM receipts WHERE id=?)
+            AND json_extract(body, '$.taskId')=?
+            AND json_extract(body, '$.purpose')='reply'
+            AND json_extract(body, '$.outcome')='sent'
+            AND json_extract(body, '$.messageId') IS NOT NULL
+            AND json_type(body, ?) IS NOT NULL LIMIT 1`);
+        for (const key of ["expectedAt","checkInAt"] as const) {
+          if (commitments[key] !== undefined && superseded.get(next.id, task.id, "$.commitments."+key)) delete commitments[key];
+        }
+        if (Object.keys(commitments).length) this.#record(task, { id: "commitments:" + next.id, at: next.at, kind: "commitments", commitments });
       }
       if (next.purpose === "reply" && next.final && next.outcome === "failed" &&
         task.phase === "running" && task.candidateEventId === next.workEventId && task.work?.eventId === next.workEventId && task.review?.accepted === true &&

@@ -956,7 +956,8 @@ for (const scenario of ["approved", "sent", "unknown", "recalled"] as const) tes
 });
 
 
-for (const next of ["reply", "work"] as const) test("historical unsupported close reply resumes the original Router decision: " + next, async t => {
+// Execution branch uses the actual original Lead in sdk-native-historical-cancel-contract.test.ts.
+test("historical unsupported close reply resumes the original Router decision: reply", async t => {
   const original = message("booking-original", "Coordinate the test appointment.");
   const ask = message("booking-cancel", "Please cancel the test appointment as well as closing the task.", original.messageId);
   const taskId = "booking-task";
@@ -965,13 +966,7 @@ for (const next of ["reply", "work"] as const) test("historical unsupported clos
   const unresolved = "I've closed the task. I have not confirmed cancellation of the appointment.";
   let resumed = 0, ranLead = 0;
   const f = await fixture(t, async ({role, resume}, turn) => {
-    if (role === "work") {
-      ranLead++;
-      assert.equal(turn.task, taskId, "continue with the original Lead");
-      assert.equal(resume, "booking-lead");
-      assert.match(turn.objective, /cancel/);
-      return result("booking-lead", "The test provider confirmed cancellation.");
-    }
+    if (role === "work") { ranLead++; assert.fail("A truthful direct reply must not start execution"); }
     if ((role === "review" || role === "goal-review")) return result("lead-review", "", {accepted:true,finalApproved:false,reason:"Verified"});
     assert.equal(role,"router");
     if (turn.message === original.text) return result("same-router", "", {action:"ignore"});
@@ -983,7 +978,7 @@ for (const next of ["reply", "work"] as const) test("historical unsupported clos
     assert.ok(turn.currentFacts?.includes("Independent finding: " + finding));
     assert.ok(turn.currentFacts?.includes("Rejected draft (not sent): " + incorrect));
     assert.ok(turn.evidence?.some(row=>row.includes('"status":"closed"')));
-    return result("same-router", "", next === "work" ? {action:"work",taskId,instruction:"Cancel the appointment and verify the provider result."} : {action:"reply",text:unresolved});
+    return result("same-router", "", {action:"reply",text:unresolved});
   });
   f.channels.receive(original);
   await f.app.poll();
@@ -1003,10 +998,9 @@ for (const next of ["reply", "work"] as const) test("historical unsupported clos
   await f.app.poll();
   await f.app.waitForWork();
   assert.equal(resumed,1);
-  assert.equal(ranLead,next === "work" ? 1 : 0);
+  assert.equal(ranLead,0);
   assert.equal(f.ledger.tasks().length,1);
-  if (next === "reply") assert.deepEqual(f.sent.map(i=>[i.replyTo,i.text]),[[ask.messageId,unresolved]]);
-  else assert.ok(f.sent.every(i=>i.text !== incorrect));
+  assert.deepEqual(f.sent.map(i=>[i.replyTo,i.text]),[[ask.messageId,unresolved]]);
 });
 
 test("the inbox remembers a Router review failure across restart, not unrelated failures", async t => {
@@ -1042,67 +1036,7 @@ test("reply time is conversational Beijing time across local date boundaries", (
   assert.equal(replyTimeLabel("2027-01-02T01:22:00Z", morning), "2027年1月2日 9:22");
 });
 
-test("new task gives an explicit or rough estimate, or a distinct progress check", async t => {
-  const expectedAt = new Date(Date.now() + 3_600_000).toISOString();
-  let existingTask: string | undefined;
-  const f = await fixture(t, async ({role}, turn) => {
-    if (role === "router") return result("router", "", {
-      action:"work", taskId:existingTask, title:"A fixture task", instruction:turn.message,
-      ...(turn.message === "With estimate" ? {text:"ok，我来看看到底哪里卡住了。"} : existingTask || turn.message === "Silent" ? {} : {text:"好，我来看看"}),
-      ...(turn.message === "With estimate" ? {expectedAt} : turn.message === "Check log access" ? {estimateMinutes: 3} : turn.message === "Without estimate" ? {checkInAt:new Date(Date.now()+420000).toISOString()} : {})
-    });
-    if (role === "work") return result("work", "fixture note");
-    return result("review", "", {accepted:true,finalApproved:true,reason:"Verified"});
-  },undefined,undefined,undefined,async (_options,turn) => {
-    if (turn.currentFacts?.includes("Reply purpose: acceptance")) {
-      assert.doesNotMatch(turn.message, /UTC|\d{4}-\d{2}-\d{2}|\u5317\u4eac\u65f6\u95f4/u);
-      const label=turn.currentFacts.find(fact=>fact.startsWith("Deadline shown in the draft: "));
-      assert.ok(label && !label.includes(expectedAt) && !label.includes("T01:22"));
-    }
-    return result("outward-review","",{accepted:true,text:turn.message,reason:"Matches the draft."});
-  });
-  f.channels.receive(message("with-time", "With estimate"));
-  await f.app.poll();
-  await f.app.waitForWork();
-  const acks = () => f.sent.filter(send => send.id.endsWith(":ack"));
-  assert.equal(acks().length, 1);
-  assert.match(acks()[0]!.text, /^ok，我来看看到底哪里卡住了，应该 (?:明天 )?\d{1,2}:\d{2} 前能做完。$/u);
-  assert.doesNotMatch(acks()[0]!.text, /预计完成|北京时间|\n/u);
-  assert.equal(acks()[0]!.replyTo, "with-time");
-  const [task] = f.ledger.tasks();
-  assert.equal(task!.expectedAt, expectedAt);
-  existingTask = task!.id;
-  f.channels.receive(message("supplement", "Update existing", "with-time"));
-  await f.app.poll();
-  await f.app.waitForWork();
-  assert.equal(acks().length, 1);
-  existingTask = undefined;
-  f.channels.receive(message("no-time", "Without estimate"));
-  await f.app.poll();
-  await f.app.waitForWork();
-  assert.equal(acks().length, 2);
-  assert.match(acks()[1]!.text, /前跟你说下进展/u);
-  assert.doesNotMatch(acks()[1]!.text, /能做完|预计完成|\n/u);
-  const without = f.ledger.tasks().find(task => task.source?.messageId === "no-time")!;
-  assert.equal(without.expectedAt, undefined);
-  assert.ok(Date.parse(without.checkInAt!) > Date.now());
-  assert.equal(f.ledger.receipt(acks()[1]!.id)?.promisedAt, without.checkInAt);
-  const before = Date.now();
-  f.channels.receive(message("rough", "Check log access"));
-  await f.app.poll(); await f.app.waitForWork();
-  const rough = f.ledger.tasks().find(task => task.source?.messageId === "rough")!;
-  assert.match(acks()[2]!.text, /^好，我来看看，应该 (?:明天 )?\d{1,2}:\d{2} 前能做完。$/u);
-  assert.equal(f.ledger.receipt(acks()[2]!.id)?.promisedAt, rough.expectedAt);
-  assert.ok(Date.parse(rough.expectedAt!) >= before + 180_000);
-  assert.ok(Date.parse(rough.expectedAt!) <= Date.now() + 180_000);
-  assert.equal(rough.checkInAt, undefined);
-  f.channels.receive(message("silent", "Silent"));
-  await f.app.poll(); await f.app.waitForWork();
-  const silent = f.ledger.tasks().find(task => task.source?.messageId === "silent")!;
-  assert.equal(silent.checkInAt,undefined);
-  assert.ok(silent.sessions.work);
-  assert.equal(acks().length, 3);
-});
+// Current native SDK equivalent: sdk-native-new-commitment-contract.test.ts.
 
 
 
@@ -1308,72 +1242,9 @@ test("the original Lead classifies same-task messages across channels before cha
 // Native Goal Review is advisory; Lead alone decides from observed probe, pending or verified provider state (sdk-native-lead-goal-review-contract).
 
 
-test("a fresh native request no longer inherits an expired attempt's wait instruction", async t=>{
-  const id="expired-operation", fresh="Start the login";
-  let attempts=0;
-  const f=await fixture(t,async (o,turn)=>{
-    if(o.role==="router") return result("router","",{action:"ignore"});
-    if((o.role === "review" || o.role === "goal-review")) return result("review","",{accepted:true,finalApproved:false,reason:"fixture stops here"});
-    if(o.readOnlyProgress) return result("original-lead","",{action:"close",blockedSummary:{blocker:"Fixture stopped."}});
-    assert.equal(o.resume,"original-lead","the original Lead receives the explicit new attempt and expiry facts");
-    assert.equal(turn.message,fresh);
-    assert.deepEqual(turn.operationAttempt,{prior:"expired",request:"new-input",expiresAt:"2025-01-01T00:00:00.000Z"});
-    assert.match((turn.currentFacts??[]).join(" "),/Previous operation attempt: expired/);
-    assert.match((turn.currentFacts??[]).join(" "),/requester can view the original native tool output/);
-    assert.match((turn.history??[]).join(" "),/History from an ended attempt; not a current instruction to keep that attempt waiting: Do not start a second attempt/);
-    attempts++;
-    return result("original-lead","No result from test fixture.\n<operation-checkpoint>"+JSON.stringify({stage:"not-started",nextOwner:"lead",nextStep:"Fixture stopped."})+"</operation-checkpoint>");
-  },undefined,undefined,undefined,undefined,undefined,true);
-  const original=message("origin-expired","Use my own account and do not query business data.");
-  const scope=(entry:InboundMessage)=>({channel:entry.channel,conversationId:entry.conversationId,messageId:entry.messageId});
-  f.channels.receive(original);
-  await f.app.poll();
-  f.ledger.createTask({id,title:"Log in to the official client",source:scope(original)});
-  f.ledger.record(id,{kind:"operation-goal",goal:"verified"});
-  const old={...message("expired-instruction","Do not start a second attempt until I approve this code."),occurredAt:Date.parse("2024-12-31T23:55:00Z")};
-  f.channels.receive(old); await f.app.poll();
-  f.ledger.record(id,{kind:"add-source",source:scope(old),requirement:true});
-  f.ledger.record(id,{kind:"link-session",role:"work",sessionId:"original-lead"});
-  f.ledger.record(id,{kind:"start"});
-  f.ledger.record(id,{kind:"work-complete",sessionId:"original-lead",result:"Prior device challenge.",operation:{
-    stage:"started",nextOwner:"requester",nextStep:"Confirm the prior request.",receiptId:"fixture",
-    authorization:{verificationUrl:"https://example.test",userCode:"EXPIRED-FIXTURE",expiresAt:"2025-01-01T00:00:00.000Z",presentation:"originating-client"}
-  }});
-  f.ledger.record(id,{kind:"close",reason:"Expired."});
-  f.channels.receive({...message("fresh-operation",fresh),channel:"web",senderId:"console-operator",
-    operatorTaskInput:{taskId:id,sessionId:"original-lead"}});
-  await f.app.poll(); await f.app.waitForWork();
-  assert.equal(attempts,1);
-  assert.equal(f.ledger.tasks().length,1);
-});
+// Current native SDK equivalent: sdk-native-expired-attempt-contract.test.ts.
 
-test("a fresh action does not wait for Control on the superseded disposition", {timeout:5000}, async t => {
-  const originalText="Start fixture operation", fresh="Continue fixture operation now";
-  const entering=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
-  let controls=0; const actions:string[]=[];
-  const f=await fixture(t, async(o,turn)=>{
-    if(o.role==="router") return result("router","",{action:"work",title:"Fixture operation",instruction:turn.message,operationGoal:"verified"});
-    if(o.role==="control") { controls++;return result("control","No facts needed"); }
-    if((o.role === "review" || o.role === "goal-review")) return result("review","",{accepted:true,finalApproved:false,reason:"Not yet delivered."});
-    if(o.readOnlyProgress){
-      if(actions.length===1){ entering.resolve();await release.promise;return result("lead","",{action:"control",instruction:"Look up the obsolete result"}); }
-      return result("lead","",{action:"close",blockedSummary:{blocker:"The fixture is done."}});
-    }
-    actions.push(turn.message);
-    return result("lead","Fixture state.\n<operation-checkpoint>"+JSON.stringify({stage:"not-started",nextOwner:"lead",nextStep:"Fixture state"})+"</operation-checkpoint>");
-  },undefined,undefined,undefined,undefined,undefined,true);
-  f.channels.receive(message("old-action",originalText));
-  await f.app.poll();
-  await entering.promise;
-  const task=f.ledger.tasks()[0]!;
-  try{
-    f.channels.receive({...message("fresh-select",fresh),channel:"web",senderId:"console-operator",operatorTaskInput:{taskId:task.id,sessionId:"lead"}});
-    await f.app.poll();
-  }finally{release.resolve();}
-  await f.app.waitForWork();
-  assert.deepEqual(actions,[originalText,fresh]);
-  assert.equal(controls,0);
-});
+// Current native SDK equivalent: sdk-native-superseded-peer-contract.test.ts.
 
 test("Router acknowledgment is sent without review and the Lead starts", {timeout:5000}, async t=>{
   let acceptanceReviews=0; const started=Promise.withResolvers<void>();
@@ -1400,40 +1271,7 @@ test("Router acknowledgment is sent without review and the Lead starts", {timeou
   assert.ok(f.sent.some(intent=>intent.id.endsWith(":ack")));
 });
 
-test("stale review recovery cannot reopen the Lead after a newer operation result", {timeout:6000}, async t=>{
-  const first="Start operation", fresh="Start a new attempt", url="https://example.test/device?client=cli", code="NATIVE-NEW-TEST";
-  const pending=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
-  const calls:string[]=[];
-  let reviewed=0;
-  const privateRoute:ChannelAdapter["privateRecipient"]=actor=>actor==="operator"?{channel:"fixture",conversationId:"operator-dm",recipientId:actor}:undefined;
-  const f=await fixture(t,async(o,turn,observe)=>{
-    if(o.role==="router")return result("router","",{action:"work",title:"Authorized operation",instruction:turn.message,operationGoal:"verified"});
-    if((o.role === "review" || o.role === "goal-review")){
-      if(++reviewed===1){pending.resolve();await release.promise;return result("review","",{accepted:false,reason:"Old result needs rework"});}
-      return result("review","",{accepted:true,reason:"The native client returned a user challenge.",finalApproved:false,authorizationHandoffApproved: o.reviewScope === "outward"});
-    }
-    calls.push(turn.message);
-    if(turn.message===first) return result("original-lead","Old result.\n<operation-checkpoint>"+JSON.stringify({stage:"not-started",nextOwner:"lead",nextStep:"Old attempt only."})+"</operation-checkpoint>");
-    assert.equal(turn.message,fresh);
-    observe?.({type:"assistant",message:{content:[{type:"tool_use",id:"issued",name:"Bash"}]}} as SDKMessage);
-    observe?.({type:"user",message:{content:[{type:"tool_result",tool_use_id:"issued",content:"Visit "+url+" and compare "+code}]}} as SDKMessage);
-    return result("original-lead","Awaiting the account holder.\n<operation-checkpoint>"+JSON.stringify({stage:"started",nextOwner:"requester",nextStep:"Confirm the current official challenge.",receiptId:"issued",authorization:{verificationUrl:url,userCode:code,expiresAt:new Date(Date.now()+120000).toISOString(),presentation:"originating-client"}})+"</operation-checkpoint>");
-  },undefined,undefined,undefined,undefined,privateRoute,true);
-  f.app.setAssistanceFallbackChannel("fixture","operator-dm",true);
-  f.channels.receive(message("earlier-operation",first));
-  await f.app.poll();await pending.promise;
-  const id=f.ledger.tasks()[0]!.id;
-  try{
-    f.channels.receive({...message("new-request",fresh),channel:"web",senderId:"console-operator",operatorTaskInput:{taskId:id,sessionId:"original-lead"}});
-    await f.app.poll();
-  }finally{release.resolve();}
-  await f.app.waitForWork();
-  assert.deepEqual(calls,[first,fresh]);
-  assert.equal(f.sent.filter(m=>m.text.includes(code)).length,1);
-  assert.equal(f.ledger.task(id)?.work?.result, "Awaiting the account holder.");
-  assert.equal(f.ledger.task(id)?.followUp?.plan.kind,"person");
-  assert.equal(f.ledger.task(id)?.work?.operation?.stage,"started");
-});
+// Current native SDK equivalent: sdk-native-superseded-peer-contract.test.ts.
 
 test("a recall while Router is deciding does not launch the withdrawn request", async t => {
   const entered = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
@@ -1856,67 +1694,7 @@ test("closed historical update stays closed until its original Lead actually dec
   assert.equal(f.ledger.tasks().length,1);
 });
 
-test("two unchanged external due checks close without delivery, then a cross-conversation update resumes the same Lead", async t => {
-  const taskId="parked-external";
-  const initialAt=new Date(Date.now()-1000).toISOString();
-  const latestAt=new Date(Date.now()+60000).toISOString();
-  const initial={kind:"person" as const,assignee:"alice",receiptId:"help",nextStep:"verify build artifact",checkAt:initialAt};
-  const last={...initial,checkAt:latestAt,lastCheck:true};
-  let checks=0, reviews=0, executions=0;
-  const f=await fixture(t,async(o,turn)=>{
-    if(o.role==="router") {
-      assert.match(o.guidance ?? "",/Material new evidence|materially advances a task closed while waiting/);
-      return result("router","",{action:"work",taskId,resume:true,instruction:"Use the newly available artifact."});
-    }
-    if((o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") {
-      reviews++;
-      assert.match(turn.currentFacts?.join("\n") ?? "",/"lastCheck":true/);
-      return result("ending-review","",{accepted:true,finalApproved:true,reason:"Two unchanged checks; close without completion."});
-    }
-    if((o.role === "review" || o.role === "goal-review")) return result("review","",{accepted:true,finalApproved:true,reason:"Artifact verified."});
-    if(turn.event==="ledger-notice") {
-      checks++;
-      assert.equal(o.resume,"original-lead");
-      const due=JSON.parse(turn.message);
-      assert.equal(!!due.plan.lastCheck,checks===2);
-      return result("original-lead","",checks===1 ? {action:"follow_up",followUp:last}
-        : {action:"close",waiting:true,instruction:"Artifact still missing after final check."});
-    }
-    executions++;
-    assert.equal(o.resume,"original-lead");
-    assert.match(turn.currentFacts?.join("\n") ?? "",/Original unresolved waiting condition/);
-    return result("original-lead","Artifact verified.");
-  });
-  const source={channel:"fixture",conversationId:"test-room",messageId:"original"};
-  f.ledger.createTask({id:taskId,title:"Await artifact",source});
-  f.ledger.record(taskId,{kind:"start"});
-  f.ledger.record(taskId,{kind:"link-session",role:"work",sessionId:"original-lead"});
-  f.ledger.recordReceipt({id:"help",taskId,source,outcome:"sent",purpose:"assistance",recipientId:"alice",messageId:"help-sent",
-    assistance:{channel:"fixture",conversationId:"helper-room",nextStep:initial.nextStep,checkAt:initialAt}});
-  f.ledger.record(taskId,{kind:"follow-up",plan:initial});
-  await f.app.patrol(new Date().toISOString()); await f.app.waitForWork();
-  assert.equal(checks,1);
-  assert.deepEqual(f.ledger.task(taskId)?.followUp?.plan,last);
-  assert.equal(f.ledger.task(taskId)?.phase,"running");
-  await f.app.patrol(latestAt); await f.app.waitForWork();
-  const closed=f.ledger.task(taskId)!;
-  assert.equal(checks,2);
-  assert.equal(reviews,0);
-  assert.equal(closed.phase,"closed");
-  assert.equal(closed.delivery,undefined);
-  assert.equal(closed.followUp,undefined);
-  assert.deepEqual(closed.closure?.waiting,last);
-  assert.equal(f.sent.length,0);
-  await f.app.patrol(new Date(Date.parse(latestAt)+600000).toISOString());
-  assert.equal(checks,2);
-  f.channels.receive({...message("progress","The build is ready"),conversationId:"other-room",senderId:"alice"});
-  await f.app.poll(); await f.app.waitForControl(); await f.app.waitForWork();
-  assert.equal(executions,1);
-  assert.equal(f.ledger.tasks().length,1);
-  assert.equal(f.ledger.task(taskId)?.sessions.work,"original-lead");
-  assert.ok(f.ledger.events(taskId).some(e=>e.kind==="resume"));
-  assert.deepEqual(f.ledger.events(taskId).find(e=>e.kind==="close" && e.waiting)?.waiting,last);
-});
+// Current native SDK equivalent: sdk-native-parked-external-contract.test.ts.
 
 test("an unbound scheduled decision can advance the existing goal instead of creating a duplicate", async t => {
   const future = new Date(Date.now()+3_600_000).toISOString();
