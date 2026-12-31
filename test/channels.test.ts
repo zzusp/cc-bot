@@ -496,6 +496,18 @@ test("same logical reply reuses a pending or sent receipt even when recovery cre
   store.close();
 });
 
+test("an admitted inbound message is not handed to Router again until a restart recovery", () => {
+  const store = new ChannelStore(":memory:");
+  try {
+    store.receive(msg("router-once"));
+    const first = store.nextBatch(1);
+    assert.equal(first.length, 1);
+    assert.deepEqual(store.nextBatch(1), []);
+    assert.equal(store.recoverUnfinishedHandoffs(), 1);
+    assert.deepEqual(store.nextBatch(1).map(row => row.message.messageId), ["router-once"]);
+  } finally { store.close(); }
+});
+
 test("historical final delivery only reads the exact native structured reply call", async () => {
   const { nativeReplyText } = await import("../src/console/web-sessions.ts");
   const root = resolve(tmpdir());

@@ -723,6 +723,7 @@ export class CCApplication {
   constructor(options: ApplicationOptions) {
     this.#options = options;
     mkdirSync(options.dataDir, { recursive: true });
+    options.channels.store.recoverUnfinishedHandoffs();
     this.#receipts.push(...(options.eventHistory?.recentReceipts().slice().reverse() ?? []));
     try {
       this.#routerId = readFileSync(join(options.dataDir, "router-session"), "utf8").trim() || undefined;

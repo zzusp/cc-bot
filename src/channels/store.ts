@@ -499,6 +499,7 @@ export class ChannelStore {
       ) SELECT sequence, body, received_at, stored_at, handed_off_at
         FROM channel_inbox AS inbox
         WHERE acknowledged = 0 AND NOT (${superseded("inbox")})
+        AND (inbox.handed_off_at IS NULL OR inbox.router_decision IS NOT NULL)
         AND inbox.sequence NOT IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM channel_control_lookup WHERE sequence = inbox.sequence)
         AND NOT EXISTS (
@@ -547,6 +548,11 @@ export class ChannelStore {
         }
       }
     });
+  }
+
+  recoverUnfinishedHandoffs(): number {
+    return Number(this.#db.prepare(`UPDATE channel_inbox SET handed_off_at = NULL
+      WHERE acknowledged = 0 AND handed_off_at IS NOT NULL AND router_decision IS NULL`).run().changes);
   }
 
   correction(sequence: number): MessageCorrection | undefined {
