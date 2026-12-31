@@ -4214,7 +4214,7 @@ export class CCApplication {
           "Recorded assistance receipts for this task (only these IDs may be used as person receiptId): " + JSON.stringify(assistanceReceipts),
           "A native SendMessage or peer receipt is not an assistance receiptId.",
           "No active follow-up. Current time: "+new Date().toISOString(),
-          "Any new follow-up checkAt must be recomputed from this current time, use an explicit timezone, and be strictly later; never reuse the previous checkAt."]
+          "Any new follow-up checkAt must be recomputed from this current UTC instant, use an explicit timezone, and parse to a strictly later absolute instant regardless of the displayed offset; never reuse the previous checkAt or compare clock text without converting the offset."]
       },{taskId,traceId:claim.claimed,ledgerReminder:true,resume:s.sessionId,readOnlyProgress:true,
         schema:settlementSchema,guidance:settlementGuide}).catch(error=>{
           // SDK 内部重试耗尽只结束当前一次补做，不把断网或限额当作业务失败。
@@ -4250,7 +4250,7 @@ export class CCApplication {
               "Only use a receiptId from the recorded assistance receipts below; never use an internal SendMessage or peer receipt ID.",
               "Recorded assistance receipts: " + JSON.stringify(this.ledger.assistanceReceipts(taskId).map(receipt => this.#receiptEvidence(receipt))),
               "Use the existing assistance path and a real future checkAt.",
-              "Current time: " + new Date().toISOString()
+              "Current UTC instant: " + new Date().toISOString() + ". The new checkAt must parse to an absolute instant later than this value; a local clock time with +08:00 that is earlier in UTC is invalid."
             ]
           }, {
             taskId,
