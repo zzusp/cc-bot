@@ -1183,8 +1183,8 @@ export class CCApplication {
       const count = this.channels.store.requeueFailedForTask(taskId);
       // A confirmed reply already answers this exact source. Never resume its
       // terminal task just to clear the stale failed inbox marker.
-      if (task.phase === "delivered" && task.delivery) {
-        const receipt = this.ledger.receipt(task.delivery.receiptId);
+      if (task.phase === "delivered" || task.phase === "closed") {
+        const receipt = task.delivery ? this.ledger.receipt(task.delivery.receiptId) : task.work && this.ledger.finalReceiptsForWork(task.work.eventId).find(item=>item.outcome === "sent" && deliveryFulfillsRequest(task!,item));
         const source = receipt?.source;
         const entry = source && this.channels.store.message(source.channel,source.conversationId,source.messageId,true);
         if (entry) this.channels.acknowledge([entry.sequence]);
