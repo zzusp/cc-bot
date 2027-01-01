@@ -366,11 +366,16 @@ test("missing old Bot quote is read in its original room, used to find the conti
 // The native independent finding now advances evidence within the original Lead turn (goal-review contract).
 
 
-test("Router closes the requested import tasks instead of confirming a future check", async t => {
+test("Router sends a stop request to each selected Lead instead of closing tasks itself", async t => {
   const request = "导入导出那几项任务先放一放，之后确定了再说";
   const ids = ["fixture-basic-flow", "fixture-intermediate-flow"];
+  const leadInputs: string[] = [];
   const f = await fixture(t, async (options, turn) => {
-    if ((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The requester explicitly asked to stop these selected tasks."});
+    if (options.role === "review" || options.role === "goal-review") return result("ending-review","",{accepted:true,finalApproved:true,reason:"The requester explicitly asked to stop these selected tasks."});
+    if (options.role === "lead") {
+      if (!options.readOnlyProgress) leadInputs.push(turn.task!);
+      return result("lead-"+turn.task,"The Lead is considering the original stop request.");
+    }
     assert.equal(options.role, "router");
     assert.equal(turn.message, request);
     for (const id of ids) assert.ok(turn.evidence?.some(line => line.includes(id)));
@@ -384,23 +389,21 @@ test("Router closes the requested import tasks instead of confirming a future ch
   }
   f.channels.receive(message("set-aside", request));
   assert.equal(await f.app.poll(), 1);
+  await f.app.waitForWork();
+  assert.deepEqual([...new Set(leadInputs)].sort(), [...ids].sort());
   for (const id of ids) {
-    const task=f.ledger.task(id)!;
-    assert.equal(task.phase, "closed");
-    assert.equal(task.closure?.reason, request);
-    assert.equal(task.followUp, undefined);
-    assert.equal(f.app.snapshot().tasks.find(x=>x.id===id)?.waiting, undefined);
+    assert.notEqual(f.ledger.task(id)?.phase, "closed", "A Router stop request cannot settle the task before the Lead decides");
+    assert.ok(!f.ledger.events(id).some(event=>event.kind==="cancel"));
   }
   assert.equal(f.ledger.task("unrelated")?.followUp?.plan.kind, "time");
-  assert.equal(f.ledger.nextDue("2030-01-01T06:00:01Z")?.taskId, "unrelated");
-  assert.equal(f.sent.length, 1);
-  assert.equal(f.sent[0]?.replyTo, "set-aside");
+  assert.equal(f.sent.length, 0,"Router must not send a task closure confirmation");
 });
 
 test("patrol sends one due message and applies the decision after Control reports back", async t => {
   const turns: string[] = [];
   const f = await fixture(t, async (options, turn) => {
     if (options.role === "control") return result("control", "The original receipt is still missing.");
+    assert.equal(options.role,"lead");
     turns.push(turn.message);
     if (!turn.evidence?.some(line=>line.startsWith("Control findings:"))) return result("router", "", {action:"control",instruction:"Check original receipt"});
     assert.equal(turn.objective,"Continue the original task.");
@@ -409,6 +412,7 @@ test("patrol sends one due message and applies the decision after Control report
     return result("router", "", {action:"follow_up",followUp:{kind:"time",checkAt:"2030-01-02T06:00:00Z",nextStep:"Verify receipt",assignee:"Bot"}});
   });
   const task=f.ledger.createTask({id:"due-fixture",title:"Check initial receipt"});
+  f.ledger.record(task.id,{kind:"link-session",role:"lead",sessionId:"original-due-lead"});
   f.ledger.record(task.id,{kind:"follow-up",id:"first-due",plan:{kind:"time",checkAt:"2030-01-01T06:00:00Z",nextStep:"Check",assignee:"Bot"}});
   const due=await f.app.patrol("2030-01-01T06:00:01Z");
   assert.equal(due?.id,"follow-up:first-due");
@@ -417,34 +421,25 @@ test("patrol sends one due message and applies the decision after Control report
   assert.equal(await f.app.patrol("2030-01-01T06:00:02Z"),undefined);
 });
 
-test("Router sends the screenshot acknowledgment before closing the selected tasks and never repeats a closure", async t => {
+test("Router does not send a pre-close acknowledgment or reopen already settled Lead tasks", async t => {
   const ids = ["fixture-ilcd", "fixture-unlock"];
-  const line = "能看到了，我现在关闭这两个任务。";
-  const observed: (string | undefined)[][] = [];
-  const f = await fixture(t, async (o,turn) => (o.role === "review" || o.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal"
-    ? result("ending-review","",{accepted:true,finalApproved:true,reason:"The requester explicitly asked to close the selected tasks."})
-    : result("router", "", {action:"close",closeTaskIds:ids,beforeCloseText:line}),
-    undefined, (intent, ledger) => {
-      assert.equal(intent.text, line);
-      observed.push(ids.map(id => ledger.task(id)?.phase));
-    });
+  const line = "Router must not send this acknowledgment";
+  const f = await fixture(t, async (o,turn) => {
+    if(o.role==="lead")return result("original-"+turn.task,"",{kind:"status",action:"observe"});
+    assert.equal(o.role,"router");
+    return result("router", "", {action:"close",closeTaskIds:ids,beforeCloseText:line});
+  });
   const source = {channel:"fixture",conversationId:"test-room",messageId:"original"};
   for (const id of ids) {
     f.ledger.createTask({id,title:id,source});
-    f.ledger.record(id,{kind:"follow-up",plan:{kind:"time",nextStep:"Check",assignee:"Bot",checkAt:"2030-01-01T06:00:00Z"}});
+    f.ledger.record(id,{kind:"link-session",role:"lead",sessionId:"original-"+id});
+    f.ledger.record(id,{kind:"close",reason:"Original Lead already decided closure"});
   }
-  f.channels.receive(message("readable", "现在能看到截图了么"));
+  const closureIds=ids.map(id=>f.ledger.task(id)?.closure?.eventId);
+  f.channels.receive(message("again", "Stop the selected tasks"));
   assert.equal(await f.app.poll(), 1);
-  assert.deepEqual(observed, [["queued","queued"]]);
-  const closureIds = ids.map(id => {
-    const t = f.ledger.task(id)!;
-    assert.equal(t.phase,"closed");
-    assert.equal(t.followUp,undefined);
-    return t.closure?.eventId;
-  });
-  f.channels.receive(message("again", "现在能看到截图了么"));
-  assert.equal(await f.app.poll(), 1);
-  assert.equal(f.sent.length,1);
+  await f.app.waitForWork();
+  assert.equal(f.sent.length,0);
   assert.deepEqual(ids.map(id=>f.ledger.task(id)?.closure?.eventId),closureIds);
 });
 

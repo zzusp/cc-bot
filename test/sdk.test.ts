@@ -1287,6 +1287,11 @@ test("explicit Lead close does not wait for an unfinished Team assignment", {tim
     const result=await Promise.race([runner.run({objective:"Close the task without waiting",message:"Close immediately after assigning the independent check."}),new Promise<never>((_,reject)=>{timeout=setTimeout(()=>reject(new Error("Lead close waited for an unfinished member: "+JSON.stringify(f.requests.map(r=>({system:JSON.stringify(r.system).includes("independent team member")?"member":"lead",last:JSON.stringify(r.messages.at(-1)).slice(-320)}))))),25000);})]);
     assert.equal((result.output as {decision:{kind:string}}).decision.kind,"close");
     assert.equal(lateSent,false,"The Lead decision must return before the member sends its result");
+    const leadCalls = f.requests.filter(r=>!JSON.stringify(r.system).includes("independent team member")).length;
+    release.resolve();
+    await new Promise(resolve=>setTimeout(resolve,500));
+    assert.equal(f.requests.filter(r=>!JSON.stringify(r.system).includes("independent team member")).length,leadCalls,
+      "A late peer result must not reopen or trigger a new Lead model decision after its explicit close");
   }finally{
     clearTimeout(timeout);
     release.resolve();

@@ -86,7 +86,6 @@ export type Decision = {
   resume?: boolean;
   waiting?: boolean;
   closeTaskIds?: string[];
-  beforeCloseText?: string;
   blockedReport?: string;
   blockedSummary?: { blocker: string; ask: string; nextStep?: string };
   blockedOwnerRef?: SourceRef;
@@ -139,9 +138,7 @@ const decisionSchema = {
     operationGoal: {enum:["started","verified"], description:"For an external-effect goal, use started only for requested initiation, otherwise verified; omit for research or advice."},
     updatedTitle: { type: "string", description: "For an existing task, update its concise title only if the current request clarifies or materially changes its goal." },
     closeTaskIds: { type: "array", items: { type: "string" },
-      description: "For close only: exact ledger IDs of all confirmed tasks the requester wants closed. The reply text is sent after the closure is recorded, so say what is closed, not what you will close." },
-    beforeCloseText: { type: "string",
-      description: "For close only: a short acknowledgment sent before recording the closure, when the requester asks whether missing evidence is now readable and the original closure can proceed." },
+      description: "For an explicitly requested immediate stop only: exact task IDs to interrupt technically. Their original Leads receive the request and decide whether and how to settle the tasks." },
     blockedSummary: {
       type: "object", required: ["blocker", "ask"], additionalProperties: false,
       description: "Use with close when a real blocker must be reported externally. These are requester-facing sentences, not a handoff or audit log.",
@@ -166,7 +163,7 @@ const decisionSchema = {
       description: "For a Control read-only lookup of this channel conversation, supply the requested time window as ISO timestamps with an explicit time zone. 'Today' in a Beijing conversation means midnight in UTC+08:00 to the request time.",
       properties: { from: { type: "string" }, to: { type: "string" } }
     },
-    controlAction: { enum: ["close", "follow_up", "lead", "delivered"] },
+    controlAction: { enum: ["close", "follow_up", "lead", "delivered"], description:"Control identifies the task from recorded facts; the original Lead receives the user request and owns its decision." },
     controlChecks: { type: "array", items: { enum: ["tasks", "conversation", "receipts"] },
       description: "Use only when separate evidence analyses can run independently and their findings need to be combined. Routine lookup of task, conversation, and receipt records is one Control lookup; omit this field." },
     deliveryTarget: { type:"object", required:["channel","conversationId","conversationKind"], additionalProperties:false,
@@ -475,9 +472,9 @@ export const dispatchGuide = [
   "Choose one owner per message. For ordinary ready-to-send communication use reply; replyRecipient {name,channelId} lets Contact resolve a named private recipient. Do not create a task merely to transmit a message. Answer directly when the facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign a new Lead for an independent goal. Pass the outcome, facts and authorized scope, not steps. An optional acknowledgment is not the answer.",
   "Lead sends its own outward task messages directly through ChannelGateway. Router routes incoming messages and may send its own direct answers, but must not forward Lead messages, send for Lead or wait for delivery on Lead’s behalf. No outward content or receipt is synchronised to Router.",
   "For an explicit request to execute now, choose lead with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Choose lead with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
-  "Use a native inquiry route for task_progress or task_verify, or a native steer route to an active Lead for work, task_message, task_progress or task_verify. Decide the action from the conversation first. For an explicit cancellation, return StructuredOutput action close with the selected task IDs directly; the host stops the running Lead. Do not send close through a native inquiry or steer route. Otherwise return a structured routing decision first; do not guess a Lead address.",
+  "Use a native inquiry route for task_progress or task_verify, or a native steer route to an active Lead for work, task_message, task_progress or task_verify. Decide the action from the conversation first. For a request to stop, cancel or close an existing task, route the original request to its Lead. If the user explicitly requires immediate interruption of a running operation, action close may identify the task IDs for that technical interruption. The original Lead still decides settlement and whether to send confirmation. Otherwise return a structured routing decision first; do not guess a Lead address.",
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
-  "When asked to stop existing work, close the matching tasks without claiming delivery. For an explicit correction or recall request use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
+  "When asked to stop existing work, identify the matching tasks and route the request to their Leads; do not decide closure or draft task confirmations. For an explicit correction or recall request use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
   "For a new task or assistance request, decide from the conversation whether acknowledging it would help. Consider the likely wait, prior replies and the requester’s preference. Include one short natural sentence in text if useful, otherwise omit text and proceed silently. When making a commitment, supply the supported completion estimate in expectedAt or estimateMinutes, or the next progress report in checkInAt. These are distinct from internal follow-up checks. Only promise a time you actually choose; the service never invents a default. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
   "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record explicitly established durable preferences, decisions and verified factual corrections even without a remember request. Resolve material conflicts between messages and memory against the relevant original evidence before changing a factual record; if unresolved, preserve the record and distinguish the uncertainty in your reply. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
@@ -1072,6 +1069,7 @@ export class CCApplication {
     let operationResult: ControlActionResult | undefined;
     if (target && intent.operation && result.sessionId) {
       operationResult = await this.#applyControlAction(entry, target, intent.operation, result.sessionId);
+      if (intent.operation.action !== "work" && operationResult.outcome === "recorded") return acknowledge();
     }
     const turn: Turn = {
       event:"control-result", objective: operationResult
@@ -1159,24 +1157,12 @@ export class CCApplication {
     });
     const notExecuted = (reason: string): ControlActionResult => ({ outcome: "not-executed", reason, task: taskIdentity(task) });
     try {
-      if (action.action === "close" || action.action === "follow_up") {
-        if (action.action === "close" && !await this.#reviewEnding(task, action.reason ?? entry.message.text, entry.message.text))
-          return notExecuted("ending-not-approved");
-        const updated = this.ledger.record(task.id, action.action === "close"
-          ? { id: eventId, kind: "cancel", reason: action.reason ?? entry.message.text }
-          : { id: eventId, kind: "follow-up", plan: action.plan });
-        if (action.action === "close") await this.#liveWork.get(task.id)?.runner.cancel();
-        return { outcome: "applied", task: readback(updated) };
-      }
-      if (action.action === "delivered") {
-        const current = this.ledger.task(task.id) ?? task;
-        if (current.delivery) return { outcome: "applied", task: readback(current) };
-        const receipt = current.work && this.ledger.finalReceiptsForWork(current.work.eventId).find(item =>
-          item.taskId === task.id && item.outcome === "sent" && item.messageId && deliveryFulfillsRequest(current, item));
-        if (!receipt) return notExecuted("no-confirmed-final-channel-receipt");
-        const updated = this.ledger.finishGoalReviewedDelivery(task.id, receipt.workEventId!, receipt.id);
-        if (!updated) return notExecuted("no-confirmed-goal-reviewed-final-delivery");
-        return { outcome: "applied", task: readback(updated) };
+      if (action.action !== "work") {
+        const instruction = entry.message.text;
+        const assigned = await this.#routeExistingTaskInput(entry, task, instruction);
+        return assigned ? { outcome: "recorded", task: readback(this.ledger.task(task.id) ?? task),
+          reason: "The original Lead received the request and remains responsible for its decision." }
+          : notExecuted("original-lead-not-started");
       }
       if (!this.ledger.event(eventId)) {
         const source = sourceOf(entry), traceId = traceOf(entry);
@@ -1713,6 +1699,14 @@ export class CCApplication {
     // A due Router assignment names Lead; dispatch it through the existing work path.
     if ((decision as {action:string}).action === "lead")
       decision = {...decision, action:"work"};
+    if (!owner && task && (decision.action === "close" || decision.action === "follow_up")) {
+      // A Router selection is routing, not the task owner's settlement. Supply
+      // the due notice and its evidence to the original Lead for a decision.
+      this.#startWork(task, turn.objective, undefined, undefined, notice.id, undefined, undefined, [], notice,
+        undefined, [...(turn.evidence ?? []), "Due notice: " + JSON.stringify(notice),
+          ...(dueControlFacts ? ["Control findings: " + dueControlFacts] : [])], undefined, undefined, undefined, true);
+      return notice;
+    }
     if (assistanceGap && task?.source && notice.kind === "interruption" && decision.action === "assist" &&
         decision.assistance && (noAssistanceSend || assistanceReceipt?.outcome === "failed")) {
       const operation = notice.id + ":assistance";
@@ -1813,7 +1807,6 @@ export class CCApplication {
       if (!reason && notice.kind !== "schedule") return notice;
       const waiting = decision.waiting && notice.kind==="follow-up" ? notice.plan : undefined;
       const event = { kind: "close", reason: reason || "No work remains", ...(waiting && {waiting}) } as const;
-      if (!owner && !await this.#reviewEnding(task,event.reason,JSON.stringify(notice),notice.id,waiting)) return notice;
       if (notice.kind === "schedule") { this.ledger.applyScheduledTaskDecision(notice, event); return notice; }
       this.ledger.applyDueTaskDecision(notice, event);
       return notice;
@@ -2606,7 +2599,7 @@ export class CCApplication {
       ? candidates.flatMap(task=>{const live=this.#inlineLiveInquiry(entry,task,traceId);return live?[live]:[];}) : [];
     const routingTurn:Turn={...turn,...(inline&&{route:{to:inline.address,firstLine:inline.reference,taskId:inline.taskId}}),
       ...(liveInquiries.length&&{currentFacts:[...turn.currentFacts??[],
-        "The following original Leads are currently available for native steer. Decide whether a message belongs to one from the conversation and evidence. For work, task_message, task_progress or task_verify, use SendMessage in this very turn with the chosen to and firstLine, a newline, then JSON with your routing decision (action, taskId, instruction and any updatedTitle). Return ignore after sending. For cancellation use StructuredOutput action close directly; do not send close to a native route. For other actions use your normal routing decision. Available native routes: "+JSON.stringify(liveInquiries.map(x=>({to:x.address,firstLine:x.reference,taskId:x.taskId})))]})};
+        "The following original Leads are currently available for native steer. Decide whether a message belongs to one from the conversation and evidence. For work, task_message, task_progress or task_verify, use SendMessage in this very turn with the chosen to and firstLine, a newline, then JSON with your routing decision (action, taskId, instruction and any updatedTitle). Return ignore after sending. Route ordinary cancellation requests as work to the original Lead. Use action close only for an explicit request to immediately interrupt the running operation; the Lead makes the final decision. For other actions use your normal routing decision. Available native routes: "+JSON.stringify(liveInquiries.map(x=>({to:x.address,firstLine:x.reference,taskId:x.taskId})))]})};
     let routed: Decision|undefined = planned;
     if (!routed) {
       try {routed=await this.#askRouter<Decision>(routingTurn,undefined,{traceId,inline,liveInquiries},entry.admittedAt);}
@@ -2700,6 +2693,33 @@ export class CCApplication {
     return selected?.followUp ? {...decision,action:"task_message"} : {...decision,action:"work",instruction:decision.instruction ?? text};
   }
 
+  async #routeExistingTaskInput(entry: InboxEntry, task: Task, instruction: string, interruptNow = false): Promise<boolean> {
+    const traceId = traceOf(entry);
+    const live = this.#liveWork.get(task.id);
+    if (interruptNow && live) {
+      // Interrupt the actual SDK operation only. This does not record a task
+      // closure, send a confirmation, or substitute for the original Lead.
+      await live.runner.cancel();
+      await this.#inFlight.get(task.id);
+      task = this.ledger.task(task.id) ?? task;
+    } else if (live && !this.#options.run) {
+      return this.#dispatchLead(entry, [task], {action:"work",taskId:task.id,instruction}, traceId);
+    }
+    if (task.phase === "closed" || task.phase === "delivered") {
+      // An actual new request can still concern a finished task. Let its Lead
+      // interpret the message without automatically reopening the task.
+      await this.#finishLeadMessage(task.id,entry);
+      return true;
+    }
+    // Start or resume the existing task's Lead directly from the actual user
+    // input. No additional Router decision and no Router-authored reply.
+    const operation = operationOf(entry), source = sourceOf(entry);
+    const attachments = await this.#materialize(entry, task.id);
+    task = this.ledger.record(task.id, {id:operation+":requirements:"+task.id,kind:"add-source",source,requirement:true});
+    this.#startWork(task,instruction,undefined,attachments,traceId,undefined,undefined,[entry],undefined,undefined,[],undefined,undefined,undefined,true);
+    return true;
+  }
+
   async #applyDecision(entry: InboxEntry, candidates: Task[], decision: Decision, workBatch?: Map<string, QueuedBatchWork>, nativeIncoming?:NativeInquiry) {
     const source = sourceOf(entry), text = entry.message.text;
     decision=this.#routedLeadAssignment(decision,text);
@@ -2769,8 +2789,7 @@ export class CCApplication {
         await this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry], undefined, undefined, continuationFacts, undefined,nativeIncoming);
       } else this.#startWork(task, instruction, undefined, attachments, traceId, undefined, undefined, [entry], undefined, undefined, continuationFacts);
     } else if (decision.action === "follow_up" && task && decision.followUp) {
-      this.ledger.record(task.id, {kind:"follow-up",plan:decision.followUp});
-      if (decision.text) await this.#sendRouterReply(entry, {text:decision.text, outline:decision.outline}, task);
+      return this.#routeExistingTaskInput(entry,task,text);
     } else if (decision.action === "assist" && decision.assistance) {
       if (task) {
         const { recipientRef, recipientName, ownerRef, replyTo, channelId, privateOnly } = decision.assistance;
@@ -2793,44 +2812,16 @@ export class CCApplication {
         await this.patrol();
       }
     } else if (decision.action === "close") {
-      const blockedReport = formatBlockedReply(decision);
-      if (blockedReport) {
-        task ??= this.ledger.createTask({ id: operation, title: decision.title ?? text.slice(0, 120), source });
-        if (!task.source) task = this.ledger.record(task.id, { kind: "add-source", source });
-        await this.#reportAssistanceBlocker(task, {text:blockedReport,outline:decision.outline}, operation, traceId, decision.instruction, decision.blockedOwnerRef);
-        const pending = workBatch?.get(task.id);
-        if (pending && workBatch?.delete(task.id)) this.channels.acknowledge(pending.requests.map(({entry}) => entry.sequence));
-        return true;
-      }
       const selected = !explicit && decision.closeTaskIds?.length
-        ? [...new Set(decision.closeTaskIds)].map(id => this.ledger.task(id))
-        : [task];
+        ? [...new Set(decision.closeTaskIds)].map(id => this.ledger.task(id)) : [task];
       if (selected.some(item => !item)) return false;
-      for (const item of selected) {
-        if (item && item.phase !== "closed" && item.phase !== "delivered" &&
-            !await this.#reviewEnding(item,decision.instruction ?? text,text,traceId)) return false;
-      }
-      if (decision.beforeCloseText?.trim() && selected.some(item => {
-        const phase = item && (this.ledger.task(item.id) ?? item).phase;
-        return phase && phase !== "closed" && phase !== "delivered";
-      })) {
-        await this.#sendRouterReply(entry, {text:decision.beforeCloseText,outline:decision.outline,replyTo:decision.replyTo,mentions:decision.mentions}, undefined, ":ack");
-      }
-      const closed = [];
+      // Router's close is only a request for immediate technical interruption.
+      // The original Lead interprets the user's message and decides settlement.
       for (const item of selected) {
         if (!item) continue;
-        const current = this.ledger.task(item.id) ?? item;
-        closed.push(current.phase === "closed" || current.phase === "delivered" ? current :
-          this.ledger.record(item.id, { id: operation + ":close:" + item.id, kind: "cancel",
-            reason: decision.instruction ?? text }));
-        await this.#liveWork.get(item.id)?.runner.cancel();
-        const pending = workBatch?.get(item.id);
-        if (pending && workBatch?.delete(item.id)) {
-          this.channels.acknowledge(pending.requests.map(({ entry }) => entry.sequence));
-        }
+        if (!await this.#routeExistingTaskInput(entry,item,text,true)) return false;
       }
-      if (decision.text?.trim()) await this.#sendRouterReply(entry, {text:decision.text, outline:decision.outline,replyTo:decision.replyTo,mentions:decision.mentions},
-        closed.length === 1 ? closed[0] : undefined);
+      return true;
     } else if (decision.action === "reply" && decision.text) {
       const replyId = operation + ":reply";
       if (decision.replyRecipient) {
@@ -4365,7 +4356,7 @@ export class CCApplication {
     attachments?: string[], traceId?: string, onStarted?: () => void, startEventId?: string,
     currentRequests: readonly InboxEntry[] = [], due?: DueNotice,
     inheritedProgressRequest?: WorkProgressRequest, assistanceFacts: readonly string[] = [],
-    basedOn?: {workEventId:string; requirementEventId?:string}, nativeIncoming?:NativeInquiry, recoverRound?:string): Promise<void> {
+    basedOn?: {workEventId:string; requirementEventId?:string}, nativeIncoming?:NativeInquiry, recoverRound?:string, routedTaskInput = false): Promise<void> {
     // The ledger already owns this wake-up. startDueWork checks and consumes
     // the exact notice before the original Lead receives its continuation.
     const ledgerContinuation = (!!recoverRound || !!due && due.kind !== "schedule") && !nativeIncoming && !!this.ledger.task(task.id)?.sessions.lead;
@@ -4380,7 +4371,7 @@ export class CCApplication {
       return !!(quoted && message.senderId && selected?.work?.operation?.authorization &&
         this.ledger.taskForAssistanceReply(quoted,message.senderId)?.id===task.id);
     });
-    if (!this.#options.run && !nativeIncoming && !ledgerContinuation && !directLeadInput) {
+    if (!this.#options.run && !nativeIncoming && !ledgerContinuation && !directLeadInput && !routedTaskInput) {
       const existing=this.ledger.task(task.id);
       if (existing && existing.phase!=="closed" && existing.phase!=="delivered" && !existing.interruption)
         this.ledger.record(task.id,{id:id([task.id,existing.requirementEventId,"missing-native-assignment"]),

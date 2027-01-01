@@ -611,6 +611,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         take();
         if (turn.peer?.stopOnReceipt) await turn.peer.sending?.catch(() => {});
         turn.resolve(turn.supplementRefused ? { ...result, supplementInterruption: "refused" } : result);
+        // Completing the task is the Lead's decision. Retire this execution's
+        // SDK process immediately so a subsequently arriving Team message can
+        // never start another model turn. Its transcript remains resumable.
+        if (terminal) closeNow();
       }
       if (!closed) end(new RoleRunError("session-ended", providerAvailability(pending?.error), sessionId));
     } catch (error) {

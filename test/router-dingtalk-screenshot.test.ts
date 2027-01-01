@@ -13,7 +13,7 @@ const image = Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64");
 const imageMessage = "image-88", conversation = "fixture-room", textMessage = "text-90";
 const request = "[图片消息] 截图中的两项旧任务直接关闭。";
 
-for (const batch of [false, true]) test("Router can read a DingTalk screenshot before deciding existing task closure (" + (batch ? "batch" : "single") + ")", async t => {
+for (const batch of [false, true]) test("Router can read a DingTalk screenshot before routing a stop request to original Leads (" + (batch ? "batch" : "single") + ")", async t => {
   const dir = await mkdtemp(join(tmpdir(), "cc-router-image-"));
   const store = new ChannelStore(join(dir, "channels.sqlite"));
   const ledger = new TaskLedger(join(dir, "tasks.sqlite"));
@@ -45,8 +45,13 @@ for (const batch of [false, true]) test("Router can read a DingTalk screenshot b
   }});
   const channels = new ChannelGateway({ store, adapters:[adapter] });
   let routerReads = 0;
+  const leadReads:string[]=[];
   const app = new CCApplication({ workspace: dir, dataDir: dir, ledger, channels, run: withReplyReview(async (options, turn ) => {
-    if((options.role === "review" || options.role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return {sessionId:"ending-review",text:"",output:{accepted:true,finalApproved:true,reason:"Requester explicitly approved closing the selected task."},durationMs:0};
+    if(options.role === "review" || options.role === "goal-review") return {sessionId:"ending-review",text:"",output:{accepted:true,finalApproved:true,reason:"Review reported its observation."},durationMs:0};
+    if(options.role === "lead") {
+      if (!options.readOnlyProgress) { leadReads.push(turn.task!); assert.ok(turn.attachments?.length); }
+      return {sessionId:"lead-"+turn.task,text:"The original Lead received the stop request.",durationMs:0};
+    }
     assert.equal(options.role, "router");
     let output: Record<string, unknown> = { action: "ignore" };
     if (turn.message === request || turn.objective.startsWith("Process this numbered batch")) {
@@ -87,9 +92,11 @@ for (const batch of [false, true]) test("Router can read a DingTalk screenshot b
     receive(textMessage, "普通文字不必查附件");
     assert.equal(await app.poll(), 1);
   }
-  assert.deepEqual(calls, ["lookup", "download"]);
+  assert.deepEqual(calls, ["lookup", "download", ...tasks.map(()=>"download")]);
+  await app.waitForWork();
   assert.equal(routerReads, 1);
-  for (const id of tasks) assert.equal(ledger.task(id)?.phase, "closed");
+  assert.deepEqual([...new Set(leadReads)].sort(),[...tasks].sort());
+  for (const id of tasks) assert.ok(!ledger.events(id).some(event=>event.kind==="cancel"));
   assert.notEqual(ledger.task("unrelated")?.phase, "closed");
   assert.equal(ledger.tasks().length, 3);
 });

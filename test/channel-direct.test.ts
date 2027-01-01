@@ -99,11 +99,15 @@ test("Lead close is recorded in the original turn without a ledger patrol", {tim
   }finally{await app.close();ledger.close();store.close();}
 });
 
-test("explicit cancellation interrupts the live SDK Bash operation before acknowledging closure", {timeout:90000}, async t=>{
+test("explicit emergency stop interrupts the live SDK operation and original Lead decides closure", {timeout:90000}, async t=>{
   let taskId:string|undefined,startedPath="",latePath="";
   const f=await fixture(t,request=>{
     const all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
     if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      if(all.includes("cancel this test")){
+        if(!all.includes("toolu_cancel_confirm"))return {type:"tool_use",id:"toolu_cancel_confirm",name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:"Stopped by Lead",route:"cancel-room",final:false,disposition:{action:"reply"}})}};
+        return {type:"tool_use",id:"toolu_cancel_close",name:"StructuredOutput",input:{decision:{kind:"close",reason:"Lead honored the emergency stop request."}}};
+      }
       if(!all.includes("toolu_cancel_sleep")){
         const code="const fs=require('node:fs');fs.writeFileSync("+JSON.stringify(startedPath)+",'started');setTimeout(()=>fs.writeFileSync("+JSON.stringify(latePath)+",'late'),18000)";
         return {type:"tool_use",id:"toolu_cancel_sleep",name:"Bash",input:{command:"node -e "+JSON.stringify(code),description:"Run cancellable test operation",timeout:25000}};
@@ -111,7 +115,7 @@ test("explicit cancellation interrupts the live SDK Bash operation before acknow
       return {type:"tool_use",id:"toolu_cancel_stale",name:"StructuredOutput",input:{decision:{kind:"complete",reason:"The old operation returned."}}};
     }
     const publication=preparedRouterSend(request,"toolu_cancel_assign");if(publication)return publication;
-    if(last.includes("cancel this test")&&taskId){assert.match(JSON.stringify(request.system),/For an explicit cancellation, return StructuredOutput action close/); return {type:"tool_use",id:"toolu_cancel_route",name:"StructuredOutput",input:{action:"close",taskId,instruction:"Stop the explicitly cancelled task",outline:{conclusion:"Stopped"},text:"Stopped"}};}
+    if(last.includes("cancel this test")&&taskId){assert.match(JSON.stringify(request.system),/original Lead still decides settlement/); return {type:"tool_use",id:"toolu_cancel_route",name:"StructuredOutput",input:{action:"close",taskId,instruction:"Stop the explicitly cancelled task",outline:{conclusion:"Stopped"},text:"Stopped"}};}
     if(last.includes("toolu_cancel_assign"))return {type:"tool_use",id:"toolu_cancel_ignore",name:"StructuredOutput",input:{action:"ignore"}};
     return {type:"tool_use",id:"toolu_start_cancel",name:"StructuredOutput",input:{action:"lead",title:"Cancellable task",instruction:"Run the cancellable operation",outline:{conclusion:"Starting"},text:"Starting"}};
   });
@@ -128,10 +132,14 @@ test("explicit cancellation interrupts the live SDK Bash operation before acknow
     while(!existsSync(startedPath)&&Date.now()-start<15000)await wait(50);
     assert.ok(existsSync(startedPath),"SDK Bash actually began");
     taskId=ledger.tasks()[0]!.id;
+    const originalLead=ledger.task(taskId)?.sessions.lead; assert.ok(originalLead);
     receive("cancel-input","cancel this test");await app.poll();await app.waitForWork();
     assert.equal(ledger.task(taskId)?.phase,"closed");
-    assert.ok(ledger.task(taskId)?.closure?.cancelled);
-    assert.equal(sent.filter(text=>text==="Stopped").length,1);
+    assert.equal(ledger.task(taskId)?.sessions.lead,originalLead);
+    assert.equal(ledger.task(taskId)?.closure?.reason,"Lead honored the emergency stop request.");
+    assert.notEqual(ledger.task(taskId)?.closure?.cancelled,true);
+    assert.equal(sent.filter(text=>text==="Stopped by Lead").length,1);
+    assert.equal(sent.includes("Stopped"),false,"Router must not send the task closure confirmation");
     await wait(19000);
     assert.equal(existsSync(latePath),false,"Cancelled process must not perform its later effect");
   }finally{await app.close();ledger.close();store.close();}
