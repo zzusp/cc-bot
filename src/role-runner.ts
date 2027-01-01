@@ -218,9 +218,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
             }
           }
         }
-        if(!closed && !abortController?.signal.aborted && [...assigned.values()].includes(sessionName))
-          throw new RoleRunError("team-member-failed", undefined, sessionId);
-      })().catch(() => {
+      })().catch(()=>{}).finally(() => {
         member.close();
         memberStarts.delete(sessionName);
         for (const [address,name] of memberAddresses) if(name===sessionName) memberAddresses.delete(address);
