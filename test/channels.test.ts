@@ -477,7 +477,7 @@ test("historical delivery confirmation uses one verified same-room quote, never 
   } finally { store.close(); }
 });
 
-test("same logical reply reuses a pending or sent receipt even when recovery creates a new operation id", async () => {
+test("same wording is independent for new operations; replay retains the original receipt", async () => {
   let calls = 0;
   const store = new ChannelStore(":memory:");
   const adapter: ChannelAdapter = {
@@ -492,9 +492,33 @@ test("same logical reply reuses a pending or sent receipt even when recovery cre
   const first = await gateway.send({ ...target, id: "operation-1" });
   const duplicate = await gateway.send({ ...target, id: "operation-2" });
   assert.equal(first.messageId, "provider-1");
-  assert.deepEqual(duplicate, first);
-  assert.equal(calls, 1);
+  assert.equal(duplicate.messageId, "provider-2");
+  assert.notEqual(first.id, duplicate.id);
+  const replay = await gateway.send({ ...target, id: "operation-1" });
+  assert.deepEqual(replay, first);
+  assert.equal(calls, 2);
   store.close();
+});
+
+test("send operation identity persists pending and failed outcomes, a new call may send identical text", async () => {
+  const store = new ChannelStore(":memory:");
+  let calls=0,queries=0;
+  const gateway=new ChannelGateway({store,adapters:[{id:"dingtalk",async send(i){
+    calls++;
+    return {id:i.id,channel:i.channel,conversationId:i.conversationId,...(calls===1 ? {state:"pending" as const,providerId:"provider-pending"} : calls===2 ? {state:"failed" as const,reason:"provider failure"} : {state:"sent" as const,messageId:"confirmed-3"})};
+  },async status(receipt){queries++;assert.equal(receipt.providerId,"provider-pending");return {...receipt,state:"sent",messageId:"confirmed-1"};}}]});
+  try {
+    const body={channel:"dingtalk",conversationId:"chat-a",replySourceId:"request-1",replyTo:"request-1",text:"exact same message"};
+    const first=await gateway.send({...body,id:"call-1",toolCallId:"toolu_call1"});
+    assert.equal(first.state,"pending");
+    const pending=await gateway.send({...body,id:"call-1",toolCallId:"toolu_call1"});
+    assert.equal(pending.providerId,"provider-pending");assert.equal(calls,1);
+    assert.equal((await gateway.refresh(first.id))?.messageId,"confirmed-1");assert.equal(queries,1);assert.equal(calls,1);
+    assert.equal((await gateway.send({...body,id:"call-2",toolCallId:"toolu_call2"})).state,"failed");
+    assert.equal((await gateway.send({...body,id:"call-2",toolCallId:"toolu_call2"})).state,"failed");assert.equal(calls,2);
+    assert.equal((await gateway.send({...body,id:"call-3",toolCallId:"toolu_call3"})).messageId,"confirmed-3");assert.equal(calls,3);
+    assert.equal(store.receipt("call-1")?.toolCallId,"toolu_call1");
+  } finally {store.close();}
 });
 
 test("an admitted inbound message is not handed to Router again until a restart recovery", () => {

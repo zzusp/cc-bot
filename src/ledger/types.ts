@@ -129,6 +129,8 @@ export type LedgerEvent = (TaskEvent | { kind: "created"; title: string; source?
 
 export interface Receipt {
   id: string;
+  /** Actual SDK tool invocation for native outbound delivery. */
+  toolCallId?: string;
   taskId: string;
   source: SourceRef;
   outcome: "sent" | "failed" | "unknown";

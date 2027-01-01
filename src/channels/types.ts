@@ -88,6 +88,7 @@ export interface MessageCorrection {
 
 export interface SendIntent extends Destination {
   id: string;
+  toolCallId?: string;
   text: string;
   replyTo?: string;
   replySourceId?: string;
@@ -97,6 +98,7 @@ export interface SendIntent extends Destination {
 
 export interface DeliveryReceipt extends Destination {
   id: string;
+  toolCallId?: string;
   /** Written to the local conversation, not delivered to an external provider. */
   localOnly?: true;
   state: "pending" | "sent" | "unknown" | "failed" | "recalled" | "recall-unknown";

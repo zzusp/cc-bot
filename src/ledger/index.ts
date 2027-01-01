@@ -782,6 +782,7 @@ export class TaskLedger {
       if (next.outcome === "sent" && !next.messageId?.trim()) {
         throw new Error("A sent receipt requires the channel message ID");
       }
+      if (current?.toolCallId) next.toolCallId = current.toolCallId;
       if (current?.recipientId && !next.recipientId) next.recipientId = current.recipientId;
       if (current?.assistance) next.assistance = current.assistance;
       if (current?.assistanceIntentSeq !== undefined) next.assistanceIntentSeq = current.assistanceIntentSeq;
