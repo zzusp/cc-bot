@@ -5817,9 +5817,19 @@ export class CCApplication {
         if (final && !replyOperation) {
           // A receipt is for an actual send attempt, not a lifetime limit on the
           // Lead's final reply. A definitive failure admits a fresh attempt.
-          const existing = this.ledger.finalReceiptsForWork(workEventId).find(receipt=>!failed(receipt.id));
+          const report=approval as NativeReport;
+          // Different outward messages must have different provider operations.
+          // Reuse only the same destination and payload, including on resume.
+          const existing = this.ledger.finalReceiptsForWork(workEventId).find(receipt=>{
+            const observed=this.channels.store.receipt(receipt.id);
+            return !failed(receipt.id) && receipt.source.conversationId===report.route &&
+              (!report.deliveryTarget?.channel || receipt.source.channel===report.deliveryTarget.channel) &&
+              (observed?.sentText===undefined || observed.sentText===report.text) &&
+              (!report.replyTo || !observed?.originalReplyTo || observed.originalReplyTo===report.replyTo) &&
+              !!receipt.fileAttached===!!report.artifact;
+          });
           if (existing) operation=existing.id;
-          else if (failed(operation)) {
+          else if (this.ledger.receipt(operation) || this.channels.store.receipt(operation)) {
             const base=operation+":"+id([JSON.stringify(approval)]);
             operation=base;
             for(let attempt=1;failed(operation);attempt++)operation=base+":"+attempt;
