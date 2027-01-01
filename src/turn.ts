@@ -12,6 +12,8 @@ export interface Turn {
   operationAttempt?: { prior:"active"|"expired"|"none"; request:"new-input"|"confirmation"|"internal"; expiresAt?:string };
   botProfile?: string;
   message: string;
+  /** Names observed on current channel inputs, for the existing contact lookup only. */
+  contactNames?: readonly string[];
   task?: string;
   currentFacts?: readonly string[];
   memoryHints?: readonly string[];
@@ -146,7 +148,7 @@ const outwardReplyContract = [
   "A question about the sign-in method is not an instruction to start the login. Say whether login was actually started or finished based on evidence; if it was not, say what is needed next. In official headless flows distinguish a browserless runtime from the human account holder completing verification on the provider's official surface. Never ask for passwords, tokens or verification codes in chat. In a private account-holder handoff, show only the official page and the provider-issued user-facing challenge; the account holder completes it there, not in chat."
 ].join(" ");
 
-const sharedReplyStyle = "Write like a teammate, not a work report. Answer the current message in the first sentence; say what changed or what to do next only if useful. Use a name only when it helps. For a simple update, e.g. 记下了。以后查发布记录就看发布页。 Keep routine readbacks, verification procedure and unrelated things you did not do out of the reply unless they answer the question or change the next action. Preserve exact facts and material limits.";
+const sharedReplyStyle = "Write like a teammate, not a work report. Answer the current message in the first sentence; say what changed or what to do next only if useful. Use a name only when it helps. When addressing a person, identify the actual addressee from current channel metadata and conversation, then use the contact's established preferred form of address. Do not invent a nickname from their display name or reuse another person's greeting; if uncertain, reply naturally without a name. For a simple update, e.g. 记下了。以后查发布记录就看发布页。 Keep routine readbacks, verification procedure and unrelated things you did not do out of the reply unless they answer the question or change the next action. Preserve exact facts and material limits.";
 const recipientUnderstandingGuide = "When a recipient replies to a message sent by this Bot, compare the recipient's reply with the exact Bot message it answers, its quote/reply relation and the nearby conversation. Decide from the meaning whether the recipient understood the Bot's intended point. A clear mismatch calls for a concise clarification that states the intended meaning and replies to the message being clarified. Distinguish misunderstanding from disagreement, correction, new information, a request for more detail or an unanswered question. If the evidence is insufficient, do not assert that the recipient misunderstood; ask only the smallest useful clarification or continue with the substance. Do not treat a Bot echo, system text or peer handoff as the recipient's understanding, and do not create a new task merely to clarify.";
 const draftingGuide = [
   outlineGuide,

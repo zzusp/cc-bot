@@ -522,8 +522,8 @@ const quoteReferenceOf = (entry: InboxEntry) => entry.message.replyTo
     messageId: entry.message.replyTo } : undefined;
 const quoteOf = (entry: InboxEntry) => localReplyTo(entry.message) ? quoteReferenceOf(entry) : undefined;
 const requestReference = (entry: InboxEntry) => {
-  const { kind, occurredAt, reaction, revision } = entry.message;
-  return "Original channel request: " + JSON.stringify({ source: sourceOf(entry), revision, kind, occurredAt,
+  const { kind, occurredAt, reaction, revision, senderName, senderId } = entry.message;
+  return "Original channel request: " + JSON.stringify({ source: sourceOf(entry), revision, kind, occurredAt, senderName, senderId,
     quote: quoteReferenceOf(entry), reaction: reaction && { name: reaction.name, operation: reaction.operation } });
 };
 const operationOf = ({ message }: InboxEntry) =>
@@ -2273,7 +2273,7 @@ export class CCApplication {
     }) + ". Resolve the concrete current handler and audience from the current sender, recipient evidence and body before using any task candidate; do not infer the handler from task relevance. A message from the configured channel account is still a message whose addressed person must be determined from its body and conversation; do not assume it is addressed to this Bot.";
     const candidateEvidence = candidates.map(task => JSON.stringify({ ...this.#routerTaskIndex(task),
       ...this.#routerTaskMatch(task, source, exact.some(item => item.id === task.id), quote.some(item => item.id === task.id)) }));
-    const turn: Turn = { objective: explicit ? "Process a supplement entered on this existing task's Work page." : "Understand and process this channel message.", message: text, history: [...history, ...this.#nearbyExchange(entry)], attachments,
+    const turn: Turn = { objective: explicit ? "Process a supplement entered on this existing task's Work page." : "Understand and process this channel message.", message: text, contactNames: entry.message.senderName ? [entry.message.senderName] : [], history: [...history, ...this.#nearbyExchange(entry)], attachments,
       evidence: [...(explicit ? ["The console operator selected this task for the supplement: " + explicit.id] : []), ...candidateEvidence,
         ...(named ? ["The requester explicitly names this single task in this conversation: "+named.id] : []),
         ...(assistanceTask ? ["The current message replies to a confirmed assistance request for task " + assistanceTask.id] : []),
@@ -2303,9 +2303,10 @@ export class CCApplication {
     }
     const response = await this.#askRouter<Decision | RouterBatch>({
       objective: batchObjective, event:"channel-batch",
+      contactNames: batch.flatMap(entry=>entry.message.senderName ? [entry.message.senderName] : []),
       message: JSON.stringify(batch.map((entry, index) => ({
         position: index + 1, source: sourceOf(entry), quote: quoteOf(entry), revision: entry.message.revision,
-        senderId: entry.message.senderId, kind: entry.message.kind, text: entry.message.text,
+        senderId: entry.message.senderId, senderName: entry.message.senderName, kind: entry.message.kind, text: entry.message.text,
         candidateTasks: context[index]!.candidates.map(task => task.id), assistanceReplyTaskId: context[index]!.assistanceTask?.id,
         taskIdIfNew: context[index]!.assistanceTask ? undefined : operationOf(entry)
       }))),
@@ -4675,7 +4676,7 @@ export class CCApplication {
         const executeLead = (reconstructMissing=false) => this.#role("lead", {
           objective: current.operationGoal ? "Requested operation outcome: " + current.operationGoal : instruction,
           ...(current.operationGoal && {operationAttempt: { prior:priorAttempt, request:requestPhase, expiresAt:previousChallenge?.expiresAt }}),
-          message, task: task.id, ...(originalLeadContinuation&&!recoverRound&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation && !reconstructMissing ? attachments : workAttachments, citations: sources.map(requestReference),
+          message, contactNames: sources.flatMap(entry=>entry.message.senderName ? [entry.message.senderName] : []), task: task.id, ...(originalLeadContinuation&&!recoverRound&&{event:"ledger-notice" as const}), attachments: originalLeadContinuation && !reconstructMissing ? attachments : workAttachments, citations: sources.map(requestReference),
           history: originalLeadContinuation && !reconstructMissing ? priorFacts : freshAfterInput
             ? [
                 ...(original ? ["Original task request: " + original.message.text] : []),
@@ -5753,7 +5754,7 @@ export class CCApplication {
     if (!turn.eventIndex) turn = { ...turn, eventIndex: buildEventIndex(this.#options.dataDir, { taskId: input.taskId, traceId: input.traceId, role, event: turn.event }, (turn.citations ?? []).map(value => ({ kind: "source" as const, value }))) };
 
     if ((role === "router" || role === "lead" || role === "contact") && !input.relay && !input.threadSend) {
-      const contactFacts = resources?.contactFacts?.(turn.message) ?? [];
+      const contactFacts = resources?.contactFacts?.([...(turn.contactNames ?? []), turn.message].join("\n")) ?? [];
       if ((role === "router" || role === "lead") && !turn.objective.startsWith(routerPublicationPrefix)) {
         // Work resumes are new SDK turns too. Inject the current memory index
         // and lookup pointers on every resume instead of relying on the prior

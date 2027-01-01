@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CCApplication } from "../src/application.ts";
+import { contactFactsForTurn } from "../src/knowledge/index.ts";
 import { replyTimeLabel } from "../src/reply-time.ts";
 import { ChannelGateway, ChannelStore, DingTalkChannel } from "../src/channels/index.ts";
 import type { ChannelAdapter, SendIntent, InboundMessage } from "../src/channels/index.ts";
@@ -90,6 +91,25 @@ test("Router receives channel-account and conversation facts for a message addre
   assert.match(evidence, /"own":false/);
   assert.match(evidence, /"verifiedInbound":true/);
   assert.match(evidence, /current handler and audience from the current sender/);
+});
+
+test("Router contact lookup includes the current sender even when a greeting omits their name", async t => {
+  const index = "- [Alice](<people/alice.md>) — prefers Ellie.\n- [Bob](<people/bob.md>) — prefers Bobby.";
+  let captured: import("../src/turn.ts").Turn | undefined;
+  const f = await fixture(t, async (options, turn) => {
+    if (options.role === "router") captured = turn;
+    return result("router", "", { action: "reply", text: "Hi!" });
+  }, undefined, undefined, undefined, undefined, undefined, false, {
+    resources: async () => ({ sdk: undefined, contactFacts: text => contactFactsForTurn(index, text) })
+  });
+  f.channels.receive({ ...message("greeting", "Hey Bot!"), senderId:"alice-id", senderName:"Alice" });
+  await f.app.poll();
+  const facts = captured?.currentFacts?.join("\n") ?? "";
+  assert.match(facts, /Alice.*prefers Ellie/);
+  assert.doesNotMatch(facts, /Bob.*Bobby/);
+  assert.match(captured?.evidence?.join("\n") ?? "", /"senderName":"Alice"/);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.ledger.tasks().length, 0);
 });
 
 const message = (messageId: string, text: string, replyTo?: string): InboundMessage => ({
