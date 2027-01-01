@@ -121,7 +121,7 @@ test("Lead checks external dependencies and expiry before waiting, including rea
     const lead=formatRoleGuidance({role:"lead",readOnlyProgress});
     assert.doesNotMatch(lead,/prerequisite.*taskId/);
     assert.match(lead,/confirmed assistance receiptId/);
-    assert.match(lead,/Permission changes and missing external input require assist/);
+    assert.match(lead,/When a new request for permission changes or external input is needed, use assist/);
     assert.match(lead,/Never copy an expired time/);
     assert.match(lead,/Keep independently achievable business work moving while resolving delivery checks, Review or internal cooperation/);
     assert.match(lead,/Confirm actual delivery directly from ChannelGateway results and original channel receipts; Router is not involved/);
@@ -132,7 +132,8 @@ test("Lead checks external dependencies and expiry before waiting, including rea
     assert.doesNotMatch(lead,/Teammate or background work:.*trigger automatic/);
     assert.doesNotMatch(lead,/propose independently reviewed closure/);
     assert.match(lead,/Lead decides whether to close without completion/);
-    assert.match(lead,/Independent event or agreed checkpoint:.*explicit appointment/);
+    assert.match(lead,/Independent event or agreed checkpoint:.*explicit appointment, promised user reply or restoration notice/);
+    assert.match(lead,/Honor an agreed wait without asking the person again/);
     assert.match(lead,/Human action:.*fewest people.*responsibilities/);
     assert.match(lead,/identity, authority, channel and conversation/);
     assert.match(lead,/partial answer.*confirmed receipt even across rounds/);
