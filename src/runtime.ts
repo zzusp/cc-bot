@@ -220,7 +220,7 @@ export function buildSessionOptions({
     // The current role settings are supplied separately even for a resumed SDK session.
     systemPrompt: { type: "preset", preset: "claude_code", append: instructions, snapshot: false },
     tools,
-    allowedTools: [...allowedTools, ...(channelGateway ? ["mcp__channel_gateway__send"] : [])],
+    allowedTools: [...allowedTools, ...(channelGateway ? ["mcp__channel_gateway__send","mcp__channel_gateway__recall"] : [])],
     ...((githubCredential || channelGateway) && {
       mcpServersDelivery: "initialize", // Keep HTTP credentials out of argv and the subprocess environment.
       mcpServers: {

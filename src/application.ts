@@ -474,13 +474,13 @@ export const dispatchGuide = [
   "For an explicit request to execute now, choose lead with taskId and a concrete outcome. Treat requested memory changes as work, not a progress inquiry; verify existing entries without duplicating them or rerunning the original operation. Use task_progress when recorded evidence answers; use task_verify for a live check, including on a closed task without reopening it. Use task_message for ambiguous updates. New information that materially advances a task closed while waiting is a continuation, including from a different channel and without a new request or outward reply. Choose lead with its original taskId and resume=true (or task_message for uncertain relevance), never create a duplicate. Merely mentioning a closed task, or asking about its status, is not a reason to reopen it. New information that resolves a blocker continues the same task; change updatedTitle only when the goal changes.",
   "Use a native inquiry route for task_progress or task_verify, or a native steer route to an active Lead for work, task_message, task_progress or task_verify. Decide the action from the conversation first. For a request to stop, cancel or close an existing task, route the original request to its Lead. If the user explicitly requires immediate interruption of a running operation, action close may identify the task IDs for that technical interruption. The original Lead still decides settlement and whether to send confirmation. Otherwise return a structured routing decision first; do not guess a Lead address.",
   "Record an explicitly appointed overall task owner in responsiblePerson, and only changed task-specific owners in responsibilityOwners, with the requester’s scope labels. Apply these to the existing task without changing its reply audience. Ownership is not inferred from a mention or request to ask someone.",
-  "When asked to stop existing work, identify the matching tasks and route the request to their Leads; do not decide closure or draft task confirmations. For an explicit correction or recall request use the recorded channel receipt. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
+  "When asked to stop existing work, identify the matching tasks and route the request to their Leads; do not decide closure or draft task confirmations. For an explicit correction or recall of a task message, route the actual request to its original Lead with the recorded receipt reference. Router may correct its own non-task direct replies only. Set resultDelivery only for a direct request to change form; match a task across channels, but use the current authorized audience for replies.",
   "For a new task or assistance request, decide from the conversation whether acknowledging it would help. Consider the likely wait, prior replies and the requester’s preference. Include one short natural sentence in text if useful, otherwise omit text and proceed silently. When making a commitment, supply the supported completion estimate in expectedAt or estimateMinutes, or the next progress report in checkInAt. These are distinct from internal follow-up checks. Only promise a time you actually choose; the service never invents a default. For known progress and updates, answer the actual question instead of issuing a new acceptance. Name a person only when useful.",
   "Always assess memoryChanges, using [] for routine messages, unchanged facts and transient requests. Record explicitly established durable preferences, decisions and verified factual corrections even without a remember request. Resolve material conflicts between messages and memory against the relevant original evidence before changing a factual record; if unresolved, preserve the record and distinguish the uncertainty in your reply. Update confirmed durable facts or corrections during the turn with memoryChanges; do not claim saved without a matching change or confirmed existing body. Reuse the existing entry; omit guesses and transient status.",
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
-const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the ChannelGateway request. The route tells ChannelGateway where it goes; disposition.action tells ChannelGateway whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. By default replyTo is the current message being answered; when several messages are involved, choose one exact messageId in the destination conversation as replyTo. Reconstruct the dialogue relation from the current message's sender, explicit recipient or @mention, reply chain and wording together: do not carry a stale name, salutation or audience from an earlier Bot reply into the new draft. A person mentioned inside the current message may be the person being addressed rather than the message author, so use the wording and reply relation to distinguish those roles; if the addressee is not clear, omit the greeting and mentions instead of guessing, while keeping the replyTo on the current message. Set mentions only to the exact provider IDs of people whose messages this reply addresses; omit it otherwise. Never derive replyTo or mentions from the task's first message, the quoted sender, or the overall owner. The channel reports failure or uncertainty without switching destinations.";
+const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the ChannelGateway request. The route tells ChannelGateway where it goes; disposition.action tells ChannelGateway whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. By default replyTo is the current message being answered; when several messages are involved, choose one exact messageId in the destination conversation as replyTo. Reconstruct the dialogue relation from the current message's sender, explicit recipient or @mention, reply chain and wording together: do not carry a stale name, salutation or audience from an earlier Bot reply into the new draft. A person mentioned inside the current message may be the person being addressed rather than the message author, so use the wording and reply relation to distinguish those roles; if the addressee is not clear, omit the greeting and mentions instead of guessing, while keeping the replyTo on the current message. Set mentions only to the exact provider IDs of people whose messages this reply addresses; omit it otherwise. Never derive replyTo or mentions from the task's first message, the quoted sender, or the overall owner. The channel reports failure or uncertainty without switching destinations. For a task message that must be recalled without a replacement, call mcp__channel_gateway__recall with its recorded receiptId and use the actual result. For a correction, call ChannelGateway with the exact previous receipt and your chosen corrected destination, or recall first and send separately. Never claim a successful recall without the provider result.";
 function approvedArtifact(declared?: WorkArtifact, reviewed?: WorkArtifact) {
   return declared && reviewed?.name===declared.name && reviewed.kind===declared.kind ? declared : undefined;
 }
@@ -767,8 +767,7 @@ export class CCApplication {
       for (const entry of admitted) {
         const correction = this.channels.store.correction(entry.sequence);
         if (correction) {
-          await this.#correct(entry, correction);
-          this.channels.acknowledge([entry.sequence]);
+          if(await this.#correct(entry, correction)) this.channels.acknowledge([entry.sequence]);
           continue;
         }
         const operation = operationOf(entry);
@@ -938,8 +937,8 @@ export class CCApplication {
     const operation = operationOf(entry), traceId = traceOf(entry);
     const correction = store.correction(sequence);
     if (correction) {
-      await this.#correct(entry, correction);
-      return acknowledge();
+      if(await this.#correct(entry, correction)) acknowledge();
+      return;
     }
     if (!original() || store.receipt(operation + ":reply") || store.receipt(operation + ":assistance")) return acknowledge();
     const source = sourceOf(entry), reference = requestReference(entry);
@@ -2799,7 +2798,7 @@ export class CCApplication {
       if (task && resultDelivery) this.ledger.record(task.id, { id: operation + ":requirements",
         kind: "add-source", source, requirement: true, resultDelivery });
     } else if (decision.action === "correct" && decision.correction) {
-      await this.#correct(entry, { ...decision.correction, taskId: task?.id });
+      return this.#correct(entry, { ...decision.correction, taskId: task?.id });
     } else if (decision.action === "work") {
       const isNew = !task;
       task ??= this.ledger.createTask({ id: operation, title: concreteTaskTitle(decision.title) ?? text.slice(0, 120), source });
@@ -2982,7 +2981,21 @@ export class CCApplication {
     if (!original()) return true;
     const target = store.receipt(correction.receiptId);
     const local = target && inConversation(target, source) ? target : undefined;
-    const taskId = (local && this.ledger.receipt(local.id)?.taskId) ?? correction.taskId;
+    const taskId = (target && this.ledger.receipt(target.id)?.taskId) ?? correction.taskId;
+    const task = taskId ? this.ledger.task(taskId) : undefined;
+    if (task) {
+      // Task-owned communications belong to the original Lead, including
+      // correction and recall. Router merely resolved the target receipt.
+      const saved=store.correction(entry.sequence);
+      if(saved) store.finishCorrection(entry.sequence);
+      const facts=target && {receiptId:target.id,channel:target.channel,conversationId:target.conversationId,
+        messageId:target.messageId,providerId:target.providerId,state:target.state,recallFailure:target.recallFailure,text:target.sentText};
+      const instruction=entry.message.text+"\nRecorded correction target: "+JSON.stringify(facts??{receiptId:correction.receiptId})+
+        "\nEvaluate the actual user request and receipt; the task Lead chooses what correction to send and how to settle the task.";
+      const routed=await this.#routeExistingTaskInput(entry,task,instruction);
+      if(!routed && saved) store.saveCorrection(entry.sequence,saved);
+      return routed;
+    }
     const awaitingSend = local?.providerId && (local.state === "pending" || local.state === "unknown");
     // A recovered correction must not replay an already rejected recall.
     if (local?.recallFailure && store.correction(entry.sequence)) return true;
@@ -4107,7 +4120,7 @@ export class CCApplication {
         let text=approval.text;
         if (approval.correction) {
           const prior=this.channels.store.receipt(approval.correction.receiptId);
-          if (!prior || prior.channel!==target.source.channel || prior.conversationId!==target.source.conversationId || !["sent","recalled"].includes(prior.state))
+          if (!prior || this.ledger.receipt(prior.id)?.taskId!==task.id || !["sent","recalled"].includes(prior.state))
             throw new RoleRunError("correction-receipt-unavailable");
           const recalled=prior.state==="sent" ? await this.channels.recall(prior.id) : prior;
           if (recalled?.state!=="recalled") throw new RoleRunError("correction-recall-unconfirmed");
@@ -4553,12 +4566,11 @@ export class CCApplication {
                 let replacementText = approval.text;
                 if (approval.correction) {
                   const prior = this.channels.store.receipt(approval.correction.receiptId);
-                  if (!prior || prior.channel !== target.source.channel || prior.conversationId !== target.source.conversationId ||
-                      !["sent", "recalled"].includes(prior.state))
+                  if (!prior || this.ledger.receipt(prior.id)?.taskId!==task.id || !["sent", "recalled"].includes(prior.state))
                     throw new RoleRunError("correction-receipt-unavailable");
                   if (prior.state === "sent") {
                     const recalled = await this.channels.recall(prior.id);
-                    this.#event("channel.recall", recalled?.state === "recalled" ? "Channel confirmed recall before correction" : "Channel did not confirm recall before correction", "router", task.id, undefined,
+                    this.#event("channel.recall", recalled?.state === "recalled" ? "Channel confirmed recall before correction" : "Channel did not confirm recall before correction", "lead", task.id, undefined,
                       { id: operation + ":recall", traceId, state: recalled?.state === "recalled" ? "completed" : "failed" });
                     if (recalled?.state !== "recalled") throw new RoleRunError("correction-recall-unconfirmed");
                   }
@@ -5885,7 +5897,16 @@ export class CCApplication {
           else await this.#observeReply(recorded,receipt);
         }
         const state=receipt?.state === "sent" && receipt.messageId ? "sent" : receipt?.state === "sent" ? "unknown" : receipt?.state ?? (recorded?.outcome === "failed" || outcome ? "failed" : "unknown");
-        return {content:[{type:"text" as const,text:JSON.stringify({state,receiptId:receipt?.id ?? recorded?.id,messageId:receipt?.messageId ?? recorded?.messageId,reason:state === "sent" ? undefined : receipt?.reason ?? outcome})}]};
+        const correctionReceipt=reply.correction && this.channels.store.receipt(reply.correction.receiptId);
+        return {content:[{type:"text" as const,text:JSON.stringify({state,receiptId:receipt?.id ?? recorded?.id,messageId:receipt?.messageId ?? recorded?.messageId,reason:state === "sent" ? undefined : receipt?.reason ?? outcome,
+          ...(correctionReceipt && {correction:{receiptId:correctionReceipt.id,messageId:correctionReceipt.messageId,state:correctionReceipt.state,recallFailure:correctionReceipt.recallFailure}})})}]};
+      }),tool("recall","Recall one previously sent task message through ChannelGateway and return the actual channel result. Supply its recorded receiptId; no replacement is sent by this tool.",{receiptId:z.string()},async ({receiptId})=>{
+        const prior=this.channels.store.receipt(receiptId);
+        if(!prior || !input.taskId || this.ledger.receipt(receiptId)?.taskId!==input.taskId)
+          return {isError:true,content:[{type:"text" as const,text:JSON.stringify({state:"failed",reason:"No matching recorded receipt for this task"})}]};
+        const receipt=await this.channels.recall(receiptId);
+        this.#event("channel.recall",receipt?.state==="recalled"?"Channel confirmed recall":"Channel did not confirm recall","lead",input.taskId,undefined,{traceId:input.traceId,state:receipt?.state==="recalled"?"completed":"failed"});
+        return {content:[{type:"text" as const,text:JSON.stringify({receiptId,messageId:receipt?.messageId,state:receipt?.state??"unknown",recallFailure:receipt?.recallFailure})}]};
       })]}) : undefined;
       const askedRouter = new Set<string>();
       let leadRunner: ReturnType<typeof openRoleRunner> | undefined;
