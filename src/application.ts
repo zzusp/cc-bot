@@ -4199,7 +4199,12 @@ export class CCApplication {
   async #settleLead(taskId:string,round:string) {
     if (!this.#available()) return;
     let task=this.ledger.task(taskId),s=task?.settlement;
-    if (!task || !s || s.roundId!==round || s.state!=="open" || s.requirement!==task.requirementEventId) return;
+    if (!task || !s || s.roundId!==round || !["open","exhausted"].includes(s.state) || s.requirement!==task.requirementEventId) return;
+    if (s.state==="exhausted") {
+      this.ledger.checkLead(taskId,round,s.inputSeq,"claim");
+      task=this.ledger.task(taskId);s=task?.settlement;
+      if (!task || !s || s.state!=="open") return;
+    }
     // Historical terminal proposals contain an actual Lead decision. Review is
     // evidence only; do not wait for another session to approve that decision.
     if (s.proposal && !s.decision) {
@@ -4239,7 +4244,7 @@ export class CCApplication {
     // Recover the original Lead from the stored task facts and its own decision.
     for (const task of this.ledger.openSettlements()) {
       const s=task.settlement;
-      if (!s || s.state!=="open" || task.phase!=="running" || task.followUp || task.interruption ||
+      if (!s || !["open","exhausted"].includes(s.state) || task.phase!=="running" || task.followUp || task.interruption ||
           this.#inFlight.has(task.id)) continue;
       const alreadySent = this.ledger.finalReceiptsForWork(s.roundId)
         .find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(task, receipt));
@@ -4269,7 +4274,7 @@ export class CCApplication {
     const now=at ? Date.parse(at) : Date.now();
     for (const task of this.ledger.openSettlements()) {
       const s=task.settlement;
-      if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
+      if (!s || !["open","exhausted"].includes(s.state) || s.requirement!==task.requirementEventId) continue;
       // An interrupted task is owned by the ordinary due queue. A pending
       // channel receipt or prior rejected output is a fact, not a wake-up gate.
       const live=this.#liveWork.get(task.id);
