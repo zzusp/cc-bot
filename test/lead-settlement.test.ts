@@ -29,6 +29,9 @@ test("outward delivery guidance keeps an unconfirmed channel send open", () => {
   assert.match(settlementGuide,/keep the Track todo open/i);
   assert.match(settlementGuide,/keep the task active/i);
   assert.doesNotMatch(settlementGuide,/parse.*recipient|infer.*recipient/i);
+  assert.match(settlementGuide,/pending or unknown delivery, the external provider outcome is a genuine dependency/i);
+  assert.match(settlementGuide,/record a time follow-up for the external provider receipt/i);
+  assert.doesNotMatch(settlementGuide,/External channel sending is part of this same turn, never a future wait/i);
 });
 
 test("Router does not forward Lead outward requests", () => {
