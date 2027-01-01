@@ -4101,9 +4101,11 @@ export class CCApplication {
         if (!latest || latest.phase !== "running") throw new RoleRunError("task-not-running");
         if (!("route" in approval)) {
           const ask=approval.disposition.assistance;
-          if (!ask || !latest.source) throw new RoleRunError("unavailable-reply-destination");
+          if (!ask) throw new RoleRunError("unavailable-reply-destination");
+          const source=latest.source ?? this.#leadDestination(latest,approval.destinationRoute,ask.channelId)?.source;
+          if (!source) throw new RoleRunError("unavailable-reply-destination");
           const challenge=approval.operation?.authorization;
-          const sent=await this.#assist(latest,latest.source,ask,operation,traceId,undefined,challenge,true,undefined,
+          const sent=await this.#assist(latest,source,ask,operation,traceId,undefined,challenge,true,undefined,
             challenge ? approval.text+"\n\n"+authorizationConfirmationText(challenge) : approval.text,
             approval.destinationRoute,undefined,approval.resolvedRecipient,toolCallId);
           if(sent==="route-unavailable") throw new RoleRunError("route-unavailable");
@@ -4548,10 +4550,10 @@ export class CCApplication {
       const receiveOnly=!!current.source && this.channels.isReceiveOnly(current.source.channel);
       const localOnly=!!current.source && this.channels.isLocalOnly(current.source.channel);
       try {
-        if (current.source && !this.#options.run) dispatchIntent = this.#prepareDispatchIntent(task.id, workEventId, traceId,undefined,
+        if (!this.#options.run) dispatchIntent = this.#prepareDispatchIntent(task.id, workEventId, traceId,undefined,
           async (approval,operation,toolCallId) => {
             const latest=this.ledger.task(task.id);
-            if (!latest?.source || latest.phase!=="running") throw new RoleRunError("task-not-running");
+            if (!latest || latest.phase!=="running") throw new RoleRunError("task-not-running");
             if ("route" in approval) {
               const route=approval.deliveryTarget?.conversationId ?? approval.route;
               const target=this.#leadDestination(latest,route,approval.deliveryTarget?.channel);
@@ -4586,7 +4588,9 @@ export class CCApplication {
             const request=approval.disposition.assistance;
             if (!request) return;
             const challenge=approval.operation?.authorization;
-            const result=await this.#assist(latest, latest.source, request, operation, traceId,
+            const source = latest.source ?? this.#leadDestination(latest,approval.destinationRoute,request.channelId)?.source;
+            if (!source) throw new RoleRunError("unavailable-reply-destination");
+            const result=await this.#assist(latest, source, request, operation, traceId,
               undefined, challenge, true, undefined, challenge
                 ? approval.text + "\n\n" + authorizationConfirmationText(challenge)
                 : approval.text, approval.destinationRoute, challenge ? responseRequest : undefined, approval.resolvedRecipient,toolCallId);

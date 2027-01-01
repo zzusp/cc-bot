@@ -211,3 +211,38 @@ test("scheduled choice of a live task reaches the original Lead instead of being
   assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,1);assert.equal(ledger.scheduleOccurrences("second-live")[0]?.taskId,taskId);assert.equal(ledger.scheduleOccurrences("second-live")[0]?.status,"completed");
  }finally{await app.close();store.close();ledger.close();}
 });
+
+test("source-less scheduled Lead can send directly to a known authorized conversation", {timeout:90000}, async t=>{
+  const sent: Array<{text:string;conversationId:string;replyTo?:string}> = [];
+  const f=await fixture(t,(req,i)=>{
+    const sys=JSON.stringify(req.system),all=JSON.stringify(req.messages),last=JSON.stringify(req.messages.at(-1));
+    if(sys.includes("You are Lead,")){
+      assert.ok(req.tools?.some(tool=>tool.name==="mcp__channel_gateway__send"));
+      assert.ok(req.tools?.some(tool=>tool.name==="mcp__channel_gateway__recall"));
+      if(!all.includes("toolu_autonomous_direct_send"))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_autonomous_direct_send",input:{packet:JSON.stringify({text:"Scheduled check: 47",deliveryTarget:{channel:"fixture",conversationId:"report-room"},disposition:{action:"reply"},final:true})}};
+      assert.match(all,/autonomous-direct-receipt/);
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_autonomous_direct_complete",input:{decision:{kind:"complete",reason:"Scheduled report delivered."}}};
+    }
+    const pub=preparedRouterSend(req,"toolu_autonomous_direct_publish_"+i);if(pub)return pub;
+    if(last.includes("<event>scheduled-work</event>"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_autonomous_direct_route_"+i,input:{action:"lead",title:"Scheduled report",instruction:"Report the result to fixture report-room."}};
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_autonomous_direct_ignore_"+i,input:{action:"ignore"}};
+  });
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push({text:intent.text,conversationId:intent.conversationId,replyTo:intent.replyTo});return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"autonomous-direct-receipt"};}}]});
+  const app=new CCApplication({...f,ledger,channels});
+  try{
+    await app.startRouter();
+    channels.receive({channel:"fixture",conversationId:"report-room",messageId:"historic-anchor",senderId:"owner",senderName:"Operator",occurredAt:Date.now(),revision:"1",kind:"message",text:"This is my report conversation."});
+    await app.poll();await app.waitForWork();
+    assert.equal(ledger.tasks().length,0);
+    const due=new Date(Date.now()+1000).toISOString();
+    ledger.saveSchedule({id:"autonomous-direct",instruction:"Report 47 to fixture report-room.",checkAt:due});
+    await app.patrol(due);await app.waitForPatrol();await app.waitForWork();
+    const task=ledger.tasks()[0]!;
+    assert.ok(task);assert.equal(task.source,undefined);assert.deepEqual(task.sources,[]);
+    assert.deepEqual(sent,[{text:"Scheduled check: 47",conversationId:"report-room",replyTo:undefined}]);
+    assert.equal(ledger.finalReceiptsForWork(task.work!.eventId).filter(r=>r.outcome==="sent").length,1);
+    assert.ok(["closed","delivered"].includes(task.phase));
+    assert.equal(task.followUp,undefined);assert.equal(task.interruption,undefined);
+  }finally{await app.close();store.close();ledger.close();}
+});
