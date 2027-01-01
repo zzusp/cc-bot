@@ -152,7 +152,7 @@ export class TaskLedger {
   }
 
   openSettlements():Task[] {
-    const rows=this.#db.prepare("SELECT body FROM tasks WHERE json_extract(body, '$.settlement.state')='open'").all() as BodyRow[];
+    const rows=this.#db.prepare("SELECT body FROM tasks WHERE json_extract(body, '$.settlement.state') IN ('open','exhausted')").all() as BodyRow[];
     return rows.map(row=>bodyOf<Task>(row)!);
   }
 
@@ -179,7 +179,6 @@ export class TaskLedger {
           AND json_extract(t.body, '$.work.eventId')=json_extract(r.body, '$.workEventId')
           AND (json_extract(t.body, '$.resultDelivery.kind') IS NULL OR
             (json_extract(t.body, '$.resultDelivery.kind')='artifact')=json_extract(r.body, '$.fileAttached'))
-          AND (json_extract(t.body, '$.review.accepted')=1 OR json_extract(t.body, '$.settlement.decision.kind')='complete')
         )
       )
     `).all() as BodyRow[];
@@ -443,27 +442,11 @@ export class TaskLedger {
   #interruptionDueId(task: Task): string | undefined {
     if (!task.interruption) return;
     const base = "interruption:" + task.interruption.eventId;
-    // Old versions parked these status replies after reviewing them as final
-    // delivery. Give the same saved outcome one attempt under the corrected
-    // reply contract, without waking the original operation again.
-    if (task.interruption.reason === "reply-review-rejected" && !task.followUp &&
-        task.work?.verificationReceiptId && task.work.operation?.stage !== "verified" &&
-        this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=? AND reason='no-progress'").get(base))
-      return base + ":round-status";
-    if (task.interruption.reason === "review-decision-missing" && task.reviewDisposition?.decision.action === "reply" &&
-        this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=? AND reason='no-progress'").get(base))
-      return base + ":lead-next-step";
-    // 旧版将残缺的跟进计划停在原断点。只补一次决策提醒，不重放业务操作。
-    if (task.interruption.reason==="review-decision-missing" && !task.followUp && task.review?.accepted &&
-        task.review.finalApproved===false && task.reviewDisposition?.reviewId===task.review.eventId &&
-        task.reviewDisposition?.decision.action==="follow_up" && !validFollowUp(task.reviewDisposition.decision.followUp) &&
-        this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=? AND reason='no-progress'").get(base))
-      return base + ":repair-follow-up-clock";
     return base;
   }
 
   currentDueTask(notice: TaskDue): Task | undefined {
-    if (this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=? UNION ALL SELECT 1 FROM due_suspensions WHERE id=?").get(notice.id, notice.id)) return;
+    if (this.#db.prepare("SELECT 1 FROM due_acknowledgements WHERE id=? UNION ALL SELECT 1 FROM due_suspensions WHERE id=? AND reason!='no-progress'").get(notice.id, notice.id)) return;
     const task = this.task(notice.taskId);
     if (!task || isTerminal(task)) return;
     if (notice.kind === "interruption") {
@@ -513,9 +496,9 @@ export class TaskLedger {
     return this.#transaction(()=>{
       const task=this.#requireTask(taskId), s=task.settlement;
       const id="lead-result:"+roundId+":"+resultId;
-      if (!s || s.state!=="open" || s.roundId!==roundId || s.inputSeq!==inputSeq ||
+      if (!s || (s.state!=="open" && s.state!=="exhausted") || s.roundId!==roundId || s.inputSeq!==inputSeq ||
           task.requirementEventId!==s.requirement || isTerminal(task) || this.event(id) ||
-          task.followUp || s.pending) return false;
+          task.followUp) return false;
       const reject=(rejection:string)=>{
         if (s.rejection!==rejection) this.#record(task,{kind:"settlement",value:{...s,rejection}});
         return false;
@@ -531,7 +514,7 @@ export class TaskLedger {
       if (receipt && (receipt.taskId!==taskId || receipt.purpose!=="assistance"))
         return reject("receiptId is not an assistance receipt for this task.");
       if (receipt?.outcome==="failed") return reject("Assistance delivery failed.");
-      const value={...s,decision,resultId,rejection:undefined};
+      const value:LeadSettlement={...s,state:"open",decision,resultId,rejection:undefined,pending:undefined};
       if (plan?.kind==="person") value.pending=plan;
       if (plan?.kind==="time") {
         value.waitEventId=id+":wait";
@@ -546,20 +529,9 @@ export class TaskLedger {
   recordSettlementProposal(taskId:string, roundId:string, inputSeq:number, resultId:string, output:unknown) {
     return this.#transaction(()=>{
       const task=this.#requireTask(taskId), s=task.settlement;
-      if (!s || s.state!=="open" || s.roundId!==roundId || s.inputSeq!==inputSeq ||
+      if (!s || (s.state!=="open" && s.state!=="exhausted") || s.roundId!==roundId || s.inputSeq!==inputSeq ||
           task.requirementEventId!==s.requirement || isTerminal(task) || task.followUp) return false;
       if (s.proposal?.resultId===resultId) return true;
-      if (s.proposal) {
-        // A terminal output made before Goal Review is only a proposal. Once
-        // the Lead receives the verdict, a new terminal output is the Lead's
-        // actual lifecycle decision and may replace the stale proposal.
-        const events = this.events(taskId);
-        const reviewIndex = task.review?.role === "goal-review" && task.review.eventId
-          ? events.findIndex(event => event.id === task.review?.eventId) : -1;
-        const previousIndex = events.findLastIndex(event => event.kind === "settlement" &&
-          event.value.proposal?.resultId === s.proposal?.resultId);
-        if (reviewIndex < 0 || previousIndex < 0 || reviewIndex <= previousIndex) return false;
-      }
       this.#record(task,{kind:"settlement",value:{...s,proposal:{resultId,output}}});
       return true;
     });
@@ -582,14 +554,13 @@ export class TaskLedger {
   checkLead(taskId:string, roundId:string, inputSeq:number, action:"check"|"claim"|"returned"|"cancel"="check") {
     return this.#transaction(()=>{
       const task=this.#requireTask(taskId), s=task.settlement;
-      if (!s || s.state!=="open" || s.roundId!==roundId || s.inputSeq!==inputSeq ||
+      if (!s || (s.state!=="open" && s.state!=="exhausted") || s.roundId!==roundId || s.inputSeq!==inputSeq ||
           s.requirement!==task.requirementEventId) return;
-      const value={...s};
+      const value:LeadSettlement={...s,state:"open"};
       if (action==="cancel" || task.closure?.cancelled) value.state="cancelled";
       else if (action==="returned") delete value.claimed;
-      else if (s.pending) {
+      else if (s.pending && this.receipt(s.pending.receiptId)?.outcome!=="unknown") {
         // 只在发送路径已结束后验收。无投递记录的计划不能永远等一张不存在的回执。
-        if (this.receipt(s.pending.receiptId)?.outcome==="unknown") return;
         delete value.pending;
         value.rejection="No delivery receipt for the submitted assistance receiptId.";
       }
@@ -599,12 +570,7 @@ export class TaskLedger {
             this.receipt(task.delivery.receiptId)?.workEventId===roundId) value.state="passed";
       else if (action==="claim" && !isTerminal(task) && !task.followUp) {
         if (s.claimed) return s;
-        if (s.attempts>=2) {
-          value.state="exhausted";
-          if (!task.interruption) this.#record(task,{kind:"interrupted",
-            reason:task.candidateEventId && !task.review && !s.decision ? "unreviewed-result" : "review-decision-missing",
-            detail:"Lead settlement still incomplete after two attempts."});
-        } else value.claimed=roundId+":"+inputSeq+":"+(++value.attempts);
+        value.claimed=roundId+":"+inputSeq+":"+(++value.attempts);
       } else return s;
       if (value.state!=="open") delete value.claimed;
       this.#record(task,{kind:"settlement",value});
@@ -616,7 +582,7 @@ export class TaskLedger {
     return this.#transaction(()=>{
       const task=this.#requireTask(taskId), s=task.settlement, receipt=this.receipt(receiptId);
       if (s && (s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId ||
-          s.decision && s.decision.kind!=="complete") || task.followUp ||
+          s.decision?.kind!=="complete") || task.followUp ||
           receipt?.outcome!=="sent" ||
           !receipt.final || receipt.workEventId!==roundId || !deliveryFulfillsRequest(task,receipt)) return;
       if (task.phase==="running" && task.candidateEventId===roundId) this.#record(task,{kind:"delivered",receiptId});
@@ -1074,7 +1040,7 @@ export class TaskLedger {
       add({ id: "schedule:" + schedule.revision, kind: "schedule", dueAt: schedule.checkAt,
         scheduleId: schedule.id, taskId: schedule.taskId, instruction: schedule.instruction });
     }
-    const suspension = this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=?");
+    const suspension = this.#db.prepare("SELECT 1 FROM due_suspensions WHERE id=? AND reason!='no-progress'");
     return unresolved.sort((a, b) => a.dueAt.localeCompare(b.dueAt))
       .find(notice => !alreadyTried?.has(notice.id) && !acknowledgement.get(notice.id) && !suspension.get(notice.id) &&
         (!eligible || eligible(notice)));

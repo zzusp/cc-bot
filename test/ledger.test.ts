@@ -243,7 +243,7 @@ test("a real final channel receipt settles delivery without an independent revie
     db.recordReceipt({ id, taskId, source, outcome: "sent", messageId: id, at: at(5) });
     assert.equal(db.receipt(id)?.outcome, "sent");
   }
-  assert.deepEqual(db.pendingDeliveries().map(r => r.taskId).sort(), ["approved", "closed", "reopened"]);
+  assert.deepEqual(db.pendingDeliveries().map(r => r.taskId).sort(), ["approved", "closed", "reopened", "returned", "unreviewed"]);
   for (const taskId of ["unreviewed", "returned"]) {
     db.record(taskId, { kind: "delivered", receiptId: taskId + "-final" });
     assert.equal(db.task(taskId)?.phase, "delivered");
@@ -390,7 +390,7 @@ test("legacy review-pending rows remain active and preserve the exact result", a
   assert.throws(() => ledger.record("legacy", {kind:"review", sessionId:"old-review", accepted:true, workEventId:"existing-result"}), /no matching work result/);
 });
 
-test("a parked malformed interim plan gets one repair notice and cannot bind a missing prerequisite", t=>{
+test("a historically suspended malformed interim plan is returned to Lead and cannot bind a missing prerequisite", t=>{
   const db=new TaskLedger(":memory:");
   t.after(()=>db.close());
   db.createTask({id:"t",title:"Verify signed result",source,at:at(0)});
@@ -407,8 +407,8 @@ test("a parked malformed interim plan gets one repair notice and cannot bind a m
   db.suspendDue(notice,"no-progress");
   db.suspendDue({id:notice.id+":repair-follow-up"},"no-progress");
   const repair=db.nextDue(at(7));
-  assert.ok(repair?.kind==="interruption" && repair.id===notice.id+":repair-follow-up-clock");
-  assert.equal(db.currentDueTask(notice),undefined);
+  assert.ok(repair?.kind==="interruption" && repair.id===notice.id);
+  assert.equal(db.currentDueTask(notice)?.id,"t");
   const timer={...plan,kind:"time",assignee:"Lead",trigger:"automatic",condition:"Scheduled publication"} as const;
   assert.equal(db.receipt("w:round-outcome"),undefined);
   assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...timer,condition:"Lead"}},at(7)),false);
@@ -438,7 +438,7 @@ test("Goal Review can be recorded while recovering a review-decision-missing bre
   assert.equal(judged?.interruption, undefined);
 });
 
-test("terminal settlement proposal is held until the current review verdict", t => {
+test("historical terminal proposal remains evidence while Lead can settle without Goal Review", t => {
   const db = new TaskLedger(":memory:");
   t.after(() => db.close());
   db.createTask({id:"proposal", title:"Proposal", source});
@@ -449,12 +449,11 @@ test("terminal settlement proposal is held until the current review verdict", t 
   assert.equal(db.recordSettlementProposal("proposal", "round", 0, "terminal", output), true);
   assert.equal(db.task("proposal")?.settlement?.decision, undefined);
   assert.deepEqual(db.task("proposal")?.settlement?.proposal, {resultId:"terminal", output});
-  db.record("proposal", {kind:"review", role:"goal-review", sessionId:"review", workEventId:"round", completionOnly:true, accepted:true, finalApproved:true, reason:"Approved"});
   assert.equal(db.leadResult("proposal", "round", 0, "terminal", output), true);
   assert.equal(db.task("proposal")?.settlement?.decision?.kind, "quiet_close");
 });
 
-test("a pre-review terminal proposal cannot become the Lead lifecycle decision", t => {
+test("a newer Lead proposal supersedes an old proposal with or without a review", t => {
   const db = new TaskLedger(":memory:");
   t.after(() => db.close());
   db.createTask({id:"lead-decision", title:"Lead decision", source});
@@ -464,8 +463,8 @@ test("a pre-review terminal proposal cannot become the Lead lifecycle decision",
   const first={decision:{kind:"quiet_close", reason:"Before review"}};
   const second={decision:{kind:"wait", reason:"Continue after review", waiting:true},update:{action:"follow_up",plan:{kind:"time",trigger:"automatic",condition:"new evidence",assignee:"Lead",nextStep:"check",checkAt:"2090-01-01T01:00:00+08:00"}}};
   assert.equal(db.recordSettlementProposal("lead-decision", "round", 0, "first", first), true);
-  db.record("lead-decision", {kind:"review", role:"goal-review", sessionId:"review", workEventId:"round", accepted:false, finalApproved:false, reason:"Missing evidence"});
   assert.equal(db.recordSettlementProposal("lead-decision", "round", 0, "second", second), true);
+  db.record("lead-decision", {kind:"review", role:"goal-review", sessionId:"review", workEventId:"round", accepted:false, finalApproved:false, reason:"Missing evidence"});
   assert.deepEqual(db.task("lead-decision")?.settlement?.proposal, {resultId:"second", output:second});
   assert.equal(db.task("lead-decision")?.settlement?.decision, undefined);
 });
@@ -528,11 +527,13 @@ test("收尾在重启、迟到决定和多条回件间只消费当前等待",asy
   db.checkLead("t","r",6,"returned");
   assert.equal(db.checkLead("t","r",6,"claim")?.attempts,2);
   db.checkLead("t","r",6,"returned");
-  assert.equal(db.checkLead("t","r",6,"claim")?.state,"exhausted");
+  assert.equal(db.checkLead("t","r",6,"claim")?.attempts,3);
   reopen();
-  assert.equal(db.checkLead("t","r",6,"claim"),undefined);
-  assert.equal(db.task("t")?.settlement?.attempts,2);
-  assert.equal(db.events("t").filter(e=>e.kind==="interrupted" && e.id!==old.eventId).length,1);
+  assert.equal(db.checkLead("t","r",6,"claim")?.attempts,3);
+  db.checkLead("t","r",6,"returned");
+  assert.equal(db.checkLead("t","r",6,"claim")?.attempts,4);
+  assert.equal(db.task("t")?.settlement?.state,"open");
+  assert.equal(db.events("t").filter(e=>e.kind==="interrupted" && e.id!==old.eventId).length,0);
 });
 
 test("求助回执和等待计划任意顺序恢复，提前回复、失败、错人均不假等待",async t=>{
@@ -810,4 +811,38 @@ test("late public commitment receipts keep the newer confirmed value per field",
   db.recordReceipt({...c,outcome:"unknown"});db.recordReceipt({...d,outcome:"unknown"});
   db.recordReceipt({...c,outcome:"sent",messageId:"third-sent"});assert.equal(db.task(taskId)?.checkInAt,at(30));
   db.recordReceipt({...d,outcome:"sent",messageId:"fourth-sent"});assert.equal(db.task(taskId)?.checkInAt,at(40));
+});
+
+
+test("a pending assistance receipt is evidence, not a veto on the next actual Lead decision",t=>{
+  const db=new TaskLedger(":memory:");t.after(()=>db.close());
+  const taskId="pending-lead";
+  db.createTask({id:taskId,source,title:"Check an external response"});
+  db.record(taskId,{kind:"start",roundId:"round"});
+  const checkAt="2090-04-01T12:00:00Z",nextStep="Check information";
+  const receipt={taskId,id:"pending-assistance",source,purpose:"assistance" as const,recipientId:"alice",
+    assistance:{channel:"demo",conversationId:"room",checkAt,nextStep}};
+  db.recordReceipt({...receipt,outcome:"unknown"});
+  assert.ok(db.leadResult(taskId,"round",0,"pending",{decision:{kind:"wait",reason:"Ask Alice"},
+    update:{action:"follow_up",plan:{kind:"person",assignee:"Alice",receiptId:receipt.id,nextStep,checkAt}}}));
+  assert.ok(db.task(taskId)?.settlement?.pending);
+  assert.equal(db.checkLead(taskId,"round",0,"claim")?.attempts,1);
+  assert.ok(db.leadResult(taskId,"round",0,"withdraw",{decision:{kind:"close",reason:"Requester withdrew the request"}}));
+  assert.equal(db.task(taskId)?.settlement?.pending,undefined);
+  db.recordReceipt({...receipt,outcome:"sent",messageId:"late-confirmation"});
+  assert.equal(db.task(taskId)?.followUp,undefined);
+  assert.equal(db.task(taskId)?.settlement?.decision?.kind,"close");
+  assert.equal(db.receipt(receipt.id)?.messageId,"late-confirmation");
+});
+
+test("historically exhausted tasks remain open to the original Lead",t=>{
+  const db=new TaskLedger(":memory:");t.after(()=>db.close());
+  db.createTask({id:"old-exhausted",source,title:"Continue historical task"});
+  db.record("old-exhausted",{kind:"start",roundId:"round"});
+  const s=db.task("old-exhausted")!.settlement!;
+  db.record("old-exhausted",{kind:"settlement",value:{...s,state:"exhausted",attempts:2}});
+  assert.equal(db.openSettlements()[0]?.id,"old-exhausted");
+  assert.equal(db.checkLead("old-exhausted","round",0,"claim")?.attempts,3);
+  assert.ok(db.leadResult("old-exhausted","round",0,"complete",{decision:{kind:"complete",reason:"Found the result independently"}}));
+  assert.equal(db.task("old-exhausted")?.settlement?.decision?.kind,"complete");
 });

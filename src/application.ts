@@ -15,7 +15,7 @@ import { imageMediaType } from "./channels/material.ts";
 import { localReplyTo } from "./channels/values.ts";
 import { validTimedCondition, validFollowUp, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
 import type { DueNotice, EstimateDue, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact, DeliveryTarget } from "./ledger/index.ts";
-import { deliveryFulfillsRequest, goalReviewed, goalReviewFor, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments } from "./ledger/types.ts";
+import { deliveryFulfillsRequest, goalReviewFor, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, finishRoleRun, openRoleRunner, runRole } from "./role-runner.ts";
 import { RouterShadowCoordinator } from "./router-shadow.ts";
 import { nativePeerBodies } from "./native-peer.ts";
@@ -1279,21 +1279,24 @@ export class CCApplication {
     if (!work.result.trim() && !current.review) {
       const reviewSession=current.sessions.review;
       const found=reviewSession && await nativeSavedReviewDraft(this.#options.dataDir,work.sessionId,reviewSession,work.eventId,work.at);
-      if (!found) {this.#stopUnchangedPatrol(notice,current);return;}
-      const stillDue=this.ledger.currentDueTask(notice);
-      if(stillDue?.work?.eventId!==work.eventId || stillDue.requirementEventId!==current.requirementEventId || stillDue.review)return;
-      current=this.ledger.record(task.id,{kind:"restore-review-candidate",id:work.eventId+":restore-native-draft",
-        workEventId:work.eventId,result:found.candidate,reviewEvidence:found.evidence,receiptEntry:found.receiptEntry});
-      work=current.work!;
+      if (found) {
+        const stillDue=this.ledger.currentDueTask(notice);
+        if(stillDue?.work?.eventId!==work.eventId || stillDue.requirementEventId!==current.requirementEventId || stillDue.review)return;
+        current=this.ledger.record(task.id,{kind:"restore-review-candidate",id:work.eventId+":restore-native-draft",
+          workEventId:work.eventId,result:found.candidate,reviewEvidence:found.evidence,receiptEntry:found.receiptEntry});
+        work=current.work!;
+      }
     }
-    // A recorded send is reconciled on its own operation, not by starting another send.
+    // The saved result, prior review and actual channel receipts are facts for
+    // the original Lead. None of them is a substitute for its decision.
     const receipts=this.ledger.finalReceiptsForWork(work.eventId);
-    const delivered=receipts.find(r=>r.outcome==="sent" && deliveryFulfillsRequest(current!,r));
-    if(delivered){this.#finishStoredFinalDelivery(current,delivered);return;}
-    if(receipts.some(r=>r.outcome==="unknown" && this.channels.store.receipt(r.id)))return;
     await this.#startWork(current,"Continue the saved result from the original task. Do not repeat completed business actions or an uncertain send. Review the actual evidence if necessary; choose the task conclusion and send any outstanding result directly through ChannelGateway.",
       undefined,undefined,notice.id,undefined,undefined,[],notice,undefined,
-      ["Retained result: "+work.result,...(work.reviewEvidence?["Retained evidence: "+work.reviewEvidence]:[]),"The task has historical work, not a new request. Continue the original Lead session and use the existing workspace and receipts."]);
+      ["Retained result: "+(work.result || "(no saved draft; recover available facts from the same session and workspace)"),
+        ...(work.reviewEvidence?["Retained evidence: "+work.reviewEvidence]:[]),
+        ...(current.review?["Recorded historical review: "+JSON.stringify(current.review)]:[]),
+        ...receipts.map(receipt=>"Recorded outbound receipt: "+JSON.stringify(this.#receiptEvidence(receipt))),
+        "The task has historical work, not a new request. Continue the original Lead session and use the existing workspace and receipts."]);
   }
 
   readonly #patrolAttempted = new Set<string>();
@@ -1534,7 +1537,7 @@ export class CCApplication {
         undefined,[JSON.stringify(notice)]);
       return notice;
     }
-    if (!this.#options.run && task?.work?.reviewOwner==="lead" && !task.work.operation?.authorization &&
+    if (!this.#options.run && task?.sessions.lead && task.work && !task.work.operation?.authorization &&
         notice.kind==="interruption" && (notice.reason==="unreviewed-result" || notice.reason==="reply-review-rejected" ||
           notice.reason==="review-decision-missing" && !task.settlement)) {
       this.#event("patrol.handoff","Ledger notice handed to the original task Lead for saved-result continuation",
@@ -2064,11 +2067,10 @@ export class CCApplication {
         task.phase !== "running" || task.candidateEventId !== workEventId || task.work?.eventId !== workEventId ||
         task.followUp || task.settlement?.decision && task.settlement.decision.kind !== "complete" ||
         !deliveryFulfillsRequest(task, receipt)) return false;
-    if (task.settlement?.decision?.kind === "complete" || goalReviewed(task, workEventId)) {
-      this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
-      return true;
+    if (task.settlement?.decision?.kind === "complete") {
+      return !!this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
     }
-    if (goalReviewFor(task, workEventId) || task.interruption || task.review?.accepted === false) return false;
+    if (task.interruption) return false;
     if (!this.#inFlight.has(task.id)) this.#trackWork(task.id, () => this.#finishWork(task), true);
     return true;
   }
@@ -3372,18 +3374,6 @@ export class CCApplication {
       people.add("Observed channel person: " + JSON.stringify({ ...person, recipientRef }));
     }
     return [...people];
-  }
-
-  async #goalReviewCompletion(task: Task, traceId?: string, requirements?: string, stillCurrent?: () => boolean): Promise<boolean> {
-    const work = task.work;
-    if (!work) return true;
-    const recorded = goalReviewFor(task, work.eventId);
-    // Goal Review is a peer protocol owned by Lead.  The application may
-    // consume a recorded verdict, but it must never create the reviewer or
-    // turn its answer into a lifecycle decision.
-    if (!recorded || requirements && recorded.requirements && recorded.requirements !== requirements) return false;
-    if (stillCurrent && !stillCurrent()) return false;
-    return recorded.accepted && recorded.finalApproved === true;
   }
 
   async #reviewEnding(task: Task, reason: string, request: string, traceId?: string, waiting?: NonNullable<Task["closure"]>["waiting"]): Promise<boolean> {
@@ -4768,18 +4758,11 @@ export class CCApplication {
               return;
             }
           }
-          const goalOnlyResult = candidateForDelivery && !recorded.review && !recorded.work?.operation?.authorization;
-          if (goalOnlyResult) {
-            // Ordinary results are judged by Goal Review, not text Review. Run that
-            // completion path before asking the channel operation to finalize.
+          if (!recorded.work?.operation?.authorization) {
+            if (recorded.settlement?.state === "open" && candidateForDelivery && !recorded.followUp)
+              await this.#settleLead(task.id,workEventId);
+          } else if (!recorded.settlement || candidateForDelivery && !recorded.followUp) {
             await this.#finishWork(this.ledger.task(task.id) ?? recorded, traceId, undefined, dispatchIntent?.finalDelivery);
-            this.ledger.finishGoalReviewedDelivery(task.id, workEventId, workEventId + ":delivery");
-          } else if (!recorded.settlement || candidateForDelivery && !recorded.followUp &&
-              this.ledger.task(task.id)?.review?.finalApproved) {
-            // Project a confirmed final result using the same channel operation. The
-            // send already returned from ChannelGateway; close uses its receipt.
-            await dispatchIntent?.finalDelivery();
-            await this.#finishWork(this.ledger.task(task.id) ?? recorded, traceId);
           }
         }
       } finally {
@@ -4819,6 +4802,30 @@ export class CCApplication {
     const updates = (current.requirementSources ?? []).map(readSource)
       .filter((entry): entry is InboxEntry => !!entry && entry.sequence !== original?.sequence);
     if (current.phase !== "running" || current.candidateEventId !== work.eventId) return;
+    if (!this.#options.run && !work.operation?.authorization && !this.#deviceChallengeEvidence(work).length) {
+      if (current.followUp) return;
+      if (current.settlement?.roundId === work.eventId) {
+        await this.#settleLead(task.id,work.eventId);
+      } else if (current.sessions.lead) {
+        // A pre-native result has no settlement decision. Wake the same Lead
+        // with the saved facts; an old review (or its absence) cannot decide.
+        const saved = current.interruption ? current : this.ledger.record(task.id,{
+          kind:"interrupted",reason:"review-decision-missing",
+          detail:"Historical result retained; the original Lead owns the next decision."
+        });
+        const interrupt=saved.interruption!;
+        const notice=dueReview ?? {id:"interruption:"+interrupt.eventId,kind:"interruption" as const,
+          taskId:task.id,dueAt:interrupt.at,reason:interrupt.reason};
+        void this.#startWork(saved,"Continue the original task from the historical result, review findings and channel receipts. Choose the next action.",
+          undefined,undefined,notice.id,undefined,undefined,[],notice,undefined,[
+            "Retained result: "+work.result,
+            ...(work.reviewEvidence?["Retained evidence: "+work.reviewEvidence]:[]),
+            ...(saved.review?["Historical review finding: "+JSON.stringify(saved.review)]:[]),
+            ...this.ledger.finalReceiptsForWork(work.eventId).map(receipt=>"Recorded outbound receipt: "+JSON.stringify(this.#receiptEvidence(receipt)))
+          ]);
+      }
+      return;
+    }
     const notifyRequest = async (destination: Pick<SourceRef, "channel" | "conversationId">, text: string, statusEvidence: readonly string[]) => {
       const request = work.responseRequest;
       if (!request || inConversation(destination, request.source) || !this.channels.hasAdapter(request.source.channel)) return;
@@ -4869,10 +4876,7 @@ export class CCApplication {
     // Normal goal review is requested by the Lead through a native Team
     // SendMessage.  Never open a reviewer from StructuredOutput here: that
     // makes the application decide both the review and the task lifecycle.
-    if (reviewRole === "goal-review" && !judged.review) {
-      this.#event("goal-review.pending", "Waiting for the Lead's native Goal Review request and verdict", "lead", task.id, undefined, { traceId, id: work.eventId + ":pending" });
-      return;
-    }
+    if (reviewRole === "goal-review" && !judged.review) return; // Legacy injected-run seam; native Lead already handled above.
     if (!judged.review) {
       const requestRecords = [...(original ? [original] : []), ...updates];
       const receivedSessionEventId = work.eventId + ":review-received:" + requirements;
@@ -5167,13 +5171,12 @@ export class CCApplication {
       return decision.action === "close";
     };
     // The Lead owns direct platform delivery, and chooses whether to close the task.
-    if (verdict.finalApproved && !await this.#goalReviewCompletion(judged, traceId, requirements, () => !!currentResult())) return;
-    if (verdict.finalApproved) {
+    if (judged.settlement?.decision?.kind === "complete") {
       const confirmed = finalReceipts.find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(judged,receipt));
       if (confirmed && (this.ledger.finishGoalReviewedDelivery(task.id,work.eventId,confirmed.id) ||
           this.ledger.task(task.id)?.delivery?.receiptId === confirmed.id)) return;
+      if (nativeFinal) { await nativeFinal(); return; }
     }
-    if (verdict.finalApproved && nativeFinal) { await nativeFinal(); return; }
     // Goal Review approval is evidence only. Never synthesize a reply or close
     // from it; the Lead must provide the final delivery or lifecycle decision.
     const latestSettlement = this.ledger.task(task.id)?.settlement;
