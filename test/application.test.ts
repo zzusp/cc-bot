@@ -1309,7 +1309,7 @@ test("Router receives the verified human turn only, even when a Bot echo arrives
   assert.deepEqual(turns,["my instruction"]);
 });
 
-for(const mistake of ["missing dependency","expired time","self wait"])test("original Lead corrects "+mistake+" before parking the reminder",async t=>{
+for(const mistake of ["missing dependency","expired time","same text"])test("original Lead handles "+mistake+" without program judgment of timer meaning",async t=>{
   const now="2030-01-01T00:10:00Z", future="2030-01-01T00:20:00.000Z";
   let calls=0;
   const f=await fixture(t,async(options,turn)=>{
@@ -1321,7 +1321,7 @@ for(const mistake of ["missing dependency","expired time","self wait"])test("ori
     const plan={assignee:"Lead",condition:"Provider publishes the authorization result",nextStep:"Check permission",checkAt:future,kind:"time"};
     if(++calls===1){
       if(mistake==="missing dependency") plan.kind="prerequisite";
-      else if(mistake==="self wait") plan.condition=plan.assignee;
+      else if(mistake==="same text") plan.condition=plan.assignee;
       else plan.checkAt="2030-01-01T08:00:00+08:00";
     }else assert.ok(turn.currentFacts?.some(line=>line.startsWith("The proposed follow-up was not recorded:")));
     return result("lead","",{action:"follow_up",followUp:plan});
@@ -1331,7 +1331,7 @@ for(const mistake of ["missing dependency","expired time","self wait"])test("ori
   f.ledger.record("clock",{kind:"work-complete",sessionId:"lead",result:"Pending"});
   f.ledger.record("clock",{kind:"interrupted",reason:"disconnected",detail:"Session closed"});
   await f.app.patrol(now);
-  assert.equal(calls,2);
+  assert.equal(calls,mistake==="same text"?1:2);
   assert.equal(f.ledger.task("clock")?.followUp?.plan.checkAt,future);
   assert.equal(f.sent.length,0);
 });

@@ -156,7 +156,7 @@ test("a service restart retains confirmed delivery and explicit rejection withou
     assert.equal(service.ledger.task("rejected")?.phase, "running");
     assert.equal(service.ledger.task("rejected")?.interruption?.reason, "delivery-failed");
     assert.equal(service.ledger.receipt("op-confirmed")?.messageId, "delivered-id");
-    assert.deepEqual(service.ledger.pendingDeliveries(), []);
+    assert.deepEqual(service.ledger.pendingDeliveries().map(r=>r.id), ["op-confirmed"], "the receipt is confirmed but the Lead decision remains outstanding");
     assert.deepEqual(queries, ["op-rejected"]);
     assert.equal(sends, 0);
     assert.equal(service.app.snapshot().receipts?.find(r => r.id === "op-rejected")?.state, "failed");

@@ -411,8 +411,8 @@ test("a historically suspended malformed interim plan is returned to Lead and ca
   assert.equal(db.currentDueTask(notice)?.id,"t");
   const timer={...plan,kind:"time",assignee:"Lead",trigger:"automatic",condition:"Scheduled publication"} as const;
   assert.equal(db.receipt("w:round-outcome"),undefined);
-  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...timer,condition:"Lead"}},at(7)),false);
-  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:timer},at(7)),true);
+  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...timer,condition:""}},at(7)),false);
+  assert.equal(db.applyDueTaskDecision(repair,{kind:"follow-up",plan:{...timer,condition:timer.nextStep}},at(7)),true,"text equality does not invalidate a Lead timer");
   assert.equal(db.task("t")?.interruption,undefined);
   assert.equal(db.task("t")?.sessions.work,"lead");
   assert.equal(db.nextDue(at(8)),undefined);

@@ -53,6 +53,8 @@ test("provider accepted final operation survives restart before terminal receipt
    assert.equal(ledger.task(taskId)?.phase,"running");
    assert.equal(actual.length,1);
    online=true;
+   await app.reconcileDeliveries();
+   assert.equal(ledger.receipt(op)?.messageId,"provider-confirmed-71");
    await app.startRouter();await app.poll();await app.waitForWork();
    const latest=ledger.task(taskId)!;
    assert.ok(sawConfirmed,JSON.stringify({latest,events:app.snapshot().events.filter(e=>e.state==="failed")}));

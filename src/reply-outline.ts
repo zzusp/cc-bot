@@ -18,4 +18,4 @@ export const outlineSchema = {
     [key, {type:"string", minLength:1, description}]))
 };
 
-export const outlineGuide = "Use punctuation, paragraph breaks, and supported Markdown emphasis, links, code or lists when they help the reader understand the content. An outline is optional; choose the message organization appropriate for the conversation. Do not impose a fixed template. Keep material limits, facts, names and times clear.";
+export const outlineGuide = "Before writing an outward message, identify the information that this situation actually needs: recipient, purpose, conclusion, completed work, reason, next step, owner and time, as applicable. Organize those facts first, then compose a natural reply from them. An outline is optional; omit irrelevant fields rather than filling a template, and do not send a field dump. Use punctuation, paragraph breaks, and supported Markdown emphasis, links, code or lists when they help the reader understand the content. Keep material limits, facts, names and times clear.";

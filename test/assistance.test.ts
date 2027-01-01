@@ -399,9 +399,13 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
   if (assigned) ledger.record("assistance-audit", {kind:"link-session", role:"lead", sessionId:"the-original-lead"});
   ledger.recordReceipt({id:"unknown-audit-help",taskId:"assistance-audit",source,purpose:"assistance",outcome:"unknown",recipientId:"helper",
     assistance:{channel:source.channel,conversationId:source.conversationId,nextStep:"Read help",checkAt:date(30),requestedAt:date(1)},at:date(1)});
-  let pass=0;
+  let pass=0, handedToLead=false;
   const app=new CCApplication({dataDir:dir,workspace:dir,channels,ledger,run:withReplyReview(async ({role,resume},turn)=>{
     if((role === "review" || role === "goal-review") && turn.objective==="Independently review whether the task ending matches the effective goal") return decision({accepted:true,finalApproved:true,reason:"No delivery confirmation or available path remains; end this audit as blocked."});
+    if(!assigned && role==="lead") {
+      handedToLead=true;
+      return {sessionId:"new-audit-lead",text:"The earlier assistance receipt is unresolved.",output:{decision:{kind:"close",reason:"The original assistance is unresolved."}},durationMs:1};
+    }
     assert.equal(role,assigned ? "lead" : "router");
     if (assigned) assert.equal(resume,"the-original-lead");
     assert.equal(turn.objective,"Continue the original task.");
@@ -416,6 +420,11 @@ for (const assigned of [true, false]) test("assistance audit goes directly to th
   const notice=(await app.patrol(date(2)))!;
   assert.equal((await app.patrol(date(3)))?.id,notice.id);
   assert.equal(sends.length,0);
+  if(!assigned) {
+    await app.waitForWork();assert.ok(handedToLead,"Router handed the original unresolved task to a Lead instead of deciding its wait or closure");
+    assert.equal(ledger.task("assistance-audit")?.sessions.lead,"new-audit-lead");
+    return;
+  }
   assert.equal(ledger.task("assistance-audit")?.interruption?.reason,"assistance-unconfirmed");
   assert.equal(ledger.task("assistance-audit")?.followUp,undefined);
   assert.equal((await app.patrol(date(4)))?.id,notice.id);

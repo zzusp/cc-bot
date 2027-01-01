@@ -2716,11 +2716,13 @@ export class CCApplication {
   }
 
   async #routeExistingTaskInput(entry: InboxEntry, task: Task, instruction: string, interruptNow = false): Promise<boolean> {
-    const traceId = traceOf(entry);
+    const traceId = traceOf(entry), operation=operationOf(entry), source=sourceOf(entry);
     const live = this.#liveWork.get(task.id);
     if (interruptNow && live) {
-      // Interrupt the actual SDK operation only. This does not record a task
-      // closure, send a confirmation, or substitute for the original Lead.
+      // Persist the user's actual new requirement before requesting interruption.
+      // A result racing the SDK cancellation must not close the earlier goal.
+      // This is input identity, not an application-owned closure decision.
+      task=this.ledger.record(task.id,{id:operation+":requirements:"+task.id,kind:"add-source",source,requirement:true});
       await live.runner.cancel();
       await this.#inFlight.get(task.id);
       task = this.ledger.task(task.id) ?? task;
@@ -2735,7 +2737,6 @@ export class CCApplication {
     }
     // Start or resume the existing task's Lead directly from the actual user
     // input. No additional Router decision and no Router-authored reply.
-    const operation = operationOf(entry), source = sourceOf(entry);
     const attachments = await this.#materialize(entry, task.id);
     task = this.ledger.record(task.id, {id:operation+":requirements:"+task.id,kind:"add-source",source,requirement:true});
     this.#startWork(task,instruction,undefined,attachments,traceId,undefined,undefined,[entry],undefined,undefined,[],undefined,undefined,undefined,true);

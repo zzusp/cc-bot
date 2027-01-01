@@ -53,8 +53,7 @@ export function validFollowUp(plan:RecordedFollowUp|undefined):boolean {
 export function validTimedCondition(plan:FollowUp) {
   if (plan.kind!=="time") return false;
   const condition=typeof plan.condition==="string" && plan.condition.trim();
-  return !!condition && condition!==plan.assignee.trim() && condition!==plan.nextStep.trim()
-    && (plan.trigger==="automatic" || plan.trigger==="agreed");
+  return !!condition && (plan.trigger==="automatic" || plan.trigger==="agreed");
 }
 
 function validRecordedPlan(plan:RecordedFollowUp):boolean {
@@ -597,9 +596,9 @@ export class TaskLedger {
   }
 
   allowsTimer(task:Task,plan:Extract<FollowUp,{kind:"time"}>) {
-    if (plan.condition===plan.assignee) return false;
+    // The Lead owns the meaning of the condition; only check the actual timer data.
     if (!task.source || task.work?.reviewOwner!=="lead") return true;
-    return task.followUp?.plan.kind!=="person" && validTimedCondition(plan);
+    return validTimedCondition(plan);
   }
 
   canScheduleFollowUp(plan:RecordedFollowUp|undefined, at?:string):boolean {

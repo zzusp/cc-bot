@@ -133,11 +133,12 @@ test("explicit emergency stop interrupts the live SDK operation and original Lea
     assert.ok(existsSync(startedPath),"SDK Bash actually began");
     taskId=ledger.tasks()[0]!.id;
     const originalLead=ledger.task(taskId)?.sessions.lead; assert.ok(originalLead);
-    receive("cancel-input","cancel this test");await app.poll();await app.waitForWork();
+    receive("cancel-input","cancel this test");try{await app.poll();await app.waitForWork();}catch(error){assert.fail(JSON.stringify({error:String(error),requests:f.requests.slice(-6).map(r=>({last:JSON.stringify(r.messages.at(-1)).slice(0,1600),schema:r.tools?.find((x:any)=>x.name==="StructuredOutput")?.input_schema?.properties?.action?.enum,lead:r.tools?.some((x:any)=>x.name==="mcp__channel_gateway__send")}))}));}
     assert.equal(ledger.task(taskId)?.phase,"closed");
     assert.equal(ledger.task(taskId)?.sessions.lead,originalLead);
     assert.equal(ledger.task(taskId)?.closure?.reason,"Lead honored the emergency stop request.");
     assert.notEqual(ledger.task(taskId)?.closure?.cancelled,true);
+    assert.equal(ledger.events(taskId).filter(e=>e.kind==="close").length,1,"an old result racing interruption cannot close the task before the original Lead handles the new request");
     assert.equal(sent.filter(text=>text==="Stopped by Lead").length,1);
     assert.equal(sent.includes("Stopped"),false,"Router must not send the task closure confirmation");
     await wait(19000);
