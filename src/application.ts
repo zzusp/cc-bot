@@ -815,7 +815,7 @@ export class CCApplication {
         this.#event("router.handoff", "Inbox handed message to Router", "router", undefined, handedOffAt - entry.storedAt,
           { at: handedOffAt, id: traceId + ":inbox-handoff", traceId });
       }
-      const inputs = await Promise.all(batch.map(entry => Promise.all([this.#readMissingQuote(entry), this.#routerTurnImages(entry)] as const)));
+      const inputs = await Promise.all(batch.map(entry => Promise.all([this.#readMissingQuote(entry), this.#routerTurnResources(entry)] as const)));
       const context = batch.length > 1 ? batch.map((entry, i) => this.#routeContext(entry, ...inputs[i]!)) : undefined;
       // An explicit task selection or exact authorization reply already has an
       // owner. Process such intake normally instead of asking Router to plan
@@ -3851,7 +3851,7 @@ export class CCApplication {
       /\[(?:图片消息|图片|image)\]/iu.test(item.message.text)).slice(-2);
   }
 
-  #routerImageDirectory(image: ReceivedAttachment["source"]) {
+  #routerResourceDirectory(image: ReceivedAttachment["source"]) {
     return join(this.#options.workspace, "router-inputs", id([image.channel, image.conversationId, image.messageId]).slice(0, 24));
   }
 
@@ -3864,7 +3864,7 @@ export class CCApplication {
         if (attachment.kind !== "image") continue;
         const origin = item !== entry ? "Possible earlier reference" :
           source.messageId === entry.message.messageId ? "Current request" : "Quoted message";
-        const directory = this.#routerImageDirectory(source);
+        const directory = this.#routerResourceDirectory(source);
         const receipt = await this.channels.resourceReceipt(source, directory);
         if (receipt?.state !== "downloaded" || receipt.bytes > remaining ||
             relative(await realpath(this.#options.workspace), await realpath(receipt.path)) !==
@@ -3886,25 +3886,24 @@ export class CCApplication {
     return {images, imageReferences, unavailable};
   }
 
-  async #routerTurnImages(entry: InboxEntry): Promise<string[]> {
-    const candidates = this.#imageReferences(entry);
-    const [current, ...references] = await Promise.all([this.#routerImages(entry), ...candidates.map(item => this.#routerImages(item))]);
+  async #routerTurnResources(entry: InboxEntry): Promise<string[]> {
+    const candidates = this.#referenceCandidates(entry).filter(item => item.message.attachments?.length || imagePlaceholder.test(item.message.text)).slice(-2);
+    const [current, ...references] = await Promise.all([this.#routerResources(entry), ...candidates.map(item => this.#routerResources(item))]);
     return [...current!, ...references.flatMap(items => items.map(item =>
       "Possible reference from an earlier message by this sender in this conversation. " + item))];
   }
 
-  async #routerImages(entry: InboxEntry): Promise<string[]> {
+  async #routerResources(entry: InboxEntry): Promise<string[]> {
     const source = sourceOf(entry);
-    const images = (await this.channels.prepareResources(source, message => imagePlaceholder.test(message.text)))
-      .filter(resource => resource.attachment.kind === "image");
-    if (!images.length) return imagePlaceholder.test(entry.message.text) ? ["The channel indicated an image but did not return a readable attachment."] : [];
-    return Promise.all(images.map(async ({ source: image }) => {
-      const directory = this.#routerImageDirectory(image);
+    const resources = await this.channels.prepareResources(source, message => imagePlaceholder.test(message.text));
+    if (!resources.length) return imagePlaceholder.test(entry.message.text) ? ["The channel indicated an image but did not return a readable attachment."] : [];
+    return Promise.all(resources.map(async ({ source: image, attachment }) => {
+      const directory = this.#routerResourceDirectory(image);
       const receipt = await this.channels.materializeResource(image, directory);
       if (receipt?.state === "downloaded") {
         return "Local attachment: " + receipt.path;
       }
-      return "A source image was recorded, but " + (receipt?.state === "store-failed" ? "local storage failed." : "the channel download was unavailable.");
+      return (attachment.name ?? attachment.kind) + ": " + (receipt?.state === "store-failed" ? "local storage failed." : "the channel download was unavailable.");
     }));
   }
 
@@ -5560,7 +5559,7 @@ export class CCApplication {
   }
 
   async #continueRejectedRouterReply(entry: InboxEntry, recovery: RouterReplyRecovery) {
-    const context = this.#routeContext(entry, ...await Promise.all([this.#readMissingQuote(entry), this.#routerTurnImages(entry)] as const));
+    const context = this.#routeContext(entry, ...await Promise.all([this.#readMissingQuote(entry), this.#routerTurnResources(entry)] as const));
     context.turn.event = "reply-revision";
     context.turn.currentFacts = [...context.turn.currentFacts ?? [], "Rejected draft (not sent): " + recovery.draft,
       "Independent finding: " + recovery.finding];

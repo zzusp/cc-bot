@@ -203,3 +203,34 @@ for (const readable of [true, false]) test("Router can inspect the actual attach
   assert.equal(downloads,1);
   assert.deepEqual(sent,[readable ? "I checked the image." : "I could not read the image."]);
 });
+
+test("Router reads actual non-image channel attachments for ordinary replies and quoted follow-ups", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-router-file-"));
+  const store = new ChannelStore(":memory:"), ledger = new TaskLedger(":memory:");
+  const csv = Buffer.from("item,status\nEXPORT-99,blocked\n");
+  const downloads: string[] = [], sent: string[] = [];
+  const channels = new ChannelGateway({store, adapters:[{
+    id:"fixture",
+    async receiveResource(ref) { downloads.push(ref.messageId); return csv; },
+    async send(intent) {
+      sent.push(intent.text);
+      return {id:intent.id,state:"sent",channel:intent.channel,conversationId:intent.conversationId,messageId:"sent-"+sent.length};
+    }
+  }]});
+  const app = new CCApplication({workspace:dir,dataDir:dir,ledger,channels,run:async (options,turn)=>{
+    assert.equal(options.role,"router");
+    const local = turn.attachments?.find(item=>item.startsWith("Local attachment: "));
+    assert.ok(local);
+    assert.deepEqual(await readFile(local.slice("Local attachment: ".length)),csv);
+    return {sessionId:"router-fixture",text:"",output:{action:"reply",text:"EXPORT-99 is blocked."},durationMs:1};
+  }});
+  t.after(async()=>{await app.close();store.close();ledger.close();await rm(dir,{recursive:true,force:true});});
+  const base = {channel:"fixture",conversationId:"room",senderId:"user",revision:"1",kind:"message" as const,occurredAt:Date.now()};
+  channels.receive({...base,messageId:"report",text:"What is the status?",attachments:[{id:"file",kind:"file",name:"report.csv",mediaType:"text/csv"}]});
+  await app.poll();
+  channels.receive({...base,messageId:"followup",replyTo:"report",text:"Confirm the same report."});
+  await app.poll();
+  assert.deepEqual(downloads,["report"]);
+  assert.deepEqual(sent,["EXPORT-99 is blocked.","EXPORT-99 is blocked."]);
+  assert.equal(ledger.tasks().length,0);
+});
