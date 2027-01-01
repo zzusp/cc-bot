@@ -34,6 +34,9 @@ test("outward delivery guidance keeps an unconfirmed channel send open", () => {
 test("Router does not forward Lead outward requests", () => {
   assert.match(dispatchGuide,/Lead sends its own outward task messages directly through ChannelGateway/i);
   assert.match(dispatchGuide,/must not forward Lead messages/i);
+  assert.match(dispatchGuide,/progress-only question[\s\S]*use reply to answer your own incoming status inquiry now/i);
+  assert.match(dispatchGuide,/status-only inquiry may queue behind that tool/i);
+  assert.match(dispatchGuide,/Use task_progress when the Lead needs to supply additional business context/i);
   assert.match(settlementGuide,/Call mcp__channel_gateway__send directly/i);
 });
 
