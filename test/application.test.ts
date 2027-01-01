@@ -175,9 +175,9 @@ test("a quota pause releases every unprocessed message in an admitted batch", as
   assert.equal(calls,2);assert.equal(f.channels.store.pendingCount(),0);
 });
 
-test("an early assistance quote reaches Router exactly once after its receipt is confirmed",async t=>{
+test("an early assistance quote reaches Router immediately with pending receipt evidence",async t=>{
   let routed=0;
-  const f=await fixture(t,async(options)=>{assert.equal(options.role,"router");routed++;return result("router","",{action:"ignore"});});
+  const f=await fixture(t,async(options,turn)=>{assert.equal(options.role,"router");routed++;const evidence=JSON.stringify(turn);assert.match(evidence,/Signed evidence/);assert.match(evidence,/Pending assistance delivery facts/);assert.match(evidence,/early-quote/);assert.match(evidence,/unknown/);return result("router","",{action:"ignore"});});
   const source={channel:"fixture",conversationId:"test-room",messageId:"request"};
   f.ledger.createTask({id:"early-quote",source,title:"External evidence"});
   f.ledger.record("early-quote",{kind:"start",roundId:"early-round"});
@@ -186,9 +186,9 @@ test("an early assistance quote reaches Router exactly once after its receipt is
     assistance:{channel:"fixture",conversationId:"test-room",nextStep:"Read the reply",checkAt:"2090-01-01T00:00:00Z"}};
   f.ledger.recordReceipt({...receipt,outcome:"unknown"});
   f.channels.receive({...message("early-answer","Signed evidence","provider-id"),senderId:"alice"});
-  assert.equal(await f.app.poll(),0);assert.equal(await f.app.poll(),0);assert.equal(routed,0);assert.equal(f.channels.store.pendingCount(),1);
-  f.ledger.recordReceipt({...receipt,outcome:"sent",messageId:"provider-id"});
   assert.equal(await f.app.poll(),1);assert.equal(await f.app.poll(),0);assert.equal(routed,1);assert.equal(f.channels.store.pendingCount(),0);
+  f.ledger.recordReceipt({...receipt,outcome:"sent",messageId:"provider-id"});
+  assert.equal(await f.app.poll(),0);assert.equal(routed,1);assert.equal(f.channels.store.pendingCount(),0);
 });
 
 test("a queued assistance answer already used by a completed Lead is not dispatched again",async t=>{
@@ -203,7 +203,7 @@ test("a queued assistance answer already used by a completed Lead is not dispatc
     assistance:{channel:"fixture",conversationId:"test-room",nextStep:"Read the reply",checkAt:"2090-01-01T00:00:00Z"}};
   f.ledger.recordReceipt({...receipt,outcome:"unknown"});
   f.channels.receive({...message("early-answer","X=21","provider-id"),senderId:"alice"});
-  assert.equal(await f.app.poll(),0);assert.equal(f.channels.store.pendingCount(),1);
+  assert.equal(f.channels.store.pendingCount(),1);
   f.ledger.recordReceipt({...receipt,outcome:"sent",messageId:"provider-id"});
   f.ledger.record(taskId,{kind:"work-complete",id:round,sessionId:"original",result:"21 + 9 = 30"});
   f.ledger.record(taskId,{kind:"review",sessionId:"original",accepted:true,finalApproved:true,reason:"Verified"});

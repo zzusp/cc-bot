@@ -99,6 +99,7 @@ const maxStandaloneDrainMs = 15 * 60_000;
 type ActiveSupplement = {
   onReceived?: () => void;
   attempted?: true;
+  inputId?: string;
 };
 
 interface Pending {
@@ -479,11 +480,16 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
             if (taskId && turn.nativeWakePending.delete(taskId)) options.onLeadInput?.(taskId);
           }
         }
-        if (turn.supplements?.size && event.type === "user" && event.origin?.kind === "peer") {
-          // The SDK may deliver several pending messages together, with each body in origin.members.
-          const bodies = nativePeerBodies(event.origin);
+        if (turn.supplements?.size) {
+          // Native peer batches expose their bodies. Direct SDK user inputs
+          // instead carry the client UUID, including when folded into a turn.
+          const bodies = event.type === "user" && event.origin?.kind === "peer" ? nativePeerBodies(event.origin) : [];
+          const ids = "user_message_uuids" in event && event.user_message_uuids?.length
+            ? event.user_message_uuids : "user_message_uuid" in event && event.user_message_uuid ? [event.user_message_uuid] : [];
           for (const [reference, supplement] of turn.supplements) {
-            if (!bodies.some(body => body?.includes(reference))) continue;
+            const directReceipt = supplement.inputId && (ids.includes(supplement.inputId) ||
+              event.type === "user" && !event.parent_tool_use_id && event.uuid === supplement.inputId);
+            if (supplement.inputId ? !directReceipt : !bodies.some(body => body?.includes(reference))) continue;
             turn.supplements.delete(reference);
             supplement.onReceived?.();
           }
@@ -668,6 +674,14 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         beginSend() {
           if (!waiting()) return false;
           supplement.attempted = true;
+          return true;
+        },
+        submitDirect(content: string) {
+          if (!waiting() || supplement.attempted) return false;
+          const uuid = randomUUID();
+          supplement.inputId = uuid;
+          supplement.attempted = true;
+          handle.send(content, false, uuid);
           return true;
         },
         releaseUnsent: () => release(false),

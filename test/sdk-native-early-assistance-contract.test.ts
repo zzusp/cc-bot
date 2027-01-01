@@ -10,7 +10,7 @@ import {TaskLedger} from "../src/ledger/index.ts";
 for(const early of [false,true])test("quoted assistance reply follows the confirmed original task; early="+early,{timeout:90000},async t=>{
  const source={channel:"fixture",conversationId:"owner-room",messageId:"original"},target={channel:"helper",conversationId:"alice-room",recipientId:"alice"};
  const title="Verify the signed fixture",question="Please confirm signed value",courtesy="I will check later.",answer="The signed fixture value is 37.",final="Confirmed from the supplied signed record: 37.",checkAt="2090-01-01T00:00:00Z";
- let confirmed=!early,initialTurns=0,answerTurns=0,courtesyRoutes=0,answerRoutes=0;
+ let confirmed=!early,initialTurns=0,answerTurns=0,courtesyRoutes=0,answerRoutes=0,taskId="";
  const actual:SendIntent[]=[];
  const f=await fixture(t,r=>{
   const last=JSON.stringify(r.messages.at(-1)),all=JSON.stringify(r.messages);
@@ -28,7 +28,7 @@ for(const early of [false,true])test("quoted assistance reply follows the confir
   const pub=preparedRouterSend(r,"toolu_quote_assign");if(pub)return pub;
   if(last.includes("toolu_quote_assign"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_quote_ignore",input:{action:"ignore"}};
   if(last.includes("<message>"+courtesy+"</message>")){courtesyRoutes++;assert.match(last,/confirmed assistance request for task/);return {type:"tool_use",name:"StructuredOutput",id:"toolu_quote_courtesy",input:{action:"ignore"}};}
-  if(last.includes("<message>"+answer+"</message>")){answerRoutes++;assert.match(last,/confirmed assistance request for task/);return {type:"tool_use",name:"StructuredOutput",id:"toolu_quote_continue",input:{action:"lead",title:"Do not create a duplicate title",text:"Do not send an acknowledgement",estimateMinutes:5,instruction:answer}};}
+  if(last.includes("<message>"+answer+"</message>")){answerRoutes++;assert.match(last,early?/Pending assistance delivery facts/:/confirmed assistance request for task/);if(early){assert.equal(confirmed,false,"Router sees the reply before outbound receipt confirmation");assert.ok(last.includes(taskId));}return {type:"tool_use",name:"StructuredOutput",id:"toolu_quote_continue",input:{action:"lead",...(early&&{taskId}),title:"Do not create a duplicate title",...(!early&&{text:"Do not send an acknowledgement",estimateMinutes:5}),instruction:answer}};}
   return {type:"tool_use",name:"StructuredOutput",id:"toolu_quote_route",input:{action:"lead",title,instruction:"Ask Alice to verify the signed fixture."}};
  });
  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
@@ -37,9 +37,9 @@ for(const early of [false,true])test("quoted assistance reply follows the confir
  const reply=(id:string,text:string)=>channels.receive({channel:target.channel,conversationId:target.conversationId,messageId:id,replyTo:"helper-confirmed",senderId:target.recipientId,text,kind:"message",revision:"1",occurredAt:Date.now()});
  try{
   await app.startRouter();channels.receive({...source,senderId:"owner",text:"Verify the signed fixture.",kind:"message",revision:"1",occurredAt:Date.now()});await app.poll();await app.waitForWork();
-  const first=ledger.tasks()[0]!;assert.ok(first.sessions.lead);assert.equal(first.phase,"running");assert.equal(initialTurns,1);assert.equal(actual.filter(i=>i.text===question).length,1);
+  const first=ledger.tasks()[0]!;taskId=first.id;assert.ok(first.sessions.lead);assert.equal(first.phase,"running");assert.equal(initialTurns,1);assert.equal(actual.filter(i=>i.text===question).length,1);
   const receipt=ledger.assistanceReceipts(first.id)[0]!;assert.ok(receipt);assert.equal(receipt.outcome,early?"unknown":"sent");
-  if(early){reply("useful-answer",answer);assert.equal(await app.poll(),0,"unconfirmed quote stays in its original inbox");assert.equal(answerRoutes,0);assert.equal(answerTurns,0);assert.equal(store.pendingCount(),1);confirmed=true;await app.reconcileAssistance();assert.equal(ledger.receipt(receipt.id)?.messageId,"helper-confirmed");}
+  if(early){reply("useful-answer",answer);await app.poll();assert.equal(answerRoutes,1,"early quoted answer is routed before the receipt is confirmed");await app.waitForWork();confirmed=true;await app.reconcileAssistance();assert.equal(ledger.receipt(receipt.id)?.messageId,"helper-confirmed");}
   else{assert.equal(ledger.taskForAssistanceReply({...target,messageId:"helper-confirmed"},"someone-else"),undefined);assert.equal(ledger.taskForAssistanceReply({...target,messageId:"helper-confirmed",conversationId:"another-room"},"alice"),undefined);reply("courtesy-answer",courtesy);await app.poll();await app.waitForWork();assert.equal(courtesyRoutes,1);assert.equal(answerTurns,0);assert.equal(ledger.task(first.id)?.followUp?.plan.kind,"person");assert.equal(actual.length,1);reply("useful-answer",answer);}
   await app.poll();await app.waitForWork();assert.equal(await app.poll(),0);
   const task=ledger.task(first.id)!;assert.equal(ledger.tasks().length,1);assert.equal(task.sessions.lead,first.sessions.lead);assert.equal(task.title,title);assert.equal(answerRoutes,1);assert.equal(answerTurns,1);

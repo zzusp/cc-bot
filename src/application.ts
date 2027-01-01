@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AssistanceRecipient, ControlCheck, ControlLookup, ControlLookupResult, ControlTaskOperation, InboxEntry, DeliveryReceipt, MessageCorrection, ChannelGateway, SendIntent, ReceivedAttachment, InboundMessage } from "./channels/index.ts";
 import { imageMediaType } from "./channels/material.ts";
 import { localReplyTo } from "./channels/values.ts";
-import { validTimedCondition, validFollowUp, roundAssistance, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
+import { validTimedCondition, validFollowUp, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
 import type { DueNotice, EstimateDue, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact, DeliveryTarget } from "./ledger/index.ts";
 import { deliveryFulfillsRequest, goalReviewed, goalReviewFor, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, finishRoleRun, openRoleRunner, runRole } from "./role-runner.ts";
@@ -765,18 +765,7 @@ export class CCApplication {
         const live=decision.taskId && this.#liveWork.get(decision.taskId);
         return live && !live.runner.canReserveSupplement();
       }).map(([sequence])=>sequence);
-      const selected = this.channels.nextBatch(Math.min(limit, intakeWindow), [...this.#nativeInquiries,...awaitingLead]);
-      const admitted = selected.filter(entry=>{
-        // 引用的求助可能已到达收件人，但渠道回执还未入账。保留原入站，等原投递可核对。
-        const quote=quoteOf(entry);
-        if (!quote || entry.message.own || this.ledger.tasksForMessage(quote).length) return true;
-        return !this.ledger.pendingAssistance().some(r=>r.assistance?.channel===quote.channel &&
-          r.assistance.conversationId===quote.conversationId && (r.assistance.conversationWide ||
-          r.recipientId===entry.message.senderId) && roundAssistance(r.id,this.ledger.task(r.taskId)?.settlement?.roundId));
-      });
-      // A quote whose assistance receipt is still settling has not reached
-      // Router. Release only that admission, so the next poll can pick it up.
-      this.channels.store.recoverUnfinishedHandoffs(selected.filter(entry=>!admitted.includes(entry)).map(entry=>entry.sequence));
+      const admitted = this.channels.nextBatch(Math.min(limit, intakeWindow), [...this.#nativeInquiries,...awaitingLead]);
       const batch: InboxEntry[] = [];
       for (const entry of admitted) {
         const correction = this.channels.store.correction(entry.sequence);
@@ -2227,7 +2216,16 @@ export class CCApplication {
         !exact.length && !quote.length && (accountScores[0]?.score ?? 0) >= 2 &&
         accountScores[0]!.score > (accountScores[1]?.score ?? 0) ? accountScores[0]!.task : undefined)
       : undefined;
-    const candidates = [...new Map([...(assistanceTask ? [assistanceTask] : []), ...exact, ...quote, ...(named?[named]:[]), ...candidatesByTitle].map(task => [task.id, task])).values()];
+    // A quoted channel message may arrive before its outbound assistance receipt.
+    // Surface this evidence, without declaring a match before the receipt is known.
+    const pendingAssistance = quoteSource && !entry.message.own ? this.ledger.pendingAssistance().filter(receipt=>
+      receipt.assistance?.channel===quoteSource.channel && receipt.assistance.conversationId===quoteSource.conversationId &&
+      (receipt.assistance.conversationWide || receipt.recipientId===entry.message.senderId)) : [];
+    const pendingTasks = pendingAssistance.flatMap(receipt=>{
+      const task = this.ledger.task(receipt.taskId);
+      return task ? [task] : [];
+    });
+    const candidates = [...new Map([...(assistanceTask ? [assistanceTask] : []), ...exact, ...quote, ...pendingTasks, ...(named?[named]:[]), ...candidatesByTitle].map(task => [task.id, task])).values()];
     const recipientSources = [source, ...(quoteSource ? [quoteSource] : []),
       ...candidates.filter(task => local.has(task.id)).flatMap(task => task.sources)];
     const recipients = this.#recipientEvidence(recipientSources, true);
@@ -2250,6 +2248,7 @@ export class CCApplication {
       evidence: [...(explicit ? ["The console operator selected this task for the supplement: " + explicit.id] : []), ...candidateEvidence,
         ...(named ? ["The requester explicitly names this single task in this conversation: "+named.id] : []),
         ...(assistanceTask ? ["The current message replies to a confirmed assistance request for task " + assistanceTask.id] : []),
+        ...(pendingAssistance.length ? ["Pending assistance delivery facts (the quoted message may be its reply; the association is not yet confirmed): " + JSON.stringify(pendingAssistance.map(receipt=>({taskId:receipt.taskId,receiptId:receipt.id,outcome:receipt.outcome,recipientId:receipt.recipientId,assistance:receipt.assistance})))] : []),
         ...(accountRequest && !accountContinuation ? ["The current message asks about a login with the requester's own account. No existing task match was established."] : []),
         ...(candidates.some(task => task.work?.permissionDenials?.length) ? [workPermissionEvidence] : []),
         requestReference(entry), this.#replyFacts(entry), senderContext, ...recipients, ...this.#outboundEvidence(source, localReplyTo(entry.message))] };
@@ -2325,10 +2324,11 @@ export class CCApplication {
     const key=recipient+"\u0000"+reference;
     let sent=false, submitted=false, sendFailed=false, received=false, running:Promise<unknown>|undefined, finished=false, senderFinished=false, onSubmitted:(()=>void)|undefined, onFailed:((error?:RoleRunError)=>void)|undefined;
     const markReceived=()=>{received=true;};
-    const [[memoryLookupHints, sharedMemoryIndex], attachments] = await Promise.all([
+    const [[memoryLookupHints, sharedMemoryIndex], attachments, quotedHistory] = await Promise.all([
       this.#memoryContext([entry.message.text, task?.title, decision.title]),
       decision.action==="work" || entry.message.attachments?.length || imagePlaceholder.test(entry.message.text) || quoteOf(entry)
-        ? this.#materialize(entry, task?.id??operation) : []
+        ? this.#materialize(entry, task?.id??operation) : [],
+      live && !publishInTurn ? this.#readMissingQuote(entry) : []
     ]);
     let workReply:WorkReplyWorkflow|undefined, context:Turn|undefined;
     const packet={action:decision.action,taskId:task?.id??decision.taskId,question:entry.message.text,source,
@@ -2353,14 +2353,22 @@ export class CCApplication {
         });
         if (!reservation) { onDeferred?.(); return false; }
         ready.resolve(true);
-        this.#routerIntakes.set(key,{reference,packet,context,accepting:async ()=>{
-          if (submitted || received || this.#liveWork.get(task.id)!==live || !reservation.beginSend()) return false;
-          sent=true;sendFailed=false;return true;
-        },outcome:success=>{if(success)submitted=true;else sendFailed=true;}});
-        try {
-          if (publishInTurn) await publishInTurn(recipient,reference);
-          else await this.#publishReadyLead(recipient,reference,packet,traceId,()=>sent,task.id);
-        } finally {if(!submitted&&!received)reservation.releaseUnsent();}
+        // The task has already been selected. Deliver directly into its live
+        // SDK input stream; there is no decision left for Router to make.
+        if (!publishInTurn) {
+          const ingress = this.#routeContext(entry,quotedHistory).turn;
+          const body = reference+"\n"+JSON.stringify({...packet, instruction:decision.instruction,
+            taskContext:peerTaskContext(ingress,packet)});
+          submitted=reservation.submitDirect(body);
+          if (!submitted) { reservation.releaseUnsent(); onDeferred?.(); return false; }
+        } else {
+          this.#routerIntakes.set(key,{reference,packet,context,accepting:async ()=>{
+            if (submitted || received || this.#liveWork.get(task.id)!==live || !reservation.beginSend()) return false;
+            sent=true;sendFailed=false;return true;
+          },outcome:success=>{if(success)submitted=true;else sendFailed=true;}});
+          try { await publishInTurn(recipient,reference); }
+          finally {if(!submitted&&!received)reservation.releaseUnsent();}
+        }
         if (submitted && !received) {
           const settle=()=>{ if(!received && this.#available() && this.channels.store.currentControlSource(entry.sequence)) {
             this.ledger.record(task.id,{kind:"interrupted",reason:"unknown-effect",detail:"Native task supplement was sent but not received."});
