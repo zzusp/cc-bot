@@ -16,7 +16,7 @@ test("actual partial Goal Review finding leaves one original task open; full and
   const pub=preparedRouterSend(r,"toolu_accept_assign_"+i);if(pub)return pub;
   if(last.includes("toolu_accept_assign_"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_accept_idle_"+i,input:{action:"ignore"}};
   if(sys.includes("independent team member")){
-   const n=values.findIndex(v=>all.includes(v));assert.ok(n>=0);const id="toolu_accept_finding_"+n;if(all.includes(id))return {type:"text",text:"Finding returned."};reviews++;const to=sys.match(/assigned only to (cc-[a-z0-9-]+)/)?.[1];assert.ok(to);return {type:"tool_use",name:"SendMessage",id,input:{to,message:findings[n],summary:"Independent goal finding"}};
+   const n=values.findLastIndex(v=>all.includes(v));assert.ok(n>=0);const id="toolu_accept_finding_"+n;if(all.includes(id))return {type:"text",text:"Finding returned."};reviews++;const to=sys.match(/assigned only to (cc-[a-z0-9-]+)/)?.[1];assert.ok(to);return {type:"tool_use",name:"SendMessage",id,input:{to,message:findings[n],summary:"Independent goal finding"}};
   }
   if(r.tools?.some((x:any)=>x.name==="mcp__channel_gateway__send")){
    const n=all.includes(reopen)?2:all.includes(follow)?1:0,rd="toolu_accept_read_"+n,rev="toolu_accept_review_"+n,send="toolu_accept_send_"+n;
