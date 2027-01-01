@@ -1012,7 +1012,7 @@ export class TaskLedger {
     return this.#transaction(() => {
       const current = this.currentEstimate(notice);
       if (!current) return false;
-      const reply=this.estimateReplyReceipts(notice).find(r=>r.outcome==="sent" && r.messageId && sameSource(r.source,current.promise.source));
+      const reply=this.estimateReplyReceipts(notice).find(r=>r.outcome==="sent" && r.messageId);
       if(!reply) return false;
       if (reply.promisedAt && reply.promisedAt > notice.expectedAt)
         this.#record(current.task, {kind:"estimate", expectedAt:reply.promisedAt});

@@ -1366,14 +1366,11 @@ export class CCApplication {
         this.ledger.acknowledgeDue(estimate);
         this.#event("patrol.progress-notified","Original Lead received its due public commitment","lead",estimate.taskId,undefined,{traceId:estimate.id,state:"completed"});
       });
-      if (!reservation?.beginSend()) return;
       const message=reference+"\n"+JSON.stringify({taskId:estimate.taskId,due:estimate.expectedAt,kind:estimate.kind,source:current.promise.source,
-        expectedAt:current.task.expectedAt,checkInAt:current.task.checkInAt,checkAt:current.task.followUp?.plan.checkAt})+
-        "\nA public progress or completion commitment is due. Consider the current facts and communicate through the ordinary direct reply path. "+commitmentGuide;
-      this.#estimatePatrol=this.#role("control",{objective:"Ledger notice",message},{
-        taskId:estimate.taskId,traceId:estimate.id,relay:{to:live.name,message,summary:"Public commitment due"},
-        relayCurrent:()=>this.#liveWork.get(estimate.taskId)===live
-      }).then(()=>{},()=>{reservation.releaseUnsent();}).finally(()=>{this.#estimatePatrol=undefined;});
+        expectedAt:current.task.expectedAt,checkInAt:current.task.checkInAt,checkAt:current.task.followUp?.plan.checkAt,
+        earlierAttempts:this.ledger.estimateReplyReceipts(estimate).map(r=>this.#receiptEvidence(r))})+
+        "\nA public progress or completion commitment is due. Evaluate the actual facts and decide the next action. "+commitmentGuide;
+      reservation?.submitDirect(message);
       return;
     }
     this.#estimatePatrol = this.#trackWork(estimate.taskId, () => this.#reportEstimate(estimate), true)
@@ -3195,7 +3192,7 @@ export class CCApplication {
         ...(config.incoming && {publisher:config.incoming.signal,passivePeer:{bindContext:config.incoming.bindContext,reference:config.incoming.reference,ready:config.incoming.ready,onReceived:config.incoming.received,readyFirst:true}}),
         learnFromReply:config.purpose!=="task-reply",
         guidance:[config.guidance,requesterReplyGuide,commitmentGuide,verifiedMemoryHandoffGuide,
-          "Answer the current question from evidence, checking the actual read-only source when needed. Call mcp__channel_gateway__send with packet JSON containing text, route or deliveryTarget, optional replyTo, mentions and commitments, disposition:{action:'reply'},final:false. No content review is needed. Return the structured decision separately when requested."].filter(Boolean).join(" ")});
+          config.ledgerReminder ? "Evaluate the actual commitment and previous delivery facts using your available tools. Decide how to handle the due progress notice and use ChannelGateway directly for any outward message." : "Answer the current question from evidence, checking the actual read-only source when needed. Call mcp__channel_gateway__send with packet JSON containing text, route or deliveryTarget, optional replyTo, mentions and commitments, disposition:{action:'reply'},final:false. No content review is needed. Return the structured decision separately when requested."].filter(Boolean).join(" ")});
       const packet=dispatch.payload();
       if (!packet) {
         const extracted=config.extract(lead);
@@ -4307,29 +4304,15 @@ export class CCApplication {
       }
       const wait=task.followUp;
       if (!live.waiting || (wait ? Date.parse(wait.plan.checkAt)>now : !!s.decision && !pending)) continue;
-      const previous=this.ledger.event(ref);
-      if (previous) continue;
-       this.ledger.record(task.id,{id:ref,at:new Date(now).toISOString(),kind:"settlement",value:s});
-       // Recovery and reminders belong to Lead. Do not route them through a
-       // temporary Control publisher or the active Work/Team turn.
-       void this.#trackWork(task.id,async()=>{
-         const current=this.ledger.task(task.id);
-         if (!current || current.settlement?.roundId!==s.roundId ||
-             current.followUp?.eventId!==wait?.eventId || !current.sessions.lead) return;
-         try {
-           await this.#role("lead",{
-             task:task.id,objective:"Continue the original task.",event:"ledger-notice",
-             message:JSON.stringify({taskId:task.id,reason:wait?"follow-up due":"pending work without a follow-up plan",plan:wait?.plan}),
-             history:this.#linkedTaskHistory(current),
-             currentFacts:["This is a direct Lead recovery turn. Decide the next task action from the recorded facts; do not delegate recovery to Control or Work."]
-           },{taskId:task.id,traceId:ref,resume:current.sessions.lead,readOnlyProgress:true,ledgerReminder:true,
-             settlementRound:s.roundId,schema:settlementSchema,guidance:settlementGuide});
-         } catch(error) {
-           this.#event("patrol.failed","Lead recovery turn failed","lead",task.id,undefined,{state:"failed",traceId:ref});
-           if (error instanceof RoleRunError && (error.code==="peer-not-sent" || error.code==="peer-send-failed" || error.code==="session-disconnected"))
-             void this.#reportTaskBlockage(current,ref,"Lead recovery failed");
-         }
-       },true);
+      if (this.#recordedEvent(ref)) continue;
+      const reservation=live.runner.reserveSupplement(ref,()=>{
+        this.#event("patrol.lead-notified","Original Lead received task recovery facts","lead",task.id,undefined,
+          {id:ref,at:new Date(now).toISOString(),traceId:ref,state:"completed"});
+      });
+      const message=ref+"\n"+JSON.stringify({taskId:task.id,reason:wait?"follow-up due":"original Lead recovery facts",
+        plan:wait?.plan,previousDecision:s.decision,pendingReceipt:pending && this.#receiptEvidence(pending)})+
+        "\nEvaluate the evidence and decide your next action.";
+      reservation?.submitDirect(message);
     }
   }
 
