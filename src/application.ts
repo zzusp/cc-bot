@@ -2432,7 +2432,7 @@ export class CCApplication {
       if (!await this.#waitLeadReady(ready.promise)) return false;
       this.#routerIntakes.set(key,{reference,packet,context,
         relatedHistory:task?.sessions.lead ? this.#sourceHistory(entry) : undefined,accepting:async ()=>{
-        if(submitted || received || finished || this.channels.store.message(source.channel,source.conversationId,source.messageId,true)?.sequence!==entry.sequence)return false;
+        if(submitted || received || finished || (entry.message.kind === "message" && this.channels.store.message(source.channel,source.conversationId,source.messageId,true)?.sequence!==entry.sequence))return false;
         sent=true;sendFailed=false;return true;
       },outcome:success=>{if(success){submitted=true;onSubmitted?.();}else sendFailed=true;}});
       this.#event("lead.ready","Original Lead is ready for native SendMessage","lead",task?.id??operation,undefined,{traceId});
@@ -4446,7 +4446,9 @@ export class CCApplication {
         if (latest?.work?.eventId !== basedOn.workEventId || latest.requirementEventId !== basedOn.requirementEventId ||
             latest.phase !== "running" || latest.candidateEventId !== basedOn.workEventId || latest.followUp) return;
       }
-      const inputs = currentRequests.filter(({ sequence, message }) => {
+      const inputs = currentRequests.filter(({ sequence, message, disposition }) => {
+        // Reactions and recalls are distinct inbox events, not message revisions.
+        if (message.kind !== "message") return !disposition;
         const active = this.channels.store.message(message.channel, message.conversationId, message.messageId, true);
         return active?.sequence === sequence && !active.disposition;
       });
