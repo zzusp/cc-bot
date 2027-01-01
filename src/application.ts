@@ -480,7 +480,7 @@ export const dispatchGuide = [
   "Start authorized work now when it can progress. A request for help is an action: use assist. Use time for a concrete future check or person for a confirmed assistance receipt.",
   approvalEvidenceGuide, externalAssistanceGuide
 ].join("\n");
-const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Include the destination conversationId as route in the draft for Review and carry that destination into the ChannelGateway request. The route tells ChannelGateway where it goes; disposition.action tells ChannelGateway whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. By default replyTo is the current message being answered; when several messages are involved, choose one exact messageId in the destination conversation as replyTo. Reconstruct the dialogue relation from the current message's sender, explicit recipient or @mention, reply chain and wording together: do not carry a stale name, salutation or audience from an earlier Bot reply into the new draft. A person mentioned inside the current message may be the person being addressed rather than the message author, so use the wording and reply relation to distinguish those roles; if the addressee is not clear, omit the greeting and mentions instead of guessing, while keeping the replyTo on the current message. Set mentions only to the exact provider IDs of people whose messages this reply addresses; omit it otherwise. Never derive replyTo or mentions from the task's first message, the quoted sender, or the overall owner. The channel reports failure or uncertainty without switching destinations. For a task message that must be recalled without a replacement, call mcp__channel_gateway__recall with its recorded receiptId and use the actual result. For a correction, call ChannelGateway with the exact previous receipt and your chosen corrected destination, or recall first and send separately. Never claim a successful recall without the provider result.";
+const leadReplyRouteGuide = "Decide what to communicate and to whom from the conversation and authorization evidence. Use the selected channel and conversationId together in deliveryTarget for the ChannelGateway request, especially when conversation IDs overlap across channels. A compact route alone is a conversationId, not a globally unique address; disposition.action tells ChannelGateway whether it is a reply or a request for assistance. For a standalone result record the destination as <reply-route>conversationId</reply-route>. Text and files go to the chosen address. By default replyTo is the current message being answered; when several messages are involved, choose one exact messageId in the destination conversation as replyTo. Reconstruct the dialogue relation from the current message's sender, explicit recipient or @mention, reply chain and wording together: do not carry a stale name, salutation or audience from an earlier Bot reply into the new draft. A person mentioned inside the current message may be the person being addressed rather than the message author, so use the wording and reply relation to distinguish those roles; if the addressee is not clear, omit the greeting and mentions instead of guessing, while keeping the replyTo on the current message. Set mentions only to the exact provider IDs of people whose messages this reply addresses; omit it otherwise. Never derive replyTo or mentions from the task's first message, the quoted sender, or the overall owner. The channel reports failure or uncertainty without switching destinations. For a task message that must be recalled without a replacement, call mcp__channel_gateway__recall with its recorded receiptId and use the actual result. For a correction, call ChannelGateway with the exact previous receipt and your chosen corrected destination, or recall first and send separately. Never claim a successful recall without the provider result.";
 function approvedArtifact(declared?: WorkArtifact, reviewed?: WorkArtifact) {
   return declared && reviewed?.name===declared.name && reviewed.kind===declared.kind ? declared : undefined;
 }
@@ -3227,7 +3227,7 @@ export class CCApplication {
     const replyOperation=config.replyOperation ?? (sourceEntry ? operationOf(sourceEntry)+":reply" : undefined);
     const dispatch=this.#prepareDispatchIntent(task.id,ref,traceId,"lead-dispatch:"+ref, async (approval,operation,toolCallId)=>{
       if (!("route" in approval)) throw new RoleRunError("reply-required");
-      const destination=this.#destination(task,approval.deliveryTarget?.conversationId ?? approval.route,source)?.source ?? this.#leadDestination(task,approval.deliveryTarget?.conversationId ?? approval.route)?.source;
+      const destination=this.#destination(task,approval.deliveryTarget?.conversationId ?? approval.route,source,approval.deliveryTarget?.channel)?.source ?? this.#leadDestination(task,approval.deliveryTarget?.conversationId ?? approval.route,approval.deliveryTarget?.channel)?.source;
       if (!destination) throw new RoleRunError("unavailable-reply-destination");
       return this.#reply(destination,{text:approval.text,replyTo:approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo,mentions:approval.deliveryTarget?.mentions ?? approval.mentions},operation,task,false,undefined,traceId,undefined,undefined,false,true,undefined,!inConversation(source,destination),task,true,undefined,approval.commitments,toolCallId);
     },replyOperation);
@@ -3246,7 +3246,7 @@ export class CCApplication {
       }
       const {text,route,replyTo,mentions,deliveryTarget,commitments}=JSON.parse(packet.slice(dispatch.target.reference.length+1)) as {text:string;route:string;replyTo?:string;mentions?:string[];deliveryTarget?:DeliveryTarget;commitments?:ReplyCommitments};
       const targetRoute=deliveryTarget?.conversationId ?? route;
-      const destination=this.#destination(task,targetRoute,source)?.source ?? this.#leadDestination(task,targetRoute)?.source;
+      const destination=this.#destination(task,targetRoute,source,deliveryTarget?.channel)?.source ?? this.#leadDestination(task,targetRoute,deliveryTarget?.channel)?.source;
       if (!destination) throw new RoleRunError("unavailable-reply-destination");
       await dispatch.done;
       return {lead,approvedText:text,destination,replyTo:deliveryTarget?.replyTo?.messageId ?? replyTo,mentions:deliveryTarget?.mentions ?? mentions,deliveryTarget,commitments:replyCommitments(commitments)};
@@ -3340,19 +3340,19 @@ export class CCApplication {
     return target;
   }
 
-  #destination(task: Task, route: string, extra?: SourceRef) {
-    const refs = [...task.sources, ...(extra ? [extra] : [])].filter(ref => ref.conversationId === route);
-    const source = extra?.conversationId === route ? extra : refs[0];
+  #destination(task: Task, route: string, extra?: SourceRef, selectedChannel?: string) {
+    const refs = [...task.sources, ...(extra ? [extra] : [])].filter(ref => ref.conversationId === route && (!selectedChannel || ref.channel === selectedChannel));
+    const source = extra?.conversationId === route && (!selectedChannel || extra.channel === selectedChannel) ? extra : refs[0];
     if (!source || refs.some(ref => ref.channel !== source.channel)) return;
     const entry = this.channels.store.message(source.channel, route, source.messageId, true);
     if (entry && !entry.disposition) return {source, sequence:entry.sequence};
   }
 
-  #leadDestination(task: Task, route: string): {source: SourceRef; sequence?: number} | undefined {
-    if (task.sources.some(ref => ref.conversationId === route)) return this.#destination(task,route);
+  #leadDestination(task: Task, route: string, selectedChannel?: string): {source: SourceRef; sequence?: number} | undefined {
+    if (task.sources.some(ref => ref.conversationId === route && (!selectedChannel || ref.channel === selectedChannel))) return this.#destination(task,route,undefined,selectedChannel);
     // The Lead selects the conversation; use channel authorization, not task membership.
     const matches = this.channels.outboundChannelIds().flatMap<{source: SourceRef; sequence?: number}>(channel => {
-      if (this.channels.destination(channel,route).channel !== channel || !this.channels.allowsOutboundConversation(channel,route)) return [];
+      if ((selectedChannel && channel !== selectedChannel) || this.channels.destination(channel,route).channel !== channel || !this.channels.allowsOutboundConversation(channel,route)) return [];
       const anchor = this.channels.store.conversationAnchor(channel,route);
       if (anchor) return [{source:{channel,conversationId:route,messageId:anchor.messageId},sequence:anchor.sequence}];
       // A confirmed outward assistance already establishes the intended address.
@@ -3508,7 +3508,7 @@ export class CCApplication {
     // Explicit conversation routes are the same selection for replies and assistance.
     // The "assist" address leaves recipient/fallback resolution to the existing assistance request.
     if (destinationRoute && destinationRoute !== "assist") {
-      const destination = this.#leadDestination(task,destinationRoute)?.source;
+      const destination = this.#leadDestination(task,destinationRoute,request.channelId)?.source;
       if (!destination) return;
       const {channel,conversationId} = destination;
       const audience = request.privateOnly ? this.#audience(destination,
@@ -4110,7 +4110,7 @@ export class CCApplication {
           return sent;
         }
         const route = approval.deliveryTarget?.conversationId ?? approval.route;
-        const target = this.#leadDestination(latest, route);
+        const target = this.#leadDestination(latest, route,approval.deliveryTarget?.channel);
         if (!target || this.channels.isReceiveOnly(target.source.channel)) throw new RoleRunError("unavailable-reply-destination");
         const replyTo = approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
         if (replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel, target.source.conversationId, replyTo, true))
@@ -4518,7 +4518,7 @@ export class CCApplication {
         // a fresh conversation anchor (which can already be our own message).
         const finalReceipt = directFinal && this.ledger.receipt(dispatchIntent?.target.finalReceiptId ?? workEventId + ":delivery");
         const sentSource = finalReceipt && this.channels.store.message(finalReceipt.source.channel,finalReceipt.source.conversationId,finalReceipt.source.messageId,true);
-        const destination = finalReceipt && sentSource ? {source:finalReceipt.source,sequence:sentSource.sequence} : route ? (this.#destination(active,route) ?? this.#leadDestination(active,route)) : undefined;
+        const destination = finalReceipt && sentSource ? {source:finalReceipt.source,sequence:sentSource.sequence} : route ? (this.#destination(active,route,undefined,effectiveDeliveryTarget?.channel) ?? this.#leadDestination(active,route,effectiveDeliveryTarget?.channel)) : undefined;
         const quotedMessageId = finalReceipt?.source.messageId ?? directFinal?.replyTo ?? effectiveDeliveryTarget?.replyTo?.messageId;
         const quotedEntry = destination && quotedMessageId
           ? this.channels.store.message(destination.source.channel, destination.source.conversationId, quotedMessageId, true)
@@ -4552,7 +4552,7 @@ export class CCApplication {
             if (!latest?.source || latest.phase!=="running") throw new RoleRunError("task-not-running");
             if ("route" in approval) {
               const route=approval.deliveryTarget?.conversationId ?? approval.route;
-              const target=this.#leadDestination(latest,route);
+              const target=this.#leadDestination(latest,route,approval.deliveryTarget?.channel);
               if (target && this.channels.isReceiveOnly(target.source.channel)) throw new RoleRunError("channel-receive-only");
               if (!target) throw new RoleRunError("unavailable-reply-destination");
               // The ledger records intent before ChannelGateway reserves the operation.
@@ -4703,7 +4703,7 @@ export class CCApplication {
           (nativeIncoming ? " The actual assignment arrives from Router via native SendMessage. Read its question and current task facts, and use TASK.md and the runtime data index for original records as needed. " : "") +
           (inputs.length ? " Recompute from the latest input and effective goal. Earlier waits and no-resend choices are historical. " : "") +
           " Never use Bash, dws or a provider CLI to send an outward task result; those calls bypass the channel gateway and do not create a task delivery receipt. Call the ChannelGateway directly and use its actual result. " +
-          (nativeIntent ? " Call mcp__channel_gateway__send directly with packet (a JSON string) containing text, route or deliveryTarget, replyTo when known, disposition {action:'reply'} for a reply or {action:'assist',assistance:{recipientName or recipientRef, text,nextStep,expectedReply,checkAt}} for assistance. Mark final:true only for the final result, otherwise final:false. Include commitments for changed promises. Select the audience and exact source message from the original business request and current evidence; an assistance response is not a replacement for the original result destination. When correcting a previously sent Bot message, include correction:{receiptId,replacement} with the exact recorded receipt ID and replacement text; the host recalls that receipt first and sends the replacement only after the channel confirms the recall. If recall is not confirmed, do not send the replacement. This is an outward send, not an internal Router handoff. Do not claim delivery until ChannelGateway returns the actual channel result and message ID. Return the settlement separately. For an official account confirmation, include the private operation checkpoint as operation (stage,nextOwner,nextStep,receiptId,authorization) on the assistance packet, not in text; the Host checks native tool evidence and obtains the authorization verdict before sending the official fields privately. Do not send credentials or private tool output. Keep your collaboration list in context, choose the needed session, send the assignment directly, receive its result, and continue. " : ""),
+          (nativeIntent ? " Call mcp__channel_gateway__send directly with packet (a JSON string) containing text, deliveryTarget {channel,conversationId,conversationKind} or an unambiguous route, replyTo when known, disposition {action:'reply'} for a reply or {action:'assist',assistance:{recipientName or recipientRef, text,nextStep,expectedReply,checkAt}} for assistance. Mark final:true only for the final result, otherwise final:false. Include commitments for changed promises. Select the audience and exact source message from the original business request and current evidence; an assistance response is not a replacement for the original result destination. When correcting a previously sent Bot message, include correction:{receiptId,replacement} with the exact recorded receipt ID and replacement text; the host recalls that receipt first and sends the replacement only after the channel confirms the recall. If recall is not confirmed, do not send the replacement. This is an outward send, not an internal Router handoff. Do not claim delivery until ChannelGateway returns the actual channel result and message ID. Return the settlement separately. For an official account confirmation, include the private operation checkpoint as operation (stage,nextOwner,nextStep,receiptId,authorization) on the assistance packet, not in text; the Host checks native tool evidence and obtains the authorization verdict before sending the official fields privately. Do not send credentials or private tool output. Keep your collaboration list in context, choose the needed session, send the assignment directly, receive its result, and continue. " : ""),
           get workSource() { return responseRequest?.source ?? (inputs[0] && sourceOf(inputs[0])); }, onSupplement: noteProgressRequest, onResult: persistWork, dispatchIntent: nativeIntent,
           ...(!this.#options.run && {sessionName:nativeIncoming?.recipient ?? "cc-lead-"+workEventId.replaceAll("-","")}),
           ...(nativeIncoming && {publisher:nativeIncoming.signal,passivePeer:{
@@ -5844,6 +5844,7 @@ export class CCApplication {
               const disposition=reply.disposition;
               if (disposition?.action!=="assist" || !disposition.assistance)
                 return failure("Supply the assistance disposition with its recipient, request and check time.");
+              if (target?.channel) disposition.assistance={...disposition.assistance,channelId:target.channel};
               const receipts=operations?.snapshot(reply.operation) ?? [];
               const operation=operationCheckpoint(reply.operation,receipts);
               if ((reply.operation as {authorization?:unknown}|undefined)?.authorization && !operation?.authorization)
