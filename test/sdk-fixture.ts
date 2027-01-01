@@ -52,7 +52,8 @@ export async function fixture(t: import("node:test").TestContext, response: (bod
         // Encode the same outcome using the Goal Review result contract.
         output.input.goalStatus = !output.input.accepted ? "deviated" : output.input.finalApproved ? "complete" : "partial";
       }
-      const { inputTokens, hold, wait, ...content } = output;
+      const { inputTokens, hold, wait, apiError, ...content } = output;
+      if (apiError) { res.writeHead(400,{"content-type":"application/json"}).end(JSON.stringify({type:"error",error:{type:"invalid_request_error",message:apiError}})); return; }
       if (wait) await wait;
       const textBlock = content.type === "text";
       const block = textBlock ? { type: "text", text: "" } : { ...content, input: {} };

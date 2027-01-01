@@ -219,10 +219,21 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           }
         }
         if(!closed && !abortController?.signal.aborted && [...assigned.values()].includes(sessionName))
-          end(new RoleRunError("team-member-failed", undefined, sessionId));
-      })().catch(error => {
-        if (!closed && !abortController?.signal.aborted) end(error instanceof RoleRunError ? error : new RoleRunError("team-member-failed", undefined, sessionId));
+          throw new RoleRunError("team-member-failed", undefined, sessionId);
+      })().catch(() => {
         member.close();
+        memberStarts.delete(sessionName);
+        for (const [address,name] of memberAddresses) if(name===sessionName) memberAddresses.delete(address);
+        const outstanding=[...assigned].filter(([,name])=>name===sessionName);
+        for(const [call] of outstanding) assigned.delete(call);
+        if(closed || abortController?.signal.aborted || !pending || !outstanding.length) return;
+        // A failed teammate is a transport fact, not a failed Lead execution.
+        // The existing Lead receives the fact and can address the same original
+        // SDK conversation again; the host neither retries its assignment nor settles.
+        const notice=randomUUID();
+        (pending.nativeWakePending ??= new Set()).add(notice);
+        pending.memberResult=undefined;
+        handle.send([{type:"text",text:"Runtime fact: the Team session "+sessionName+" disconnected before its outstanding result was received. Its named address remains available for resuming the original conversation."}],false,notice);
       }));
       memberAddresses.set(await namedPeerReady(member.session, options, sessionName),sessionName);
       leadPeerAddress ??= await namedPeerReady(handle.session, options, lead);
@@ -424,6 +435,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
           }
         }
         if (!turn) continue;
+        if(event.type==="user" && event.uuid) turn.nativeWakePending?.delete(event.uuid);
         if (assigned.size && event.type === "user" && !event.parent_tool_use_id) {
           const receipt = event.tool_use_result;
           const failed = receipt && typeof receipt === "object" && "success" in receipt && receipt.success === false;
