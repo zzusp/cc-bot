@@ -352,7 +352,7 @@ test("patrol preserves the predecessor wake for a plan recorded before the ID wa
       assert.match(last,/prereq/);assert.match(last,/Verified prerequisite/);assert.match(last,/closed/);
       return {type:"tool_use",id:"toolu_predecessor_resume",name:"StructuredOutput",input:{action:"work",instruction:"Continue from the confirmed prerequisite"}};
     }
-    if(schema?.properties?.decision){continued=true;return {type:"tool_use",id:"toolu_predecessor_closed",name:"StructuredOutput",input:{decision:{kind:"close",reason:"The prerequisite and dependent result are verified."}}};
+    if(schema?.properties?.decision){assert.match(last,/Verified prerequisite/);observed++;continued=true;return {type:"tool_use",id:"toolu_predecessor_closed",name:"StructuredOutput",input:{decision:{kind:"close",reason:"The prerequisite and dependent result are verified."}}};
     }
     if(action?.includes("ignore")){if(last.includes("timed"))observed++;return {type:"tool_use",id:"toolu_predecessor_ignore",name:"StructuredOutput",input:{action:"ignore"}};}
     return {type:"text",text:"Original dependent task history"};

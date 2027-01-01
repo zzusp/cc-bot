@@ -21,8 +21,8 @@ test("provider accepted final operation survives restart before terminal receipt
    const all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
    if(request.tools?.some((x:any)=>x.name==="mcp__channel_gateway__send")){
      assert.match(all,/Original saved result 71/);
-     if(!all.includes("toolu_pending_recovered"))return {type:"tool_use",id:"toolu_pending_recovered",name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text,route:source.conversationId,final:true,disposition:{action:"reply"}})}};
-     assert.match(last,/provider-confirmed-71/);sawConfirmed=true;
+     // The accepted operation is reconciled by identity, not by a fresh identical send.
+     assert.match(all,/provider-confirmed-71/);sawConfirmed=true;
      return {type:"tool_use",id:"toolu_pending_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:text}}};
    }
    if(JSON.stringify(request.system).includes("You are Lead"))return {type:"text",text:"Original saved result 71"};

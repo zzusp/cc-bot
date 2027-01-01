@@ -175,6 +175,7 @@ test("a routed supplement waits for the Lead's initial native assignment without
    assert.equal(ack(),1,"native receipt retires the original message");
    assert.equal(secondRouted,1,"the Router must not read the original input again");
    assert.equal(secondPublished,0,"the stored choice reaches the live Lead directly without another Router publication");
+   await app.waitForWork();
    assert.ok(f.requests.some(r=>JSON.stringify(r.system).includes("You are Lead")&&JSON.stringify(r.messages).includes(second)),"the actual Lead received the routed fact");
    assert.equal(ledger.task(taskId)?.sources.filter(s=>s.messageId==="second").length,1);
    assert.equal(ledger.tasks().length,1);

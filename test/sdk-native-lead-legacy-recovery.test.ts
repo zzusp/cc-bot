@@ -77,7 +77,8 @@ for(const mode of ["deadline","deadline-close","assist","plan"] as const)test("o
         if(!all.includes("Ledger notice")){actualPlan=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_plan",input:{decision:{kind:"wait",reason:"A scheduled publication has not occurred"},update:{action:"follow_up",plan:{kind:"time",trigger:"automatic",condition:"Next signed publication",assignee:"Fixture publisher",nextStep:"Read the signed publication",checkAt:new Date(Date.now()+3600000).toISOString()}}}};}
         reminder=true;continued=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_due_plan_end",input:{decision:{kind:"close",reason:"The scheduled publication was checked; no more work remains."}}};
       }
-      continued=true;
+      continued=true;reminder=all.includes("Recorded request and deadline:");
+      assert.match(all,/Checked the recorded assistance conversation/);
       if(mode==="deadline")assert.match(all,/verified helper answer 37/);
       const packet=mode==="assist"?{text:ask,route:"assist",final:false,disposition:{action:"assist",assistance:{recipientName:"Alice",text:ask,nextStep:"Verify timestamp",checkAt:"2090-01-01T00:00:00Z"}}}:{text:mode==="deadline"?result:report,route:owner.conversationId,final:mode==="deadline",disposition:{action:"reply"}};
       if(!all.includes("toolu_due_send"))return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_due_send",input:{packet:JSON.stringify(packet)}};

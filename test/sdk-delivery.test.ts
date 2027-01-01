@@ -701,9 +701,9 @@ test("native Work can issue a device challenge without a registered command or t
   assert.ok(!JSON.stringify(receipts).includes(userCode));
 });
 
-test("a saved Lead result without the required send is recovered once without redoing work", {timeout:60000}, async t => {
+for (const retry of [false,true]) test("a saved Lead result is recovered without redoing work, failed first recovery="+retry, {timeout:60000}, async t => {
   const final="Durable result 42";
-  let calculations=0, recovered=false;
+  let calculations=0, recovered=false, attempts=0;
   const f=await fixture(t,request=>{
     const system=JSON.stringify(request.system),all=JSON.stringify(request.messages),last=JSON.stringify(request.messages.at(-1));
     const prepared=preparedRouterSend(request,"toolu_unsent_publish");if(prepared)return prepared;
@@ -713,6 +713,14 @@ test("a saved Lead result without the required send is recovered once without re
         if(!all.includes("toolu_unsent_final")) {
           assert.match(all,/Durable result 42/);assert.match(all,/toolu_unsent_calculate/);recovered=true;
           return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_unsent_final",input:{packet:JSON.stringify({text:final,route:"thread",replyTo:"unsent",disposition:{action:"reply"},final:true})}};
+        }
+        if(retry && attempts===1) {
+          if(last.includes("Recorded prior Lead decision")) {
+            assert.match(all,/"(?:state|outcome)"\s*:\s*"failed"|failed/);
+            return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_unsent_retry",input:{packet:JSON.stringify({text:final,route:"thread",replyTo:"unsent",disposition:{action:"reply"},final:true})}};
+          }
+          assert.match(all,/"(?:state|outcome)"\s*:\s*"failed"|failed/);
+          return {type:"tool_use",name:"StructuredOutput",id:"toolu_unsent_still_unconfirmed",input:{decision:{kind:"complete",reason:final}}};
         }
         assert.match(last,/receipt-42/);return {type:"tool_use",name:"StructuredOutput",id:"toolu_unsent_completed",input:{decision:{kind:"complete",reason:final}}};
       }
@@ -728,18 +736,21 @@ test("a saved Lead result without the required send is recovered once without re
   const {TaskLedger}=await import("../src/ledger/index.ts");
   const store=new ChannelStore(join(f.dataDir,"channels.sqlite")),ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite"));
   const sent:string[]=[];
-  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push(intent.text);return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"receipt-42"};}}]});
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(intent){sent.push(intent.text);attempts++;if(retry&&attempts===1)return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"failed"};return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"receipt-42"};}}]});
   const app=new CCApplication({...f,ledger,channels});
   try{
     channels.receive({channel:"fixture",conversationId:"thread",messageId:"unsent",senderId:"owner",kind:"message",revision:"1",occurredAt:Date.now(),text:"Calculate the fixture and send me the result."});
     await app.poll();await app.waitForWork();
     const original=ledger.tasks()[0];assert.ok(original?.sessions.lead);
     assert.equal(original?.work?.result,final);assert.equal(calculations,1);
-    assert.equal(original?.phase,"delivered","the original turn recovers the explicitly requested final send before stopping");
+    if(retry){
+      assert.equal(original?.phase,"running","a failed send is not a confirmed delivery");
+      await app.patrol();await app.waitForWork();
+    } else assert.equal(original?.phase,"delivered","the original turn recovers the explicitly requested final send before stopping");
     const task=ledger.task(original!.id)!;
-    assert.equal(task.phase,"delivered",JSON.stringify({task,sent,events:app.snapshot().events.filter(e=>e.state==="failed").map(e=>[e.kind,e.code])}));
+    assert.equal(task.phase,"delivered",JSON.stringify({task,sent,events:app.snapshot().events.filter(e=>e.state==="failed").map(e=>[e.kind,e.code]),requests:f.requests.slice(-3).map(r=>JSON.stringify(r.messages.at(-1)).slice(0,2500))}));
     assert.ok(recovered);assert.equal(task.sessions.lead,original?.sessions.lead);assert.equal(task.settlement?.decision?.kind,"complete");assert.equal(calculations,1);
-    assert.deepEqual(sent,[final]);assert.equal(ledger.events(task.id).filter(e=>e.kind==="work-complete").length,1);assert.ok(!task.review);
+    assert.deepEqual(sent,retry?[final,final]:[final]);assert.equal(ledger.events(task.id).filter(e=>e.kind==="work-complete").length,1);assert.ok(!task.review);
   }finally{await app.close();store.close();ledger.close();}
 });
 

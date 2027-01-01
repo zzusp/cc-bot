@@ -1327,9 +1327,7 @@ export class CCApplication {
     if (taskId && notice.kind==="interruption" && before?.interruption)
       this.#patrolInterruptions.set(taskId,before.interruption.eventId);
     const running = Promise.resolve().then(() => this.#applyPatrol(notice, at)).finally(() => {
-      // A delivered breakpoint reminder is not automatically replayed. If
-      // the Lead made no material change, preserve the breakpoint as visible
-      // and wait for a new event rather than waking an identical turn.
+      // Keep an unresolved breakpoint visible for subsequent ordinary patrols.
       if (!this.#options.run && notice.kind==="interruption") this.#stopUnchangedPatrol(notice,before);
       if (usesRouter) this.#routerPatrols--;
       if (taskId) {
@@ -1519,8 +1517,17 @@ export class CCApplication {
     // A due external follow-up is input to the existing task owner. Receipt
     // states and the previous decision are evidence, not permission to wake it.
     if (!this.#options.run && task?.sessions.lead && notice.kind === "follow-up") {
-      await this.#startWork(task,task.title,undefined,undefined,notice.id,undefined,undefined,[],notice,
-        undefined,[JSON.stringify(notice)]);
+      const plan=notice.plan;
+      const facts=[JSON.stringify(notice)];
+      // Prepare available evidence, not another model decision or a tool gate.
+      if(plan.kind==="person") {
+        const receipt=this.ledger.receipt(plan.receiptId);
+        facts.push("Recorded request and deadline: "+JSON.stringify({receipt,plan}),...await this.#readAssistanceResponses(receipt,plan.checkAt));
+      } else if(plan.kind==="prerequisite") {
+        const prerequisite=this.ledger.task(plan.taskId);
+        if(prerequisite) facts.push("Prerequisite: "+describe(prerequisite));
+      }
+      await this.#startWork(task,task.title,undefined,undefined,notice.id,undefined,undefined,[],notice,undefined,facts);
       return notice;
     }
     if (!this.#options.run && task?.sessions.lead && task.work && !task.work.operation?.authorization &&
@@ -1552,6 +1559,19 @@ export class CCApplication {
         if(!sent && this.ledger.currentDueTask(notice))this.#stopUnchangedPatrol(notice,task);
         return notice;
       }
+    }
+    // Ordinary recovery is another input to the original Lead, not a restricted
+    // classification/approval turn. Authorization-specific recovery retains
+    // its genuine authorization boundary below.
+    if (!this.#options.run && task?.sessions.lead && notice.kind === "interruption" &&
+        !task.operationGoal && !task.work?.operation?.authorization && task.interruption?.detail !== requestRejectedCode) {
+      await this.#startWork(task,task.title,undefined,undefined,notice.id,undefined,undefined,[],notice,
+        undefined,["Current interruption: "+JSON.stringify(notice),
+          ...(task.work?["Saved result: "+task.work.result]:[]),
+          ...(task.review?["Recorded historical review: "+JSON.stringify(task.review)]:[]),
+          ...this.ledger.assistanceReceipts(task.id).map(r=>"Assistance receipt: "+JSON.stringify(this.#receiptEvidence(r))),
+          ...(task.work?this.ledger.finalReceiptsForWork(task.work.eventId).map(r=>"Delivery receipt: "+JSON.stringify(this.#receiptEvidence(r))):[])]);
+      return notice;
     }
     if (task && notice.kind === "follow-up" && notice.plan.kind === "person") {
       try {
@@ -2063,9 +2083,11 @@ export class CCApplication {
     if (task.settlement?.decision?.kind === "complete") {
       return !!this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
     }
-    if (task.interruption) return false;
-    if (!this.#inFlight.has(task.id)) this.#trackWork(task.id, () => this.#finishWork(task), true);
-    return true;
+    if (!task.interruption && task.sessions.lead && !task.operationGoal && !task.work.operation?.authorization) {
+      this.ledger.record(task.id,{kind:"interrupted",reason:"review-decision-missing",
+        detail:"Channel receipt confirmed; the retained result still needs the original Lead's decision."});
+    }
+    return false;
   }
 
   async reconcileCorrections() {
@@ -4116,6 +4138,12 @@ export class CCApplication {
   async #notifyLeadDeliveryFailure(task: Task, traceId?: string): Promise<boolean> {
     const work = task.work;
     if (!work?.sessionId || !task.sessions.lead) return false;
+    if (!this.#options.run && task.interruption && !task.operationGoal && !work.operation?.authorization) {
+      const interruption=task.interruption;
+      const notice={id:"interruption:"+interruption.eventId,kind:"interruption" as const,taskId:task.id,dueAt:interruption.at,reason:interruption.reason};
+      await this.#recoverSavedReview(task,notice);
+      return true;
+    }
     const result = await this.#askTaskLead(task, {
       task: task.id,event:"ledger-notice",
       objective:"The recorded channel delivery failed. Decide how to continue the original task from the actual facts.",
@@ -4335,7 +4363,11 @@ export class CCApplication {
       const attempted = receipts.some(receipt => receipt.outcome !== "unknown" || this.channels.store.receipt(receipt.id));
       if (attempted) {
         const existingFinal = receipts.find(receipt => receipt.final && receipt.outcome === "sent" && deliveryFulfillsRequest(task,receipt));
-        if (existingFinal) this.#finishStoredFinalDelivery(task,existingFinal);
+        if (existingFinal && this.#finishStoredFinalDelivery(task,existingFinal)) continue;
+        if (!this.#options.run && task.sessions.lead && !task.operationGoal && !task.work.operation?.authorization && !task.interruption) {
+          this.ledger.record(task.id,{kind:"interrupted",reason:"review-decision-missing",
+            detail:"Recorded outbound attempts and the historical result remain available to the original Lead; no final decision was recorded."});
+        }
         continue;
       }
       if (!this.#options.run && task.work.reviewOwner === "lead" && !missingDeliveryChannel) {
@@ -4675,13 +4707,10 @@ export class CCApplication {
           const unsentAssignment = nativeIncoming?.unsentAssignment?.();
           if (unsentAssignment && active.interruption?.reason==="handoff-not-sent" &&
               active.interruption.unsentAssignment?.source.messageId===unsentAssignment.source.messageId) return;
-          const interrupted = this.ledger.record(task.id, { kind:"interrupted", sessionId, ...roleInterruption(error),
+          this.ledger.record(task.id, { kind:"interrupted", sessionId, ...roleInterruption(error),
             ...(nativeIncoming?.isRecovery && error instanceof RoleRunError && error.code==="peer-not-received" &&
-              {detail:"The one native startup recovery did not receive the original assignment."}),
+              {detail:"The native startup recovery did not receive the original assignment."}),
             ...(unsentAssignment && {reason:"handoff-not-sent", detail:"router-handoff-not-sent", unsentAssignment}) });
-          if (unsentAssignment && nativeIncoming?.isRecovery && interrupted.interruption) {
-            this.ledger.suspendDue({id:"interruption:"+interrupted.interruption.eventId},"no-progress");
-          }
         }
         throw error;
       }

@@ -108,7 +108,7 @@ test("the channel lookup operator follows the running service across restart", a
   }
 });
 
-test("a service restart closes already-confirmed delivery and persists explicit rejection without re-sending", async () => {
+test("a service restart retains confirmed delivery and explicit rejection without inventing a Lead decision", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "cc-delivery-recovery-"));
   const operatorLedger = new TaskLedger(join(dataDir, "tasks.sqlite"));
   const operatorChannels = new ChannelStore(join(dataDir, "channels.sqlite"));
@@ -143,8 +143,7 @@ test("a service restart closes already-confirmed delivery and persists explicit 
       assert.notEqual(options.role, "goal-review", "the restart reuses the durable Goal Review verdict");
       if (turn.objective === "Continue the original task." && turn.message.includes('"kind":"interruption"')) {
         assert.equal(options.role, "lead");
-        assert.equal(options.resume, "work-rejected");
-        notices.push(JSON.parse(turn.message).reason);
+        if(options.resume === "work-rejected") notices.push(JSON.parse(turn.message).reason);
       }
       return { sessionId: "router", text: "", output: { action: "ignore" }, durationMs: 1 };
     })
@@ -153,7 +152,7 @@ test("a service restart closes already-confirmed delivery and persists explicit 
     await reached(() => service.ledger.receipt("op-rejected")?.outcome === "failed");
     await reached(() => notices.length > 0);
     assert.deepEqual(notices, ["delivery-failed"]);
-    assert.equal(service.ledger.task("confirmed")?.phase, "delivered");
+    assert.equal(service.ledger.task("confirmed")?.phase, "running");
     assert.equal(service.ledger.task("rejected")?.phase, "running");
     assert.equal(service.ledger.task("rejected")?.interruption?.reason, "delivery-failed");
     assert.equal(service.ledger.receipt("op-confirmed")?.messageId, "delivered-id");

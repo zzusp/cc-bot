@@ -113,6 +113,11 @@ test("resident SDK Router distinguishes task closure from provider cancellation 
   let queryCommand="", queriedReceipt=false;
   const f = await fixture(t, (body, step) => {
     const current = JSON.stringify(body.messages.at(-1));
+    if(body.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")){
+      const all=JSON.stringify(body.messages);assert.match(all,/Close the local task and cancel the fixture appointment/);
+      if(!all.includes("toolu_fixture_lead_send"))return {type:"tool_use",id:"toolu_fixture_lead_send",name:"mcp__channel_gateway__send",input:{packet:JSON.stringify({text:final,route:"room",replyTo:"request",disposition:{action:"reply"},final:false})}};
+      assert.match(current,/fixture-final/);return {type:"tool_use",id:"toolu_fixture_lead_close",name:"StructuredOutput",input:{decision:{kind:"close",reason:final}}};
+    }
     if((JSON.stringify(body.system).includes("Review goal integrity, not wording") || body.tools?.some((tool:any)=>tool.name==="StructuredOutput" && tool.input_schema?.properties?.goalStatus)))
       return {type:"tool_use",id:"toolu_ending_review",name:"StructuredOutput",input:{accepted:true,finalApproved:true,reason:"The requester explicitly asked to close the local task; external cancellation is not confirmed."}};
     assert.doesNotMatch(current,/<reply_reviewer_prefix>|router-reply-verdict:/);
@@ -151,7 +156,7 @@ test("resident SDK Router distinguishes task closure from provider cancellation 
     ledger.record("fixture-booking",{kind:"start"});
     ledger.recordReceipt({id:"fixture-progress-receipt",taskId:"fixture-booking",source,purpose:"reply",outcome:"sent",messageId:"fixture-progress"});
     channels.receive({...source,messageId:"request",replyTo:"original",senderId:"operator",occurredAt:Date.now(),kind:"message",revision:"1",text:request});
-    await app.poll();
+    await app.poll();await app.waitForWork();
     assert.ok(queriedReceipt,"Router read the historical receipt via actual SQLite");
     assert.equal(ledger.task("fixture-booking")?.phase,"closed");
     assert.ok(!f.requests.some(req=>JSON.stringify(req.system).includes("You are the independent authorization operation reviewer")));

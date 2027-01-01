@@ -23,6 +23,10 @@ test("two unchanged actual external checks close quiet, then late cross-conversa
    return {type:"tool_use",name:"StructuredOutput",id:"toolu_parked_decision_"+checks,input:checks===1?{action:"follow_up",followUp:lastPlan}:{action:"close",waiting:true,instruction:"Artifact still missing after final check."}};
   }
   if(r.tools?.some((x:any)=>x.name==="mcp__channel_gateway__send")){
+   if(last.includes("Recorded request and deadline:")&&!all.includes(fresh)){
+     assert.match(last,/Checked the recorded assistance conversation/);checks++;
+     return {type:"tool_use",name:"StructuredOutput",id:"toolu_parked_decision_"+checks,input:checks===1?{decision:{kind:"wait",reason:"Artifact still missing"},update:{action:"follow_up",plan:lastPlan}}:{decision:{kind:"close",waiting:true,reason:"Artifact still missing after final check."}}};
+   }
    assert.ok(all.includes(seed)&&all.includes(fresh));assert.match(all,/Original unresolved waiting condition/);
    if(!all.includes("toolu_parked_final")){executions++;return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_parked_final",input:{packet:JSON.stringify({text:final,route:"owner-room",replyTo:"original",final:true,disposition:{action:"reply"}})}};}
    assert.match(last,/artifact-confirmed/);return {type:"tool_use",name:"StructuredOutput",id:"toolu_parked_complete",input:{decision:{kind:"complete",reason:final}}};

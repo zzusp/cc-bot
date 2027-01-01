@@ -193,7 +193,7 @@ test("a person deadline resumes the original Lead when it chooses concrete remai
       reminder=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_deadline_continue",input:{action:"work",instruction:"Record the verified remaining finding without waiting"}};
     }
     if(schema?.properties?.decision){
-      continued=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_deadline_closed",input:{decision:{kind:"close",reason:"The remaining fixture finding was recorded"}}};
+      reminder=JSON.stringify(request.messages).includes("Recorded request and deadline:");continued=true;return {type:"tool_use",name:"StructuredOutput",id:"toolu_deadline_closed",input:{decision:{kind:"close",reason:"The remaining fixture finding was recorded"}}};
     }
     if(action?.includes("ignore"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_deadline_ignore",input:{action:"ignore"}};
     return {type:"text",text:"Independent fixture facts are already available."};
