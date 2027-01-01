@@ -320,7 +320,7 @@ export class ChannelGateway {
   resourcesFor(source: Destination & { messageId: string }, includeQuote = true): ReceivedAttachment[] {
     return this.#resourceEntries(source, includeQuote).flatMap(({ message, receivedAt }) =>
       (message.attachments ?? []).map(attachment => ({
-        source: { channel: message.channel, conversationId: message.conversationId, messageId: message.messageId, attachmentId: attachment.id },
+        source: { channel: message.channel, conversationId: message.conversationId, messageId: message.messageId, attachmentId: attachment.id, revision: message.revision },
         attachment, receivedAt
       })));
   }
@@ -339,13 +339,16 @@ export class ChannelGateway {
   #attachment(source: AttachmentSource): ReceivedAttachment | undefined {
     const entry = this.store.message(source.channel, source.conversationId, source.messageId);
     const attachment = entry?.message.attachments?.find(item => item.id === source.attachmentId);
-    return entry && attachment ? { source, attachment, receivedAt: entry.receivedAt } : undefined;
+    return entry && attachment ? { source: { ...source, revision: entry.message.revision }, attachment, receivedAt: entry.receivedAt } : undefined;
   }
 
   async resourceReceipt(source: AttachmentSource, directory: string): Promise<AttachmentReceipt | undefined> {
     const resource = this.#attachment(source);
-    if (!resource) return undefined;
-    const receipt = this.store.resourceReceipt(attachmentKey(source, resolve(directory)));
+    return resource && this.#resourceReceipt(resource, resolve(directory));
+  }
+
+  async #resourceReceipt(resource: ReceivedAttachment, directory: string): Promise<AttachmentReceipt> {
+    const receipt = this.store.resourceReceipt(attachmentKey(resource.source, directory));
     if (receipt?.state === "downloaded" && !await hasMaterial(receipt.path, receipt.bytes)) {
       return { ...resource, state: "received" };
     }
@@ -353,18 +356,21 @@ export class ChannelGateway {
   }
 
   materializeResource(source: AttachmentSource, directory: string): Promise<AttachmentReceipt | undefined> {
+    const resource = this.#attachment(source);
+    if (!resource) return Promise.resolve(undefined);
     const destination = resolve(directory);
-    const key = attachmentKey(source, destination);
+    const key = attachmentKey(resource.source, destination);
     const active = this.#downloads.get(key);
     if (active) return active;
-    const work = this.#materialize(source, destination, key).finally(() => { this.#downloads.delete(key); });
+    const work = this.#materialize(resource, destination, key).finally(() => { this.#downloads.delete(key); });
     this.#downloads.set(key, work);
     return work;
   }
 
-  async #materialize(source: AttachmentSource, directory: string, key: string): Promise<AttachmentReceipt | undefined> {
-    const resource = await this.resourceReceipt(source, directory);
-    if (!resource || resource.state === "downloaded") return resource;
+  async #materialize(input: ReceivedAttachment, directory: string, key: string): Promise<AttachmentReceipt> {
+    const resource = await this.#resourceReceipt(input, directory);
+    if (resource.state === "downloaded") return resource;
+    const { source } = resource;
     const base = { source: resource.source, attachment: resource.attachment, receivedAt: resource.receivedAt };
     const adapter = this.#find(source.channel,source.conversationId);
     let receipt: AttachmentReceipt;

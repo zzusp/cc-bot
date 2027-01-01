@@ -5,7 +5,7 @@ import type { Attachment, AttachmentSource } from "./types.ts";
 
 export function attachmentKey(source: AttachmentSource, directory?: string): string {
   return createHash("sha256").update(JSON.stringify([
-    source.channel, source.conversationId, source.messageId, source.attachmentId, directory
+    source.channel, source.conversationId, source.messageId, source.attachmentId, directory, ...(source.revision === undefined ? [] : [source.revision])
   ])).digest("hex");
 }
 

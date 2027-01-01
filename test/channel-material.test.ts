@@ -104,3 +104,42 @@ test("a failed provider download is not reported as a failed local write or a re
   assert.deepEqual(await gateway.resourceReceipt(source, pathIsFile), stored);
   assert.equal((await gateway.materializeResource(source, workInput))?.state, "downloaded");
 });
+test("an edited attachment with unchanged provider identifiers gets its own material", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "cc-channel-edited-material-"));
+  const database = join(directory, "channels.sqlite"), input = join(directory, "inputs");
+  let store = new ChannelStore(database);
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  let downloads = 0, content = Buffer.from("value\n12\n11\n");
+  const adapter: ChannelAdapter = {
+    id: "fixture", async send() { throw new Error("unexpected send"); },
+    async receiveResource() { downloads++; return content; }
+  };
+  let gateway = new ChannelGateway({ store, adapters: [adapter] });
+  const original = { ...message("editable"), attachments: [{ id: "same", name: "report.csv", kind: "file" as const }] };
+  gateway.receive(original);
+  const firstSource = gateway.resourcesFor(original)[0]!.source;
+  const first = await gateway.materializeResource(firstSource, input);
+  assert.equal(first?.state, "downloaded");
+  if (first?.state !== "downloaded") assert.fail("missing initial attachment");
+  assert.equal(await readFile(first.path, "utf8"), "value\n12\n11\n");
+  content = Buffer.from("value\n31\n11\n");
+  const edited = { ...original, revision: "1800000000000", text: "replacement report" };
+  gateway.receive(edited);
+  const replacement = gateway.resourcesFor(edited)[0]!.source;
+  assert.equal((await gateway.resourceReceipt(replacement, input))?.state, "received");
+  const [second, parallel] = await Promise.all([
+    gateway.materializeResource(replacement, input), gateway.materializeResource(replacement, input)
+  ]);
+  assert.equal(second?.state, "downloaded");
+  if (second?.state !== "downloaded") assert.fail("missing updated attachment");
+  assert.deepEqual(second, parallel);
+  assert.notEqual(second.path, first.path);
+  assert.equal(await readFile(second.path, "utf8"), "value\n31\n11\n");
+  assert.equal(await readFile(first.path, "utf8"), "value\n12\n11\n");
+  assert.equal(downloads, 2);
+  store.close();
+  store = new ChannelStore(database);
+  gateway = new ChannelGateway({ store, adapters: [adapter] });
+  assert.deepEqual(await gateway.materializeResource(replacement, input), second);
+  assert.equal(downloads, 2);
+});

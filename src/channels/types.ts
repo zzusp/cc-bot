@@ -124,6 +124,7 @@ export interface ReceiveResource extends Destination {
 export interface AttachmentSource extends Destination {
   messageId: string;
   attachmentId: string;
+  revision?: string;
 }
 
 export interface ReceivedAttachment {
