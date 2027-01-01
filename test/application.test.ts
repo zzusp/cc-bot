@@ -1189,12 +1189,13 @@ test("Router sees relevant participants in the source conversation, not another 
 
 // Current native SDK equivalent: sdk-native-superseded-peer-contract.test.ts.
 
-test("Router acknowledgment is sent without review and the Lead starts", {timeout:5000}, async t=>{
-  let acceptanceReviews=0; const started=Promise.withResolvers<void>();
+test("Router acknowledgment is sent without review and the Lead starts with the confirmed wording", {timeout:5000}, async t=>{
+  let acceptanceReviews=0; let leadFacts: readonly string[] = []; const started=Promise.withResolvers<void>();
   const f=await fixture(t, async (o,turn)=>{
     if(o.role==="router") return result("router","",{action:"lead",title:"Authorized action",text:"我来处理。",instruction:"Run the official client.",operationGoal:"verified",estimateMinutes:4});
     if((o.role === "review" || o.role === "goal-review")) return result("review","",{accepted:true,finalApproved:false,reason:"Fixture confirmed an outstanding user action."});
     if(o.readOnlyProgress) return result("lead","",{action:"close",instruction:"Fixture stopped."});
+    leadFacts=turn.currentFacts ?? [];
     started.resolve();
     return result("lead","I started the task.\n<operation-checkpoint>"+JSON.stringify({stage:"not-started",nextOwner:"lead",nextStep:"Fixture ended."})+"</operation-checkpoint>");
   },undefined,undefined,undefined,async(_o,turn)=>{
@@ -1211,7 +1212,9 @@ test("Router acknowledgment is sent without review and the Lead starts", {timeou
   await f.app.waitForWork();
   assert.ok(f.ledger.tasks()[0]?.sessions.lead);
   assert.equal(acceptanceReviews,0);
-  assert.ok(f.sent.some(intent=>intent.id.endsWith(":ack")));
+  const acknowledgment=f.sent.find(intent=>intent.id.endsWith(":ack"))!;
+  assert.ok(acknowledgment);
+  assert.ok(leadFacts.some(fact=>fact.includes(JSON.stringify(acknowledgment.text))), "actual confirmed acknowledgment text reaches Lead");
 });
 
 // Current native SDK equivalent: sdk-native-superseded-peer-contract.test.ts.
