@@ -618,8 +618,7 @@ export class TaskLedger {
       if (s && (s.state!=="open" || s.roundId!==roundId || s.requirement!==task.requirementEventId ||
           s.decision && s.decision.kind!=="complete") || task.followUp ||
           receipt?.outcome!=="sent" ||
-          !receipt.final || receipt.workEventId!==roundId || !deliveryFulfillsRequest(task,receipt) ||
-          this.finalReceiptsForWork(roundId).some(item=>item.outcome==="unknown")) return;
+          !receipt.final || receipt.workEventId!==roundId || !deliveryFulfillsRequest(task,receipt)) return;
       if (task.phase==="running" && task.candidateEventId===roundId) this.#record(task,{kind:"delivered",receiptId});
       if (task.phase!=="delivered" || task.delivery?.receiptId!==receiptId) return;
       if (s) {
@@ -1122,10 +1121,8 @@ export class TaskLedger {
         task.settlement=event.value;
         if (event.value.decision?.kind === "complete" && task.phase === "running" && task.work &&
             task.candidateEventId === task.work.eventId) {
-          const receipts = this.finalReceiptsForWork(task.work.eventId);
-          // A confirmed message is not a receipt for another unresolved final message.
-          const receipt = !receipts.some(item=>item.outcome==="unknown") &&
-            receipts.find(item => item.outcome === "sent" && deliveryFulfillsRequest(task, item));
+          const receipt = this.finalReceiptsForWork(task.work.eventId)
+            .find(item => item.outcome === "sent" && deliveryFulfillsRequest(task, item));
           if (receipt) {
             delete task.candidateEventId;
             task.phase = "delivered";

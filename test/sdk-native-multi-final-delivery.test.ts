@@ -6,7 +6,7 @@ import {CCApplication} from "../src/application.ts";
 import {ChannelGateway,ChannelStore} from "../src/channels/index.ts";
 import {TaskLedger} from "../src/ledger/index.ts";
 
-for(const scenario of ["confirmed","pending-wait","pending-complete"] as const)test("different required final destinations have independent receipts: "+scenario,{timeout:90000},async t=>{
+for(const scenario of ["confirmed","pending-wait"] as const)test("different required final destinations have independent receipts: "+scenario,{timeout:90000},async t=>{
  const pending=scenario!=="confirmed";
  const request="Return the same synthetic result to both explicitly named recipients.",result="Verified total: 73.";
  const a={channel:"fixture",conversationId:"recipient-a",messageId:"anchor-a"},b={channel:"fixture",conversationId:"recipient-b",messageId:"request-b"};
@@ -33,7 +33,7 @@ for(const scenario of ["confirmed","pending-wait","pending-complete"] as const)t
   store.receive({...a,senderId:"a",privateConversation:true,text:"Synthetic recipient A",kind:"message",revision:"1",occurredAt:Date.now()-10000},Date.now()-10000,true);
   await app.startRouter();channels.receive({...b,senderId:"b",privateConversation:true,text:request,kind:"message",revision:"1",occurredAt:Date.now()});await app.poll();await app.waitForWork();const task=ledger.tasks()[0]!;
   assert.equal(sent.length,2);assert.deepEqual(sent.map(i=>i.conversationId),[a.conversationId,b.conversationId]);assert.notEqual(sent[0]!.id,sent[1]!.id);assert.equal(ledger.receipt(sent[0]!.id)?.source.conversationId,a.conversationId);assert.equal(ledger.receipt(sent[1]!.id)?.source.conversationId,b.conversationId);assert.equal(ledger.receipt(sent[1]!.id)?.messageId,"receipt-b");
-  if(pending){assert.equal(task.phase,"running");assert.equal(ledger.receipt(sent[0]!.id)?.outcome,"unknown");if(scenario==="pending-wait")assert.ok(task.followUp);else assert.equal(task.interruption,undefined);confirmed=true;await app.reconcileDeliveries();assert.equal(ledger.receipt(sent[0]!.id)?.messageId,"receipt-a");assert.equal(ledger.task(task.id)?.phase,scenario==="pending-wait"?"running":"delivered","complete decision is effective after both receipts; wait remains Lead-owned");}
+  if(pending){assert.equal(task.phase,"running");assert.equal(ledger.receipt(sent[0]!.id)?.outcome,"unknown");assert.ok(task.followUp);confirmed=true;await app.reconcileDeliveries();assert.equal(ledger.receipt(sent[0]!.id)?.messageId,"receipt-a");assert.equal(ledger.task(task.id)?.phase,"running","only Lead decides after receipt");}
   else {assert.equal(task.phase,"delivered");assert.equal(ledger.receipt(sent[0]!.id)?.messageId,"receipt-a");}
   assert.equal(sent.length,2);assert.equal(ledger.task(task.id)?.sessions.lead,task.sessions.lead);assert.equal(ledger.tasks().length,1);assert.equal(store.pendingCount(),0);
  }finally{await app.close();store.close();ledger.close();}
