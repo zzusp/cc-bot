@@ -23,10 +23,7 @@ test("running Lead receives consecutive native supplements without waiting for t
   if((last.includes("toolu_fx_pub_")||last.includes("toolu_fx_inline_"))&&!last.includes("<turn>"))
     return {type:"tool_use",id:"toolu_fx_sent_"+i,name:"StructuredOutput",input:{action:"ignore"}};
   if(last.includes("Structured output provided successfully"))return {type:"text",text:"Recorded."};
-  if(sys.includes("internal publisher") && all.includes("ledger-progress:")){
-   if(last.includes("toolu_due_notice")){noticeSent.resolve();return {type:"text",text:"Notice sent."};}
-   return {type:"tool_use",id:"toolu_due_notice",name:"SendMessage",input:{to:"lead",message:"ledger progress notice",summary:"Public commitment due"}};
-  }
+  if(sys.includes("internal publisher") && all.includes("ledger-progress:"))assert.fail("A due notice must be delivered directly to the original Lead");
   if(sys.includes("You are Lead")){
    if(all.includes(first)&&all.includes(second)&&all.includes("ledger-progress:"))return {type:"tool_use",id:"toolu_fx_close_"+i,name:"StructuredOutput",input:{decision:{kind:"close",reason:"Applied both updates and the due reminder."}}};
    if((all.includes(first)||all.includes(second)||all.includes("ledger-progress:"))&&drain++<4)return {type:"tool_use",id:"toolu_fx_drain_"+i,name:"Glob",input:{pattern:"*.txt"}};
@@ -69,7 +66,7 @@ test("running Lead receives consecutive native supplements without waiting for t
   ledger.recordReceipt({id:"fixture-promise",taskId,source:originalSource,outcome:"sent",messageId:"promise-confirmed",commitments:{checkInAt:dueAt}});
   assert.equal(ledger.nextEstimateDue()?.taskId,taskId);
   app.dispatchPatrol();
-  await Promise.race([noticeSent.promise,app.waitForPatrol().then(()=>assert.fail("The original progress notice was not sent"))]);
+  await app.waitForPatrol(); // direct input was queued while the original SDK turn is held
   receive("first",first);await app.poll();
   const afterFirst=get();
   receive("second",second);await app.poll();
@@ -177,7 +174,8 @@ test("a routed supplement waits for the Lead's initial native assignment without
    for(let i=0;i<100&&ack()!==1;i++){await app.poll();await new Promise(r=>setTimeout(r,20));}
    assert.equal(ack(),1,"native receipt retires the original message");
    assert.equal(secondRouted,1,"the Router must not read the original input again");
-   assert.equal(secondPublished,1,"the stored decision is sent once");
+   assert.equal(secondPublished,0,"the stored choice reaches the live Lead directly without another Router publication");
+   assert.ok(f.requests.some(r=>JSON.stringify(r.system).includes("You are Lead")&&JSON.stringify(r.messages).includes(second)),"the actual Lead received the routed fact");
    assert.equal(ledger.task(taskId)?.sources.filter(s=>s.messageId==="second").length,1);
    assert.equal(ledger.tasks().length,1);
    assert.equal(store.pendingRouterDecisions().size,0);

@@ -110,7 +110,8 @@ for (const stage of ["running", "returned", "reviewed", "delivery-not-started", 
           assert.match(all,/42/);
           if(stage==="reviewed" && !all.includes(finding))return {type:"tool_use",id:"toolu_restart_review_read",name:"Read",input:{file_path:reviewProof}};
           if(stage==="reviewed")assert.match(all,/The signed evidence confirms 42/);
-          if(!all.includes("toolu_restart_recovered"))return send("toolu_restart_recovered");
+          // The original provider receipt is factual input, not a reason to silently reuse a new send call.
+          if(!/confirmed-(?:before-crash|after-restart)/.test(all) && !all.includes("toolu_restart_recovered"))return send("toolu_restart_recovered");
           assert.match(all,stage==="decision-before-persist"?/confirmed-before-crash/:/confirmed-after-restart/);return {type:"tool_use",id:"toolu_restart_complete",name:"StructuredOutput",input:{decision:{kind:"complete",reason:final}}};
         }
         if(!all.includes("toolu_restart_calculate")) {

@@ -709,7 +709,7 @@ test("a saved Lead result without the required send is recovered once without re
     const prepared=preparedRouterSend(request,"toolu_unsent_publish");if(prepared)return prepared;
     if(last.includes("toolu_unsent_publish"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_unsent_done",input:{action:"ignore"}};
     if(request.tools?.some((tool:any)=>tool.name==="mcp__channel_gateway__send")) {
-      if(last.includes("previous Lead turn selected complete") || last.includes("already prepared final result") || all.includes("toolu_unsent_final")) {
+      if(last.includes("Recorded prior Lead decision") || last.includes("already prepared final result") || all.includes("toolu_unsent_final")) {
         if(!all.includes("toolu_unsent_final")) {
           assert.match(all,/Durable result 42/);assert.match(all,/toolu_unsent_calculate/);recovered=true;
           return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_unsent_final",input:{packet:JSON.stringify({text:final,route:"thread",replyTo:"unsent",disposition:{action:"reply"},final:true})}};

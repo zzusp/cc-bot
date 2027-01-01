@@ -30,7 +30,7 @@ import type { PeerPublisherProgress, RoleRunOptions, RoleResult } from "./role-r
 import { workPermissionEvidence, type Role } from "./runtime.ts";
 import type { WriteReceipt, RouterMemoryChange, RouterContactChange } from "./knowledge/index.ts";
 import { memoryBodyGuidance } from "./knowledge/memory-body-guidance.ts";
-import { outlineSchema, missingOutline, outlinedBeforeText, outlineCorrection, type ReplyOutline } from "./reply-outline.ts";
+import { outlineSchema, type ReplyOutline } from "./reply-outline.ts";
 import { formatRoleGuidance, formatTurn, routerPublicationPrefix, peerTaskContext, incrementalRouterContext, type RouterContextState } from "./turn.ts";
 import { buildEventIndex } from "./event-index.ts";
 import { workCompletion } from "./work-result.ts";
@@ -466,7 +466,7 @@ const replyJudgment = "Read the current message, cited context, recent channel c
 export const dispatchGuide = [
   "Treat the latest explicit assignment, owner, recipient, correction or communication preference established by the current exchange as the current decision. When it conflicts with an earlier plan or another participant's suggestion, supersede the stale plan instead of repeating it. Before sending, integrate the related current inputs and decide whether the message is addressed to this Bot and whether it adds a new fact, decision, blocker or action for its audience; if it is merely channel chatter or adds nothing new, ignore it. In the same channel and round, combine consecutive related inputs and organize the same conclusion into one natural message rather than replying one by one. Split messages only when the information or action is genuinely different, and do not echo the same conclusion to both a person and the group. Adjust frequency, detail and response style to the conversation without turning that adjustment itself into another redundant message.",
   replyJudgment, messageQualityGuide, focusedReplyGuide, userAuthorizationGuide, roundContinuityGuide,
-  "Own your outward reply. In the StructuredOutput call for every fresh reply, including a one-sentence reply, explicitly output outline before text. Put the supported conclusion and other relevant fields in outline; omit only inapplicable keys, not the outline object. Then compose text from those fields and return the final decision directly. Example: {\"action\":\"reply\",\"outline\":{\"conclusion\":\"Two of three checks passed\"},\"text\":\"三项检查已通过两项。\"} Do not send Lead task replies on its behalf.",
+  "Own your outward reply. Use clear natural text in the language of the recipient. Organize and emphasize the important facts when useful; choose the format yourself. Return the routing decision directly. Do not send Lead task replies on its behalf.",
   "Use the current message, authorized conversation history, task records, relevant memory, verified contacts and receipts as needed. Distinguish a new request, a continuation and a progress question from context. Reuse what is already known; ask only for a decision-changing fact you cannot obtain.",
   "Before choosing action lead, decide whether the message belongs to an existing task or expresses a distinct independent goal, using the same conversation, reply target, message history and task evidence. A status question or a request to ask, check or follow up on work already mentioned is not by itself a new task; link it to the existing task and use its taskId with task_progress, task_verify, task_message, reply or follow_up as appropriate. Do not choose lead without taskId merely because no candidate was found or because the wording is imperative. Choose lead without taskId only for a genuinely independent objective stated by the requester, or when an authorized scheduled instruction asks the Bot to select its own goal. For a scheduled decision, use taskId to continue an existing task rather than starting a second one. The service executes that decision and does not infer task creation.",
   "Choose one owner per message. For ordinary ready-to-send communication use reply; replyRecipient {name,channelId} lets Contact resolve a named private recipient. Do not create a task merely to transmit a message. Answer directly when the facts suffice; do not also delegate. If execution or verification is needed, continue the original Lead or assign a new Lead for an independent goal. Pass the outcome, facts and authorized scope, not steps. An optional acknowledgment is not the answer.",
@@ -1773,7 +1773,7 @@ export class CCApplication {
         }
         const target = selected ?? { id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" };
         if (!this.#options.run) {
-          if (!await this.#dispatchDueLead(notice,target,decision)) this.ledger.suspendDue(notice,"no-progress");
+          await this.#dispatchDueLead(notice,target,decision);
           return notice;
         }
         if (this.#inFlight.has(target.id)) return;
@@ -3257,7 +3257,7 @@ export class CCApplication {
     const outcome = channelState === "unknown" || channelState === "recall-unknown" ? "unknown"
       : receipt.outcome === "unknown" ? channelState ?? "not-confirmed" : receipt.outcome;
     return { id: receipt.id, purpose: receipt.purpose, source:receipt.source, outcome, at: receipt.at, final: receipt.final,
-      messageId: receipt.messageId, workEventId: receipt.workEventId, fileAttached: receipt.fileAttached, channelState, recallFailure: channel?.recallFailure };
+      messageId: channel?.messageId ?? receipt.messageId, providerId: channel?.providerId, channelReserved: !!channel, workEventId: receipt.workEventId, fileAttached: receipt.fileAttached, channelState, recallFailure: channel?.recallFailure };
   }
 
 
@@ -6008,7 +6008,6 @@ export class CCApplication {
           ...(options.hooks?.PreToolUse ?? []),
           {matcher:"^StructuredOutput$",hooks:[async event => {
             if (event.hook_event_name !== "PreToolUse") return {};
-            if (role === "lead" && missingOutline(event.tool_input)) return {decision:"block",reason:outlineCorrection};
             if (role === "router" && this.#residentPublication) this.#residentPublication.structured = true;
             return {};
           }]}

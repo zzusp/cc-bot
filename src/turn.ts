@@ -155,8 +155,8 @@ const draftingGuide = [
   "Read the message as its recipient. Remove process narration, generic reassurance and defensive filler. If blocked, explain the impact and the smallest useful next step. Ask only for something this recipient can supply. Preserve verified work; never repeat an operation for wording."
 ].join(" ");
 const replyDraftRole: Partial<Record<Role,string>> = {
-  work:"After outlining, write the exact message the requester should receive and send it through the prepared task handoff. Keep supporting evidence in internal fields. Do not create a separate content-review handoff or rewrite the final message after it is selected; task goal, result and authorization reviews are handled by their dedicated flows.",
-  router:"Write direct replies, acknowledgments and status updates as final ready-to-send chat after explicitly emitting the outline object in StructuredOutput, including short replies. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
+  work:"Write the exact message the requester should receive and send it through the prepared task handoff. Keep supporting evidence in internal fields. Do not create a separate content-review handoff or rewrite the final message after it is selected; task goal, result and authorization reviews are handled by their dedicated flows.",
+  router:"Write direct replies, acknowledgments and status updates as final ready-to-send chat using the format appropriate for the conversation. Do not restate the request. If you are relaying an approved reply, send the reviewed wording unchanged rather than drafting it again."
 };
 
 export function formatRoleGuidance({ role, readOnlyProgress, guidance, indexes = [], principles = [] }: {

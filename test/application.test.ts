@@ -516,7 +516,7 @@ test("Router retracts its own quote and resends only after confirmed recall", as
 // and missing evidence) is exercised by sdk-native-lead-memory-contract and sdk-inquiries.
 
 for (const verdict of ["empty", "reply-rejected"] as const)
-test("ledger stops waking the same unresolved interruption without progress: "+verdict, async t => {
+test("ledger keeps unresolved interruption available to its original Lead: "+verdict, async t => {
   const taskId = "repeated-interruption";
   const source = { channel:"fixture", conversationId:"test-room", messageId:"original-loop" };
   let checks=0, reviews=0;
@@ -539,14 +539,14 @@ test("ledger stops waking the same unresolved interruption without progress: "+v
   const before = f.ledger.task(taskId)!;
   await f.app.patrol("2030-01-01T00:00:00Z");
   await f.app.patrol("2030-01-01T00:01:00Z");
-  assert.equal(checks,1);
+  assert.equal(checks,2);
   assert.equal(reviews,0);
   assert.equal(f.sent.length,0);
   assert.deepEqual(f.ledger.task(taskId)?.interruption,before.interruption);
-  assert.equal(f.ledger.nextDue("2030-01-01T00:02:00Z"),undefined);
+  assert.equal(f.ledger.nextDue("2030-01-01T00:02:00Z")?.taskId,taskId);
   f.ledger.record(taskId,{kind:"interrupted",reason:"disconnected",detail:"A different interruption with new evidence."});
   await f.app.patrol("2030-01-01T00:03:00Z");
-  assert.equal(checks,2,"a different breakpoint can still wake the Lead");
+  assert.equal(checks,3,"a different breakpoint can still wake the Lead");
 });
 
 // Native legacy partial-result recovery continues the exact saved Lead and its work event, retaining an external wait without sending (sdk-native-lead-legacy-recovery).
@@ -650,8 +650,8 @@ test("the Bot reconciles a historical final quote without sending or reopening W
   await app.reconcileDeliveries();
   assert.equal(store.receipt(op)?.messageId, "seen-reply");
   assert.equal(ledger.receipt(op)?.outcome, "sent");
-  assert.equal(ledger.task(taskId)?.phase, "delivered");
-  assert.equal(ledger.events(taskId).filter(x => x.kind === "delivered").length, 1);
+  assert.equal(ledger.task(taskId)?.phase, "running", "receipt recovery cannot replace a Lead completion decision");
+  assert.equal(ledger.events(taskId).filter(x => x.kind === "delivered").length, 0);
 });
 
 test("batch recovery accepts valid positions and reasks a blank reply without rerunning the batch", async t => {

@@ -38,10 +38,31 @@ for(const mode of ["completion","progress","concurrent-wait","pending"] as const
   await app.patrol();await app.waitForWork();await app.waitForPatrol();await app.patrol();await app.waitForWork();await app.waitForPatrol();
   assert.deepEqual([nativeTurns,legacyTurns,dueTurns],[1,0,1],JSON.stringify({sent,events:app.snapshot().events.filter(e=>e.state==="failed").slice(0,10)}));
   const done=ledger.task(taskId)!;assert.equal(done.sessions.lead,originalLead);assert.equal(done.phase,"queued");assert.equal(done.delivery,undefined);
-  assert.deepEqual(sent,[{id:notice.id+":reply",text:report,replyTo:"original"}]);if(pending){assert.equal(ledger.receipt(notice.id+":reply")?.outcome,"unknown");assert.ok(statusCalls>0);assert.equal(ledger.nextEstimateDue(),undefined);confirmed=true;await app.reconcileReplies();await app.patrol();await app.waitForWork();await app.waitForPatrol();assert.equal(sent.length,1);assert.equal(dueTurns,1);}
+  assert.deepEqual(sent,[{id:notice.id+":reply",text:report,replyTo:"original"}]);if(pending){assert.equal(ledger.receipt(notice.id+":reply")?.outcome,"unknown");assert.ok(statusCalls>0);assert.equal(ledger.nextEstimateDue()?.id,notice.id,"unconfirmed commitment remains visible to its original Lead");confirmed=true;await app.reconcileReplies();await app.patrol();await app.waitForWork();await app.waitForPatrol();assert.equal(sent.length,1);assert.equal(dueTurns,1);}
   assert.equal(ledger.receipt(notice.id+":reply")?.outcome,"sent");assert.equal(ledger.nextEstimateDue(),undefined);
   if(concurrent){assert.equal(done.followUp?.plan.checkAt,revised);assert.equal(done.expectedAt,undefined);assert.equal(done.checkInAt,revised);}
   else if(progress){assert.equal(done.expectedAt,revised);assert.equal(done.checkInAt,undefined);}
   assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,0);
+ }finally{await app.close();store.close();ledger.close();}
+});
+
+test("a failed due report is presented to the original Lead, which chooses a new send",{timeout:90000},async t=>{
+ const taskId="failed-estimate",source={channel:"fixture",conversationId:"room",messageId:"original"},seed="Remember the original due-report task.",report="The comparison is still being verified.";
+ const due=new Date(Date.now()-60000).toISOString();const sent:string[]=[];
+ const f=await fixture(t,r=>{
+  const all=JSON.stringify(r.messages),last=JSON.stringify(r.messages.at(-1));
+  if(last.includes(seed)&&!last.includes("ledger-notice"))return {type:"text",text:"Original task remembered."};
+  const send=(id:string)=>({type:"tool_use",name:"mcp__channel_gateway__send",id,input:{packet:JSON.stringify({text:report,route:"room",replyTo:"original",final:false,disposition:{action:"reply"}})}});
+  assert.ok(r.tools?.some((x:any)=>x.name==="mcp__channel_gateway__send"));
+  if(!all.includes("toolu_failed_estimate_first"))return send("toolu_failed_estimate_first");
+  if(last.includes("Earlier send attempts for this promise:")&&!all.includes("toolu_failed_estimate_retry")){assert.match(last,/failed/);return send("toolu_failed_estimate_retry");}
+  return {type:"text",text:"I have the actual attempt result."};
+ });
+ let sid:string|undefined;for await(const e of startSession({...f,role:"lead",input:seed,maxTurns:2}))if(e.type==="result"&&e.subtype==="success")sid=e.session_id;assert.ok(sid);
+ const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));const channels=new ChannelGateway({store,adapters:[{id:"fixture",async send(i){sent.push(i.id);return {id:i.id,channel:i.channel,conversationId:i.conversationId,...(sent.length===1?{state:"failed" as const,reason:"fixture unavailable"}:{state:"sent" as const,messageId:"retry-confirmed"})};}}]});const app=new CCApplication({...f,channels,ledger});
+ try{
+  const at=Date.now();store.receive({...source,senderId:"owner",text:"Original task.",kind:"message",revision:"1",occurredAt:at},at,true);ledger.createTask({id:taskId,source,title:seed});ledger.record(taskId,{kind:"link-session",role:"lead",sessionId:sid});ledger.record(taskId,{kind:"estimate",expectedAt:due});ledger.recordReceipt({id:"promise",taskId,source,outcome:"sent",messageId:"promise-confirmed",promisedAt:due});
+  const notice=ledger.nextEstimateDue()!;assert.ok(notice);await app.patrol();await app.waitForWork();await app.waitForPatrol();assert.equal(sent.length,1);assert.equal(ledger.receipt(sent[0]!)?.outcome,"failed");assert.equal(ledger.nextEstimateDue()?.id,notice.id);
+  await app.patrol();await app.waitForWork();await app.waitForPatrol();assert.equal(sent.length,2);assert.notEqual(sent[0],sent[1]);assert.equal(ledger.receipt(sent[1]!)?.messageId,"retry-confirmed");assert.equal(ledger.nextEstimateDue(),undefined);assert.equal(ledger.task(taskId)?.sessions.lead,sid);assert.equal(ledger.task(taskId)?.phase,"queued");
  }finally{await app.close();store.close();ledger.close();}
 });

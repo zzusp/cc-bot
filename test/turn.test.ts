@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { missingOutline, outlinedBeforeText, outlineSchema } from "../src/reply-outline.ts";
+import { outlineSchema } from "../src/reply-outline.ts";
 import { formatRoleGuidance, formatTurn, incrementalRouterContext, sessionMessage } from "../src/turn.ts";
 
 test("four role payloads separate host objectives from incoming text and supporting facts", () => {
@@ -86,14 +86,14 @@ test("Lead and Router use the same first-draft style and preserve distinct owner
     assert.match(prompt,/routine readbacks, verification procedure/);
   }
   for (const author of [work,router]) {
-    assert.match(author,/outline BEFORE text/);
-    assert.match(author,/recipient, purpose, conclusion, completed, reason, nextStep, owner, time/);
+    assert.match(author,/outline is optional/);
+    assert.doesNotMatch(author,/outline BEFORE text/);
   }
   assert.doesNotMatch(review,/outline BEFORE text/);
-  assert.match(work,/After outlining, write the exact message the requester should receive/);
+  assert.match(work,/Write the exact message the requester should receive/);
   assert.match(work,/Keep supporting evidence in internal fields/);
   assert.match(router,/direct replies, acknowledgments and status updates as final ready-to-send chat/);
-  assert.match(router,/explicitly emitting the outline object in StructuredOutput, including short replies/);
+  assert.match(router,/using the format appropriate for the conversation/);
   assert.match(router,/send the reviewed wording unchanged/);
   assert.doesNotMatch(formatRoleGuidance({role:"control"}), /Write like a teammate/);
 });
@@ -109,19 +109,11 @@ test("all role prompts share outward self-reference and account-state rules, inc
   }
 });
 
-test("每条新回复都先起草，字段只取约定八项，空项不占位", () => {
-  const outline={recipient:"提问人",conclusion:"已合并"};
-  const decision={action:"reply",outline,text:"已合并。"};
+test("outward message structure is optional, not a program formatting gate",()=>{
   assert.deepEqual(Object.keys(outlineSchema.properties),["recipient","purpose","conclusion","completed","reason","nextStep","owner","time"]);
-  assert.equal(missingOutline(decision),false);
-  assert.equal(missingOutline({action:"work",instruction:"核实记录"}),false);
-  assert.equal(missingOutline({text:"已合并",outline}),true);
-  assert.equal(missingOutline({action:"assist",assistance:{text:"请提供编号"}}),true);
-  assert.equal(missingOutline({decisions:[{decision},{decision:{text:"另一条"}}]}),true);
-  for(const bad of [null,{},[],{recipient:"用户",purpose:"答复"},{time:"待定"},{owner:"待确认"},{owner:" "},{impact:"大"},{evidence:"记录"},{completed:3}])
-    assert.equal(missingOutline({outline:bad,text:"已合并"}),true);
-  assert.ok(outlinedBeforeText({outline,candidate:"已合并。"},"candidate"));
-  assert.ok(!outlinedBeforeText({candidate:"先拼正文",outline},"candidate"));
+  for(const role of ["lead","router"] as const){
+    const guidance=formatRoleGuidance({role});assert.match(guidance,/outline is optional/);assert.doesNotMatch(guidance,/outline BEFORE text|explicitly emitting the outline object/);
+  }
 });
 
 test("Lead checks external dependencies and expiry before waiting, including read-only patrol",()=>{
