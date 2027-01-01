@@ -1311,7 +1311,6 @@ export class CCApplication {
   readonly #patrolInFlight = new Map<string, Promise<DueNotice | undefined>>();
   readonly #patrolTasks = new Set<string>();
   readonly #patrolInterruptions = new Map<string,string>();
-  readonly #reopenedBreakpoints = new Set<string>();
   #routerPatrols = 0;
   #estimatePatrol?: Promise<void>;
 
@@ -1327,7 +1326,6 @@ export class CCApplication {
     const active = (taskId: string) => this.#patrolTaskActive(taskId);
     const eligible = (notice: DueNotice) => {
       if (this.#patrolInFlight.has(notice.id) || (notice.taskId && active(notice.taskId))) return false;
-      if (notice.kind==="interruption" && this.ledger.task(notice.taskId)?.settlement?.state==="exhausted") return false;
       const task = notice.taskId ? this.ledger.task(notice.taskId) : undefined;
       return !!this.#leadForPatrol(task) || (this.#routerPatrols === 0 && (!prioritizeInbox || !this.#busy));
     };
@@ -1543,13 +1541,9 @@ export class CCApplication {
     }
     const task = notice.taskId ? this.ledger.task(notice.taskId) : undefined;
     const settlement = task?.settlement;
-    const idleTimedFollowUp = task && notice.kind === "follow-up" && notice.plan.kind === "time" &&
-      settlement?.state === "open" && !this.#liveWork.has(task.id) && !settlement.pending &&
-      !this.ledger.finalReceiptsForWork(settlement.roundId).some(receipt => receipt.outcome === "unknown") &&
-      this.ledger.receipt(settlement.roundId + ":assistance")?.outcome !== "unknown" &&
-      this.ledger.receipt(settlement.roundId + ":round-outcome")?.outcome !== "unknown";
-    if (!this.#options.run && task?.sessions.lead && notice.kind === "follow-up" &&
-        (settlement?.state === "passed" || idleTimedFollowUp)) {
+    // A due external follow-up is input to the existing task owner. Receipt
+    // states and the previous decision are evidence, not permission to wake it.
+    if (!this.#options.run && task?.sessions.lead && notice.kind === "follow-up") {
       await this.#startWork(task,task.title,undefined,undefined,notice.id,undefined,undefined,[],notice,
         undefined,[JSON.stringify(notice)]);
       return notice;
@@ -1564,30 +1558,18 @@ export class CCApplication {
     }
     if (!this.#options.run && task && notice.kind==="interruption" &&
         task.interruption?.unsentAssignment && this.ledger.currentDueTask(notice)) {
-      const handoffFailures = this.ledger.events(task.id).filter(event => event.kind === "interrupted" &&
-        (event.reason === "handoff-not-sent" || event.detail === "router-handoff-not-sent" || event.detail === "peer-not-received")).length;
-      if (handoffFailures >= 2) {
-        this.#stopUnchangedPatrol(notice, task);
-        return notice;
-      }
       const pending = task.interruption.unsentAssignment;
       const entry = this.channels.store.message(pending.source.channel,pending.source.conversationId,pending.source.messageId,true);
-      if (!entry || entry.disposition || entry.message.revision !== pending.revision) {
-        this.ledger.suspendDue(notice,"no-progress");
+      if (entry && !entry.disposition && entry.message.revision === pending.revision) {
+        const sent = await this.#dispatchDueLead(notice,task,{action:"work",instruction:pending.instruction},entry.message.text,entry);
+        if (!sent && this.ledger.currentDueTask(notice)) this.#stopUnchangedPatrol(notice,task);
         return notice;
       }
-      const sent = await this.#dispatchDueLead(notice,task,{action:"work",instruction:pending.instruction},entry.message.text,entry);
-      if (!sent && this.ledger.currentDueTask(notice)) this.#stopUnchangedPatrol(notice,task);
-      return notice;
+      // The original source changed. Let the normal recovery owner evaluate the
+      // current message and task facts, rather than suspending the task here.
     }
     if (!this.#options.run && task && notice.kind==="interruption" && task.interruption?.detail==="peer-not-received" &&
         !task.work && task.source && !task.operationGoal && this.ledger.currentDueTask(notice)) {
-      const handoffFailures = this.ledger.events(task.id).filter(event => event.kind === "interrupted" &&
-        (event.reason === "handoff-not-sent" || event.detail === "router-handoff-not-sent" || event.detail === "peer-not-received")).length;
-      if (handoffFailures >= 2) {
-        this.#stopUnchangedPatrol(notice, task);
-        return notice;
-      }
       const original=this.channels.store.message(task.source.channel,task.source.conversationId,task.source.messageId,true);
       // The prior authorized assignment never reached execution. Reuse its task, original message and Lead identity.
       if (original && original.disposition!=="refused") {
@@ -1877,10 +1859,8 @@ export class CCApplication {
     const current = this.ledger.currentDueTask(notice);
     if (!current || current.requirementEventId !== previous.requirementEventId ||
         current.work?.eventId !== previous.work?.eventId || current.followUp?.eventId !== previous.followUp?.eventId) return false;
-    // No resolution is not an acknowledgement. Preserve the visible breakpoint and do not
-    // ask the model to decide the same event again every minute without any new evidence.
-    this.ledger.suspendDue(notice, "no-progress");
-    this.#event("patrol.stalled", "No new action or evidence; the breakpoint remains open without repeated model calls",
+    // An unchanged recovery is an observed fact, not a decision to stop future reminders.
+    this.#event("patrol.unchanged", "No new action or evidence in this turn; the original task remains eligible for recovery",
       current.sessions.lead ? "work" : "router", current.id, undefined, { state:"failed", traceId:notice.id });
     if (current.interruption && ["handoff-not-sent","delivery-failed","disconnected"].includes(current.interruption.reason))
       void this.#reportTaskBlockage(current,notice.id);
@@ -1892,21 +1872,21 @@ export class CCApplication {
     const current = this.ledger.currentEstimate(notice);
     if (!current?.task.sessions.lead) return;
     const operation = notice.id + ":reply";
-    if (this.ledger.finishEstimate(notice) || this.ledger.receipt(operation)) return;
+    if (this.ledger.finishEstimate(notice)) return;
     const {task, promise} = current;
     const source = promise.source;
     try {
       await this.#leadReply(task,source,notice.id,{
         task:task.id,
         objective:(task.checkInAt === notice.expectedAt ? "A promised progress update is now due and the task is not yet delivered. " : "An externally communicated completion estimate is now due and the task is not yet delivered. ") + "Talk to the requester like a colleague in this conversation, not like a status report. Say what changed since the last message and what you are doing next, with the detail this conversation needs. If there is no change but this check-in was explicitly promised, just say what you are waiting on and what you will do next; do not recycle the earlier report or add a generic line about no reliable completion time. Do not close the task or restart work merely because a public promise is due. " + commitmentGuide + " " + progressReplyGuide,
-        event:"ledger-notice",message:JSON.stringify(notice),currentFacts:this.#progressFacts(task,source)
+        event:"ledger-notice",message:JSON.stringify(notice),currentFacts:[...this.#progressFacts(task,source),"Earlier send attempts for this promise: "+JSON.stringify(this.ledger.estimateReplyReceipts(notice).map(r=>this.#receiptEvidence(r))),"Evaluate these actual results and decide whether to send, verify a recorded operation or otherwise handle the commitment."]
       }, {purpose:"progress",ledgerReminder:true,replyOperation:operation,
         extract:lead=>({text:workCompletion(lead.text,false).result})});
       this.ledger.finishEstimate(notice);
     } catch (error) {
       if (!requestStopped(error)) throw error;
-      this.ledger.suspendDue(notice, wasRefused(error) ? "refused" : "invalid-request");
-      this.#event("patrol.failed", "Estimate check rejected, not replayed", "lead", task.id, undefined, {state:"failed",traceId:notice.id});
+      // This wake failed; the original commitment remains available to Lead.
+      this.#event("patrol.failed", "Lead commitment reminder turn failed", "lead", task.id, undefined, {state:"failed",traceId:notice.id});
     }
   }
 
@@ -3203,7 +3183,7 @@ export class CCApplication {
     },replyOperation);
     try {
       const lead=await this.#role("lead",turn,{taskId:task.id,traceId,resume:task.sessions.lead,sessionName:config.incoming?.recipient ?? "cc-progress-lead-"+ref.replaceAll("-",""),workSource:source,
-        readOnlyProgress:true,readTaskEvidence:config.purpose==="task-reply",liveVerification:config.purpose!=="task-reply",nativeReplyPeer:true,schema:config.schema,ledgerReminder:config.ledgerReminder,dispatchIntent:dispatch.target,
+        readOnlyProgress:!config.ledgerReminder,readTaskEvidence:config.purpose==="task-reply",liveVerification:!config.ledgerReminder && config.purpose!=="task-reply",nativeReplyPeer:true,schema:config.schema,ledgerReminder:config.ledgerReminder,dispatchIntent:dispatch.target,
         ...(config.incoming && {publisher:config.incoming.signal,passivePeer:{bindContext:config.incoming.bindContext,reference:config.incoming.reference,ready:config.incoming.ready,onReceived:config.incoming.received,readyFirst:true}}),
         learnFromReply:config.purpose!=="task-reply",
         guidance:[config.guidance,requesterReplyGuide,commitmentGuide,verifiedMemoryHandoffGuide,
@@ -3211,7 +3191,7 @@ export class CCApplication {
       const packet=dispatch.payload();
       if (!packet) {
         const extracted=config.extract(lead);
-        if (!extracted) return {lead,approvedText:undefined,commitments:undefined};
+        if (!extracted || config.ledgerReminder) return {lead,approvedText:undefined,commitments:undefined};
         throw new RoleRunError("native-lead-router-handoff-missing");
       }
       const {text,route,replyTo,mentions,deliveryTarget,commitments}=JSON.parse(packet.slice(dispatch.target.reference.length+1)) as {text:string;route:string;replyTo?:string;mentions?:string[];deliveryTarget?:DeliveryTarget;commitments?:ReplyCommitments};
@@ -4071,102 +4051,96 @@ export class CCApplication {
 
   #workResultsRecovered = false;
   #deferredReviews = new Map<string, string>();
-  readonly #deliveryFailureNotified = new Set<string>();
-  // A Lead can return a terminal decision before actually sending its final
-  // result through ChannelGateway. Give that exact Lead one recovery turn, but do
-  // not keep creating identical sends on every settlement patrol.
-  readonly #finalDeliveryRecoveryAttempts = new Set<string>();
-
+  // All delivery and result recovery returns to the original Lead with the
+  // recorded facts. A previous attempt is evidence, not a limit on the model.
   async #recoverUnsentFinalDelivery(task: Task, workEventId: string, traceId?: string): Promise<boolean> {
     const work = task.work;
-    const key = task.id + ":" + workEventId;
+    if (!task.sessions.lead) return false;
     const request = work?.resultRequest?.source ?? task.resultDelivery?.source;
-    if (!work || !request || !task.sessions.lead || this.#finalDeliveryRecoveryAttempts.has(key)) return false;
-    this.#finalDeliveryRecoveryAttempts.add(key);
     const dispatch = this.#prepareDispatchIntent(task.id, workEventId, traceId, undefined,
       async (approval, operation) => {
-        if (!("route" in approval)) throw new RoleRunError("final-delivery-needs-reply");
         const latest = this.ledger.task(task.id);
         if (!latest || latest.phase !== "running") throw new RoleRunError("task-not-running");
+        if (!("route" in approval)) {
+          const ask=approval.disposition.assistance;
+          if (!ask || !latest.source) throw new RoleRunError("unavailable-reply-destination");
+          const challenge=approval.operation?.authorization;
+          const sent=await this.#assist(latest,latest.source,ask,operation,traceId,undefined,challenge,true,undefined,
+            challenge ? approval.text+"\n\n"+authorizationConfirmationText(challenge) : approval.text,
+            approval.destinationRoute,undefined,approval.resolvedRecipient);
+          if(sent==="route-unavailable") throw new RoleRunError("route-unavailable");
+          return sent;
+        }
         const route = approval.deliveryTarget?.conversationId ?? approval.route;
         const target = this.#leadDestination(latest, route);
-        if (!target || this.channels.isReceiveOnly(target.source.channel))
-          throw new RoleRunError("unavailable-reply-destination");
+        if (!target || this.channels.isReceiveOnly(target.source.channel)) throw new RoleRunError("unavailable-reply-destination");
         const replyTo = approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
         if (replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel, target.source.conversationId, replyTo, true))
           throw new RoleRunError("unavailable-reply-destination");
         const file = approval.artifact && await this.#artifact(task.id, approval.artifact);
         if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
+        let text=approval.text;
+        if (approval.correction) {
+          const prior=this.channels.store.receipt(approval.correction.receiptId);
+          if (!prior || prior.channel!==target.source.channel || prior.conversationId!==target.source.conversationId || !["sent","recalled"].includes(prior.state))
+            throw new RoleRunError("correction-receipt-unavailable");
+          const recalled=prior.state==="sent" ? await this.channels.recall(prior.id) : prior;
+          if (recalled?.state!=="recalled") throw new RoleRunError("correction-recall-unconfirmed");
+          text=approval.correction.replacement?.trim()||text;
+        }
         return this.#reply({...target.source, messageId:replyTo}, {
-          text:approval.text,
-          replyTo,
-          mentions:approval.deliveryTarget?.mentions ?? approval.mentions
+          text, replyTo, mentions:approval.deliveryTarget?.mentions ?? approval.mentions
         }, operation, latest, false, file, traceId, undefined, undefined, false, true, undefined,
-          !latest.sources.some(ref => inConversation(ref, target.source)), latest, true, workEventId, approval.commitments);
+          !latest.sources.some(ref => inConversation(ref, target.source)), latest, true,
+          approval.final ? workEventId : undefined, approval.commitments);
       });
     try {
-      await this.#role("lead", {
-        task:task.id,
-        event:"reviewed-result",
-        objective:"Hand off the already prepared final result; do not redo the underlying work.",
-        message:work.result,
-        currentFacts:[
-          "The previous Lead turn selected complete, but no final channel receipt was recorded.",
-          "Use the recorded result exactly once. Do not rerun tools, change the result, ask another session to verify it, or resend an existing channel message.",
-          "Call mcp__channel_gateway__send with the final result and mark final:true. Return the settlement separately after the actual send result."
-        ],
-        evidence:["Recorded final delivery request: " + JSON.stringify(work.resultRequest?.deliveryTarget ?? request), "Recorded result: " + work.result]
-      }, {
-        taskId:task.id, traceId, resume:task.sessions.lead, readOnlyProgress:true, ledgerReminder:true,
-        settlementRound:workEventId, schema:settlementSchema, dispatchIntent:dispatch.target,
-        guidance:"This is a delivery recovery, not a new task. Call mcp__channel_gateway__send with packet JSON {text, route or deliveryTarget, replyTo when known, final:true}. Do not use StructuredOutput as a substitute for sending."
-      });
-      if (dispatch.finalReceived()) {
-        await dispatch.done;
-        await dispatch.finalDelivery();
-      }
+      const result=await this.#role("lead", {
+        task:task.id,event:"ledger-notice",
+        objective:"Continue the original task. Evaluate the recorded result, delivery facts and any remaining work; decide what to do now.",
+        message:work?.result || task.title,
+        currentFacts:["Recorded prior Lead decision: "+JSON.stringify(task.settlement?.decision),
+          ...(task.settlement?.rejection ? ["Previous output could not be recorded: "+task.settlement.rejection] : []),
+          ...(task.interruption ? ["Recorded interruption: "+JSON.stringify(task.interruption)] : []),
+          ...(request ? ["Recorded delivery request: "+JSON.stringify(request),...this.#deliveryFacts(task,request)] : []),
+          "Final channel receipts for this result: "+JSON.stringify(this.ledger.finalReceiptsForWork(workEventId).map(r=>this.#receiptEvidence(r))),
+          "Recorded assistance receipts: "+JSON.stringify(this.ledger.assistanceReceipts(task.id).map(r=>this.#receiptEvidence(r)))],
+        history:this.#linkedTaskHistory(task)
+      },{taskId:task.id,traceId,resume:task.sessions.lead,ledgerReminder:true,
+        settlementRound:workEventId,schema:settlementSchema,dispatchIntent:dispatch.target,
+        onResult:()=>{},guidance:workGuide+" "+settlementGuide+" Use the available tools and native team; decide whether to continue, wait, close or complete. Direct ChannelGateway returns actual send facts. A previous recorded send is evidence, not a new delivery request."});
+      if (result.sessionId!==task.sessions.lead) throw new RoleRunError("settlement-session-mismatch");
+      const latest=this.ledger.task(task.id),s=latest?.settlement;
+      if (s?.roundId===workEventId && s.state==="open" && result.output!==undefined)
+        this.ledger.leadResult(task.id,workEventId,s.inputSeq,result.transcriptEntryId ?? randomUUID(),result.output);
+      await dispatch.done;
     } catch (error) {
-      this.#event("delivery.recovery", "Final result handoff recovery failed", "lead", task.id, undefined,
-        {traceId, state:"failed", code:error instanceof RoleRunError ? error.code : "handoff-recovery-failed"});
-    } finally {
-      dispatch.close();
+      this.#event("delivery.recovery", "Original Lead recovery turn failed", "lead", task.id, undefined,
+        {traceId,state:"failed",code:error instanceof RoleRunError ? error.code : "handoff-recovery-failed"});
+    } finally { dispatch.close(); }
+    const latest=this.ledger.task(task.id);
+    if (latest) this.#applyLeadClose(latest);
+    const after=this.ledger.task(task.id);
+    if (after?.settlement?.decision?.kind==="complete") {
+      const receipt=this.ledger.finalReceiptsForWork(workEventId).find(r=>r.outcome==="sent" && deliveryFulfillsRequest(after,r));
+      if (receipt) this.ledger.finishGoalReviewedDelivery(task.id,workEventId,receipt.id);
     }
-    const receipt = this.ledger.finalReceiptsForWork(workEventId)
-      .find(item => item.outcome === "sent" && deliveryFulfillsRequest(this.ledger.task(task.id) ?? task, item));
-    if (receipt) {
-      this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
-      return true;
-    }
-    return false;
+    return !!this.ledger.task(task.id)?.settlement?.decision;
   }
 
   async #notifyLeadDeliveryFailure(task: Task, traceId?: string): Promise<boolean> {
     const work = task.work;
     if (!work?.sessionId || !task.sessions.lead) return false;
-    const key = task.id + ":" + work.eventId;
-    if (this.#deliveryFailureNotified.has(key)) return false;
-    this.#deliveryFailureNotified.add(key);
     const result = await this.#askTaskLead(task, {
-      task: task.id,
-      objective: "The approved Work result was not delivered to its selected destination.",
-      event: "ledger-notice",
-      message: JSON.stringify({
-        taskId: task.id,
-        workEventId: work.eventId,
-        failure: task.interruption,
-        deliveryTarget: work.deliveryTarget,
-        resultRequest: work.resultRequest
-      }),
-      currentFacts: [
-        "Router observed a real channel delivery failure; no replacement was sent by the host.",
-        "The Work result and its independent Goal Review are preserved.",
-        "Decide the next action from the current evidence: correct the destination, recall and replace a prior Bot message, or report the concrete blocker. Do not rerun the underlying operation or wait for another internal session."
-      ],
-      history: this.#linkedTaskHistory(task)
-    }, traceId ?? key, false, true, false, true);
+      task: task.id,event:"ledger-notice",
+      objective:"The recorded channel delivery failed. Decide how to continue the original task from the actual facts.",
+      message:JSON.stringify({taskId:task.id,workEventId:work.eventId,failure:task.interruption,
+        deliveryTarget:work.deliveryTarget,resultRequest:work.resultRequest}),
+      currentFacts:["The channel reported a delivery failure; no replacement was sent by the host.",
+        "The previous result and actual receipts remain recorded."],history:this.#linkedTaskHistory(task)
+    },traceId ?? task.id+":"+work.eventId,false,true,false,true);
     return !!result;
   }
-
   #continueAutonomousSchedule(task: Task) {
     if (task.scheduleId !== "autonomous-work") return;
     const schedule = this.ledger.schedules().find(row => row.id === task.scheduleId);
@@ -4229,145 +4203,32 @@ export class CCApplication {
   }
 
   async #settleLead(taskId:string,round:string) {
-    while (this.#available()) {
-      let task=this.ledger.task(taskId), s=task?.settlement;
-      if (!task || !s || s.roundId!==round || s.state!=="open" || s.requirement!==task.requirementEventId) return;
-      const currentTask = task, currentSettlement = s;
-      const settlementEvents = this.ledger.events(taskId);
-      const proposalIndex = currentSettlement.proposal
-        ? settlementEvents.findLastIndex(event => event.kind === "settlement" &&
-          event.value.proposal?.resultId === currentSettlement.proposal?.resultId) : -1;
-      const reviewIndex = currentTask.review?.role === "goal-review" && currentTask.review.eventId
-        ? settlementEvents.findIndex(event => event.id === currentTask.review?.eventId) : -1;
-      const proposalAfterReview = reviewIndex < 0 || proposalIndex < 0 || proposalIndex >= reviewIndex;
-      if (currentSettlement.proposal && proposalAfterReview) {
-        if (!this.#recordTerminalSettlementProposal(taskId, round, currentSettlement.proposal)) return;
-        task=this.ledger.task(taskId); s=task?.settlement;
-        if (!task || !s || s.roundId!==round || s.state!=="open") return;
-      }
-      this.#applyLeadClose(task);
-      const afterClose = this.ledger.task(taskId);
-      if (afterClose?.settlement?.decision?.kind === "complete" && (afterClose.work?.resultRequest || afterClose.resultDelivery) &&
-          !this.ledger.finalReceiptsForWork(round).some(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(afterClose, receipt))) {
-        // Do not turn a missing final handoff into a generic Ledger notice.
-        // Resume the same Lead once with a real dispatch intent so the result
-        // can reach ChannelGateway and obtain the normal channel receipt.
-        await this.#recoverUnsentFinalDelivery(afterClose, round, "final-delivery-recovery:" + round);
-        // Keep the missing handoff as the only outstanding fact.  A generic
-        // Ledger notice would obscure the real problem and repeat the wrong
-        // lifecycle path.
-        return;
-      }
-      if (afterClose?.settlement?.decision?.kind === "complete") {
-        const confirmed = this.ledger.finalReceiptsForWork(round)
-          .find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(afterClose, receipt));
-        if (confirmed) this.ledger.finishGoalReviewedDelivery(taskId, round, confirmed.id);
-      }
-      const checked=this.ledger.checkLead(taskId,round,s.inputSeq);
-      if (!checked || checked.state!=="open" || task.followUp || task.phase!=="running" || !s.sessionId) return;
-      if (task.interruption && task.interruption.reason!=="review-decision-missing" && task.interruption.reason!=="unreviewed-result" && task.interruption.reason!=="reply-review-rejected" && task.interruption.reason!=="goal-review-rejected") return;
-      // A valid final decision awaiting delivery is not a rejected stop check.
-      if (!s.rejection && (s.decision?.kind==="close" || s.decision?.kind==="quiet_close" || s.decision?.kind==="complete") &&
-        (this.ledger.receipt(round+":round-outcome")?.outcome==="unknown" ||
-          ["unknown","failed"].includes(this.ledger.receipt(round+":delivery")?.outcome ?? "") ||
-          this.ledger.finalReceiptsForWork(round).some(r=>r.outcome==="unknown"))) return;
-      const claim=this.ledger.checkLead(taskId,round,s.inputSeq,"claim");
-      if (claim?.state==="exhausted") {
-        await this.#reportTaskBlockage(this.ledger.task(taskId)!,round);
-        return;
-      }
-      if (!claim?.claimed) return;
-      const assistanceReceipts = this.ledger.assistanceReceipts(taskId).map(receipt => this.#receiptEvidence(receipt));
-      const currentGoalReview = goalReviewFor(task, round);
-      const result=await this.#role("lead",{
-        task:taskId,objective:"Lead settlement",message:"Ledger notice",
-        currentFacts:["The stop check did not pass. Apply the settlement requirements and supply what is missing; do not repeat any send.",
-          "Current external commitments and internal check: "+JSON.stringify({expectedAt:task.expectedAt,checkInAt:task.checkInAt}),
-          s.decision ? "Unconfirmed decision: "+JSON.stringify(s.decision) : "No valid settlement decision and plan on record.",
-          ...(currentGoalReview ? ["Previous independent Goal Review finding: "+JSON.stringify({accepted:currentGoalReview.accepted,finalApproved:currentGoalReview.finalApproved,reason:currentGoalReview.reason})] : []),
-          ...(claim.rejection ? [claim.rejection] : s.decision?.kind==="complete" ? [
-            "The ledger has no confirmed final delivery for this round. An ordinary reply receipt or a receipt from an earlier round does not satisfy this check."
-          ] : []),
-          ...(s.checkedFollowUp ? ["Checked follow-up: "+JSON.stringify(s.checkedFollowUp)] : []),
-          "Recorded assistance receipts for this task (only these IDs may be used as person receiptId): " + JSON.stringify(assistanceReceipts),
-          "A native SendMessage or peer receipt is not an assistance receiptId.",
-          "No active follow-up. Current time: "+new Date().toISOString(),
-          "Any new follow-up checkAt must be recomputed from this current UTC instant, use an explicit timezone, and parse to a strictly later absolute instant regardless of the displayed offset; never reuse the previous checkAt or compare clock text without converting the offset."]
-      },{taskId,traceId:claim.claimed,ledgerReminder:true,resume:s.sessionId,readOnlyProgress:true,
-        schema:settlementSchema,guidance:settlementGuide}).catch(error=>{
-          // SDK 内部重试耗尽只结束当前一次补做，不把断网或限额当作业务失败。
-          if (error instanceof RoleRunError && (error.code==="error_max_structured_output_retries" ||
-              error.code==="error_max_turns" || error.code==="error_during_execution" && !error.availability)) return;
-          throw error;
-        });
-      if (result && result.sessionId!==s.sessionId) throw new RoleRunError("settlement-session-mismatch");
-      const accepted = result ? this.ledger.leadResult(taskId,round,s.inputSeq,claim.claimed,result.output) : false;
-      this.ledger.checkLead(taskId,round,s.inputSeq,"returned");
-      if (result && !accepted) {
-        const latest = this.ledger.task(taskId);
-        const latestSettlement = latest?.settlement;
-        const invalidDecision = latestSettlement?.rejection === "Invalid decision or missing follow_up plan. Check kind, required fields and checkAt with timezone.";
-        const invalidAssistanceReceipt = latestSettlement?.rejection === "receiptId is not a recorded assistance receipt for this task." ||
-          latestSettlement?.rejection === "receiptId is not an assistance receipt for this task.";
-        const invalidFutureFollowUp = latestSettlement?.rejection === "Invalid follow-up or checkAt is not in the future.";
-        if ((invalidDecision || invalidAssistanceReceipt || invalidFutureFollowUp) && latest?.phase === "running" && latestSettlement?.state === "open" && latestSettlement.sessionId) {
-          // A blocked/awaiting result without its required follow-up plan is a
-          // recoverable protocol error. Ask the same Lead session to correct
-          // the settlement immediately, rather than leaving an open round with
-          // no assistance disposition or wake-up owner.
-          const correction = await this.#role("lead", {
-            task: taskId,
-            objective: "Correct the rejected Lead settlement",
-            message: invalidFutureFollowUp
-              ? "The previous settlement output was rejected because its follow-up checkAt was not strictly in the future. Return one corrected StructuredOutput now. Preserve the actual blocked reason and the same dependency, but choose a concrete checkAt after the current time shown below, with an explicit timezone. Do not close or restart the underlying operation just to repair the timestamp."
-              : "The previous settlement output was rejected because it omitted the required update.follow_up.plan. Return one corrected StructuredOutput now. Preserve the actual blocked reason, and include update {action:'follow_up', plan:{kind:'person', receiptId, assignee, nextStep, checkAt}} whenever an external person, authorization, channel or result is still required. Do not return a plain blocked decision, and do not use close to bypass an unresolved dependency.",
-            currentFacts: [
-              "Rejected settlement: " + (latestSettlement.rejection ?? "Invalid decision"),
-              "Previous output: " + JSON.stringify(result.output),
-              "Current task remains running; no valid settlement disposition has been recorded.",
-              "Only use a receiptId from the recorded assistance receipts below; never use an internal SendMessage or peer receipt ID.",
-              "Recorded assistance receipts: " + JSON.stringify(this.ledger.assistanceReceipts(taskId).map(receipt => this.#receiptEvidence(receipt))),
-              "Use the existing assistance path and a real future checkAt.",
-              "Current UTC instant: " + new Date().toISOString() + ". The new checkAt must parse to an absolute instant later than this value; a local clock time with +08:00 that is earlier in UTC is invalid."
-            ]
-          }, {
-            taskId,
-            traceId: claim.claimed + ":correction",
-            ledgerReminder: true,
-            resume: latestSettlement.sessionId,
-            readOnlyProgress: true,
-            schema: settlementSchema,
-            guidance: settlementGuide + " This is a correction of a rejected settlement. Recompute checkAt from the current time instead of copying the rejected timestamp. Do not omit update for a blocked decision. Only use a receiptId from the recorded assistance receipts; never use an internal SendMessage ID."
-          });
-          if (correction && correction.sessionId !== latestSettlement.sessionId) throw new RoleRunError("settlement-session-mismatch");
-          const corrected = correction
-            ? this.ledger.leadResult(taskId, round, s.inputSeq, claim.claimed + ":correction", correction.output)
-            : false;
-          this.ledger.checkLead(taskId, round, s.inputSeq, "returned");
-          if (corrected) continue;
-        }
-        if (latest?.settlement?.rejection === "Invalid follow-up or checkAt is not in the future.") {
-          // A malformed/stale follow-up is a model output error, not an unfinished
-          // business result. Do not leave an open settlement with no follow-up or
-          // interruption: that state has no owner and can never wake itself.
-          // Preserve the original task and make the missing next decision an
-          // explicit, recoverable interruption instead of consuming attempts.
-          if (latest.phase === "running" && latest.settlement.state === "open" &&
-              !latest.followUp && !latest.interruption) {
-            this.ledger.record(latest.id, {
-              kind: "interrupted",
-              reason: (latest.settlement.decision?.kind === "close" || latest.settlement.decision?.kind === "quiet_close")
-                ? "review-decision-missing" : "unreviewed-result",
-              detail: "Settlement rejected an expired follow-up without recording a new follow-up or ending review."
-            });
-          }
-          await this.#reportTaskBlockage(latest, claim.claimed, latest.settlement.rejection);
-          return;
-        }
-      }
+    if (!this.#available()) return;
+    let task=this.ledger.task(taskId),s=task?.settlement;
+    if (!task || !s || s.roundId!==round || s.state!=="open" || s.requirement!==task.requirementEventId) return;
+    // Historical terminal proposals contain an actual Lead decision. Review is
+    // evidence only; do not wait for another session to approve that decision.
+    if (s.proposal && !s.decision) {
+      this.#recordTerminalSettlementProposal(taskId,round,s.proposal);
+      task=this.ledger.task(taskId);s=task?.settlement;
+      if (!task || !s || s.roundId!==round || s.state!=="open") return;
     }
+    this.#applyLeadClose(task);
+    task=this.ledger.task(taskId);s=task?.settlement;
+    if(!task || !s || task.phase!=="running" || s.state!=="open" || task.followUp) return;
+    if(s.decision?.kind==="complete") {
+      const confirmed=this.ledger.finalReceiptsForWork(round).find(r=>r.outcome==="sent" && deliveryFulfillsRequest(task!,r));
+      if(confirmed && this.ledger.finishGoalReviewedDelivery(taskId,round,confirmed.id)) return;
+    }
+    // A normal wake gives the original Lead one actual turn with its full
+    // capabilities. The next wake is the normal patrol or Lead's own follow-up,
+    // never a forced correction loop or a program-selected attempt limit.
+    if (!task.sessions.lead || !s.sessionId) return;
+    const claim=this.ledger.checkLead(taskId,round,s.inputSeq,"claim");
+    if (claim?.state!=="open" || !claim.claimed) return;
+    try { await this.#recoverUnsentFinalDelivery(task,round,claim.claimed); }
+    finally { this.ledger.checkLead(taskId,round,s.inputSeq,"returned"); }
   }
-
   #recordTerminalSettlementProposal(taskId:string, round:string, proposal:{resultId?:string; id?:string; output:unknown}) {
     const task=this.ledger.task(taskId);
     if (!task || task.settlement?.roundId!==round) return false;
@@ -4381,11 +4242,7 @@ export class CCApplication {
   }
 
   #recoverSettlements(at?:string) {
-    // Goal Review can accept the evidence while withholding final approval.
-    // That is an interim verdict, not a terminal state: the original Lead
-    // must wake in both resident and one-shot runtimes to continue the saved
-    // round. Previously this recovery lived only behind the one-shot return,
-    // so the resident UAT service left an open settlement ownerless forever.
+    // Recover the original Lead from the stored task facts and its own decision.
     for (const task of this.ledger.openSettlements()) {
       const s=task.settlement;
       if (!s || s.state!=="open" || task.phase!=="running" || task.followUp || task.interruption ||
@@ -4412,20 +4269,6 @@ export class CCApplication {
           undefined, undefined, s.roundId);
         continue;
       }
-      const resultSource = task.work?.resultRequest?.source;
-      const ordinarySent = resultSource && this.ledger.recentReceiptsInScope(task.id, resultSource)
-        .find(receipt => receipt.outcome === "sent" && receipt.final !== true);
-      const finalSent = this.ledger.finalReceiptsForWork(s.roundId)
-        .some(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(task, receipt));
-      if (!s.decision && task.work?.resultRequest && ordinarySent && !finalSent) {
-        // An ordinary progress message was acknowledged, so continue the same
-        // Lead round and require its separate final message before settlement.
-        this.#trackWork(task.id, async () => {
-          await this.#recoverUnsentFinalDelivery(task, s.roundId,
-            "ordinary-receipt-final-recovery:" + s.roundId);
-        }, true);
-        continue;
-      }
       this.#trackWork(task.id,()=>this.#settleLead(task.id,s.roundId),true);
     }
     if (this.#options.run) return;
@@ -4433,59 +4276,11 @@ export class CCApplication {
     for (const task of this.ledger.openSettlements()) {
       const s=task.settlement;
       if (!s || s.state!=="open" || s.requirement!==task.requirementEventId) continue;
-      if (task.interruption && !task.followUp && task.candidateEventId && task.work &&
-           (task.interruption.reason === "unreviewed-result" || task.interruption.reason === "review-decision-missing" || task.interruption.reason === "reply-review-rejected" || task.interruption.reason === "goal-review-rejected")) {
-        // A prior process may have suspended this breakpoint after an unchanged
-        // recovery attempt. Reopen it once per process so a newer recovery path
-        // gets a chance, without turning a failed recovery into a minute loop.
-        const dueId = "interruption:" + task.interruption.eventId;
-        if (!this.#reopenedBreakpoints.has(dueId)) {
-          this.#reopenedBreakpoints.add(dueId);
-          this.ledger.resumeSuspendedDue(dueId);
-        }
-      }
-      // Do not replay a settlement rejected for an invalid model follow-up on
-      // every patrol. Repair the old dead state once, so it has an explicit
-      // interruption due instead of remaining running with no wake-up path.
-      if (s.rejection === "Invalid follow-up or checkAt is not in the future." && !task.followUp) {
-        if (task.phase === "running" && !task.interruption) {
-          const reason = s.decision?.kind === "close" || s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
-          this.ledger.record(task.id, {
-            kind: "interrupted", reason,
-            detail: "Settlement rejected an expired follow-up without recording a new follow-up or ending review."
-          });
-          void this.#reportTaskBlockage(this.ledger.task(task.id)!, "settlement-recovery:" + s.roundId);
-        }
-        continue;
-      }
-      // Any rejected settlement must leave a durable wake-up owner.  The model
-      // may return a structurally valid-looking wait that the ledger rejects
-      // for a different reason (for example a stale person checkAt); leaving
-      // that open settlement without an interruption makes the task silently
-      // stop after Work has already produced a result.
-      if (s.rejection && !s.sessionId && !task.followUp && task.phase === "running" && !task.interruption) {
-        const reason = s.decision?.kind === "close" || s.decision?.kind === "quiet_close" ? "review-decision-missing" : "unreviewed-result";
-        this.ledger.record(task.id, { kind:"interrupted", reason,
-          detail:"Settlement rejected the Lead decision: " + s.rejection + ". Resume the saved Work result instead of leaving an ownerless open settlement." });
-        void this.#reportTaskBlockage(this.ledger.task(task.id)!, "settlement-recovery:" + s.roundId, s.rejection);
-        continue;
-      }
+      // An interrupted task is owned by the ordinary due queue. A pending
+      // channel receipt or prior rejected output is a fact, not a wake-up gate.
       const live=this.#liveWork.get(task.id);
       const ref="ledger-notice:"+s.roundId+":"+s.inputSeq;
       const pending=s.pending && this.ledger.receipt(s.pending.receiptId);
-      if (pending?.outcome==="unknown") {
-        if (now-Date.parse(pending.at)>=60000) void this.#reportTaskBlockage(task,ref,"求助投递结果仍未确认");
-        continue;
-      }
-      // A native Review rejection is a new decision about the saved candidate,
-      // not a reason to keep replaying the stale settlement. Resume the saved
-      // result so the normal rejected-review path can start Work rework (or
-      // reach the bounded Lead disposition) using the persisted verdict.
-      if (task.interruption?.reason === "reply-review-rejected" && task.review?.accepted === false &&
-          task.candidateEventId && task.work && !this.#patrolTaskActive(task.id) && !this.#inFlight.has(task.id)) {
-        this.#trackWork(task.id, () => this.#finishWork(task), true);
-        continue;
-      }
       if (!live) {
         if (this.#patrolTaskActive(task.id) || task.interruption) continue;
         const existingFinal = this.ledger.finalReceiptsForWork(s.roundId).find(receipt => receipt.outcome === "sent" && deliveryFulfillsRequest(task,receipt));
@@ -4504,7 +4299,7 @@ export class CCApplication {
         continue;
       }
       const wait=task.followUp;
-      if (!live.waiting || s.pending || (wait ? Date.parse(wait.plan.checkAt)>now : !!s.decision)) continue;
+      if (!live.waiting || (wait ? Date.parse(wait.plan.checkAt)>now : !!s.decision && !pending)) continue;
       const previous=this.ledger.event(ref);
       if (previous) continue;
        this.ledger.record(task.id,{id:ref,at:new Date(now).toISOString(),kind:"settlement",value:s});

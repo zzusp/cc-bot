@@ -980,10 +980,7 @@ export class TaskLedger {
         ORDER BY expectedAt, r.rowid DESC
       )
       SELECT p.* FROM promises p
-      LEFT JOIN receipts n ON n.id=p.id || ':reply'
       WHERE NOT EXISTS (SELECT 1 FROM due_acknowledgements a WHERE a.id=p.id)
-        AND NOT EXISTS (SELECT 1 FROM due_suspensions a WHERE a.id=p.id)
-        AND (n.id IS NULL OR json_extract(n.body, '$.outcome')='sent')
     `).all(timestamp(at)) as EstimateDue[];
     return rows.find(entry => !busy?.(entry.taskId) && !!this.currentEstimate(entry));
   }
@@ -1003,18 +1000,25 @@ export class TaskLedger {
     return {task, promise};
   }
 
+  estimateReplyReceipts(notice: EstimateDue): RecordedReceipt[] {
+    const base=notice.id+":reply",prefix=base+":call:";
+    const rows=this.#db.prepare(`SELECT body FROM receipts WHERE (id=? OR substr(id,1,length(?))=?)
+      AND json_extract(body,'$.taskId')=? AND json_extract(body,'$.purpose')='reply' ORDER BY rowid`).all(base,prefix,prefix,notice.taskId) as BodyRow[];
+    return rows.map(row=>bodyOf<RecordedReceipt>(row)!);
+  }
+
   finishEstimate(notice: EstimateDue): boolean {
     return this.#transaction(() => {
-      const current = this.currentEstimate(notice), reply = this.receipt(notice.id + ":reply");
-      if (!current || reply?.taskId !== current.task.id || reply.outcome !== "sent" || !reply.messageId ||
-          !sameSource(reply.source, current.promise.source)) return false;
+      const current = this.currentEstimate(notice);
+      if (!current) return false;
+      const reply=this.estimateReplyReceipts(notice).find(r=>r.outcome==="sent" && r.messageId && sameSource(r.source,current.promise.source));
+      if(!reply) return false;
       if (reply.promisedAt && reply.promisedAt > notice.expectedAt)
         this.#record(current.task, {kind:"estimate", expectedAt:reply.promisedAt});
       this.#acknowledgeDue(notice.id, timestamp());
       return true;
     });
   }
-
   nextDue(at?: string, hasActiveWork?: (taskId: string) => boolean, alreadyTried?: ReadonlySet<string>,
     eligible?: (notice: DueNotice) => boolean): DueNotice | undefined {
     if (this.modelAvailability() !== "available") return undefined;
