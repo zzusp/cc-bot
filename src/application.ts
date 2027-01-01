@@ -1785,11 +1785,27 @@ export class CCApplication {
     if (decision.action === "work") {
       if (notice.kind === "schedule") {
         const selected = task ?? (decision.taskId ? this.ledger.task(decision.taskId) : undefined);
-        if (decision.taskId && !selected || selected && this.#patrolTaskActive(selected.id) && selected.id !== notice.taskId) {
-          // An unbound occurrence may select an existing task. Its current turn
-          // already owns the task; do not launch another execution for it.
-          this.ledger.acknowledgeDue(notice);
-          return notice;
+        if (decision.taskId && !selected) return notice;
+        if (selected && this.#patrolTaskActive(selected.id) && selected.id !== notice.taskId) {
+          // Router has already chosen the task. Its existing Lead must receive
+          // the scheduled input, not have the occurrence silently consumed.
+          const live=this.#liveWork.get(selected.id);
+          if (!this.#options.run && live) {
+            const reference="scheduled-input:"+notice.id;
+            const reservation=live.runner.reserveSupplement(reference,()=>{
+              this.ledger.recordScheduleOccurrence(notice,selected.id,"running");
+              this.ledger.acknowledgeDue(notice);
+              this.#event("patrol.lead-notified","Original Lead received scheduled input","lead",selected.id,undefined,{traceId:notice.id,state:"completed"});
+            });
+            if (reservation?.submitDirect(reference+"\n"+JSON.stringify({taskId:selected.id,scheduled:notice.instruction,assignment:decision.instruction??selected.title,dueAt:notice.dueAt})+"\nHandle this scheduled input within the original task; decide your next action.")) return notice;
+            reservation?.releaseUnsent();
+            // The original assignment may still be entering its SDK turn.
+            // Keep the selected task and wait for that execution to release it.
+
+          }
+          const active=this.#inFlight.get(selected.id);
+          if (active) await active;
+          if (this.#patrolTaskActive(selected.id)) return notice;
         }
         const target = selected ?? { id: id(["schedule", notice.id]), title: decision.title ?? "Scheduled task" };
         if (!this.#options.run) {
@@ -2083,8 +2099,8 @@ export class CCApplication {
     if (task.settlement?.decision?.kind === "complete") {
       return !!this.ledger.finishGoalReviewedDelivery(task.id, workEventId, receipt.id);
     }
-    if (!task.interruption && task.sessions.lead && !task.operationGoal && !task.work.operation?.authorization) {
-      this.ledger.record(task.id,{kind:"interrupted",reason:"review-decision-missing",
+    if (!task.settlement && !task.interruption && task.sessions.lead && !task.operationGoal && !task.work.operation?.authorization) {
+      this.ledger.record(task.id,{kind:"interrupted",reason:"unknown-effect",
         detail:"Channel receipt confirmed; the retained result still needs the original Lead's decision."});
     }
     return false;
@@ -4366,7 +4382,7 @@ export class CCApplication {
         const existingFinal = receipts.find(receipt => receipt.final && receipt.outcome === "sent" && deliveryFulfillsRequest(task,receipt));
         if (existingFinal && this.#finishStoredFinalDelivery(task,existingFinal)) continue;
         if (!this.#options.run && task.sessions.lead && !task.operationGoal && !task.work.operation?.authorization && !task.interruption) {
-          this.ledger.record(task.id,{kind:"interrupted",reason:"review-decision-missing",
+          this.ledger.record(task.id,{kind:"interrupted",reason:"unknown-effect",
             detail:"Recorded outbound attempts and the historical result remain available to the original Lead; no final decision was recorded."});
         }
         continue;

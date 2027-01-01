@@ -179,3 +179,35 @@ test("due native Lead can schedule its next check without external input or anot
     assert.equal(ledger.task(task.id)?.phase,"closed");assert.equal(ledger.task(task.id)?.followUp,undefined);assert.equal(ledger.tasks().length,1);assert.equal(routerSelections,1);
   }finally{await app.close();store.close();ledger.close();}
 });
+
+// A real scheduled decision can refer to the current task while it is executing.
+// The native Lead must receive the new scheduled input, not an extra execution.
+test("scheduled choice of a live task reaches the original Lead instead of being dropped", {timeout:90000}, async t=>{
+ const holding=Promise.withResolvers<void>();
+ const due1=new Date(Date.now()+1000).toISOString(),due2=new Date(Date.now()+2000).toISOString();
+ const nextFact="Second scheduled evidence: use quantity 19";
+ let taskId:string|undefined,observed=0,routerChoices=0;
+ const f=await fixture(t,(req,i)=>{
+  const sys=JSON.stringify(req.system),all=JSON.stringify(req.messages),last=JSON.stringify(req.messages.at(-1));
+  const pub=preparedRouterSend(req,"toolu_active_schedule_pub_"+i);if(pub)return pub;
+  if(last.includes("toolu_active_schedule_pub_")&&!last.includes("<turn>"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_active_schedule_idle_"+i,input:{action:"ignore"}};
+  if(last.includes("Structured output provided successfully")&&!last.includes("<turn>"))return {type:"text",text:"Recorded."};
+  if(sys.includes("You are Lead,")){
+   if(all.includes(nextFact)){observed++;return {type:"tool_use",name:"StructuredOutput",id:"toolu_active_schedule_close_"+i,input:{decision:{kind:"close",reason:"Both scheduled inputs processed"}}};}
+   if(!all.includes("toolu_active_schedule_hold")){holding.resolve();return {type:"tool_use",name:"Bash",id:"toolu_active_schedule_hold",input:{command:"sleep 8",description:"Keep the original fixture execution active"}};}
+   return {type:"text",text:"Original scheduled task still processing."};
+  }
+  if(last.includes("<event>scheduled-work</event>")){routerChoices++;return {type:"tool_use",name:"StructuredOutput",id:"toolu_active_schedule_route_"+i,input:taskId?{action:"lead",taskId,instruction:nextFact}:{action:"lead",title:"Original scheduled evidence",instruction:"Start checking evidence"}};}
+  return {type:"tool_use",name:"StructuredOutput",id:"toolu_active_schedule_ignore_"+i,input:{action:"ignore"}};
+ });
+ const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+ const app=new CCApplication({...f,ledger,channels:new ChannelGateway({store,adapters:[]})});
+ try{
+  await app.startRouter();ledger.saveSchedule({id:"first-live",instruction:"Start original check",checkAt:due1});
+  await app.patrol(due1);await holding.promise;for(let i=0;i<200&&!app.snapshot().events.some(e=>e.kind==="peer.received"&&e.role==="lead");i++)await new Promise(r=>setTimeout(r,10));assert.ok(app.snapshot().events.some(e=>e.kind==="peer.received"&&e.role==="lead"));const original=ledger.tasks()[0]!;taskId=original.id;assert.ok(original.sessions.lead);
+  ledger.saveSchedule({id:"second-live",instruction:nextFact,checkAt:due2});await app.patrol(due2);
+  await app.waitForWork();await app.waitForPatrol();
+  assert.equal(routerChoices,2);assert.equal(observed,1,JSON.stringify({occ:ledger.scheduleOccurrences("second-live"),task:ledger.task(taskId),events:app.snapshot().events.slice(0,30).map(e=>[e.kind,e.role,e.state,e.label,e.traceId]),requests:f.requests.slice(-10).map(r=>({lead:JSON.stringify(r.system).includes("You are Lead,"),last:JSON.stringify(r.messages.at(-1)).slice(0,1000),contains:JSON.stringify(r.messages).includes(nextFact)}))}));assert.equal(ledger.tasks().length,1);assert.equal(ledger.task(taskId)?.sessions.lead,original.sessions.lead);assert.equal(ledger.task(taskId)?.phase,"closed");
+  assert.equal(ledger.events(taskId).filter(e=>e.kind==="start").length,1);assert.equal(ledger.scheduleOccurrences("second-live")[0]?.taskId,taskId);assert.equal(ledger.scheduleOccurrences("second-live")[0]?.status,"completed");
+ }finally{await app.close();store.close();ledger.close();}
+});
