@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { type SDKControlGetContextUsageResponse, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -19,6 +19,7 @@ export type TeamModelOption = Pick<SessionOptions,"env"|"model"|"effort"> & {
 
 export type RoleRunOptions = Omit<SessionOptions, "input"> & {
   teamLead?: boolean;
+  teamKey?: string;
   teamModels?: readonly TeamModelOption[];
   thinkMember?: { address:string; task:string; resume?:string; context:Turn; guidance?:string; onSession:(sessionId:string)=>void };
   onLeadInput?: (id:string)=>void;
@@ -152,7 +153,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
   const drains: Promise<void>[] = [];
   const lead = options.teamLead && options.sessionName;
   if (lead) {
-    const prefix = "cc-member-" + randomUUID().slice(0, 12) + "-";
+    // Native names identify logical teammates across Lead turns. Process handles
+    // may close, but the same name resumes the same SDK conversation on demand.
+    const prefix = "cc-member-" + createHash("sha256").update(JSON.stringify([options.dataDir,options.workspace,options.teamKey ?? lead])).digest("hex").slice(0,12) + "-";
+    const memberDirectory = join(options.dataDir,"team-sessions",prefix);
     const memberAddresses = new Map<string,string>();
     const teamModels = options.thinkingPeer ? [] : options.teamModels??[];
     const profileFor = (name:string) => teamModels.find(p=>name.slice(prefix.length).endsWith("--"+p.id));
@@ -160,8 +164,10 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
     const prepare = async (sessionName: string) => {
       const { workspace, dataDir, model, effort, env, abortController, resources } = options;
       const selected = profileFor(sessionName);
+      const identity = join(memberDirectory,sessionName + ".json");
+      const resume = await readFile(identity,"utf8").then(text=>JSON.parse(text) as string).catch((error:NodeJS.ErrnoException)=>{if(error.code==="ENOENT")return undefined;throw error;});
       const member = openConversation({
-        role:"work", workspace, dataDir, model, effort, env, ...(selected&&{model:selected.model,effort:selected.effort,env:selected.env}), abortController, resources, sessionName,
+        role:"work", workspace, dataDir, model, effort, env, ...(selected&&{model:selected.model,effort:selected.effort,env:selected.env}), abortController, resources, sessionName, resume,
         guidance: "You are an independent team member assigned only to " + lead +
           ". Your address is " + sessionName + "; members of this Team use addresses beginning with " + prefix +
           ". Accept this Lead's scoped assignments and keep responsibility for your part. " +
@@ -173,6 +179,12 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
         const peerCalls=new Set<string>();
         let sentPeerMessage=false;
         for await (const event of member.session) {
+          if(event.type==="system" && event.subtype==="init") {
+            await mkdir(memberDirectory,{recursive:true});
+            const temporary=identity+"."+randomUUID()+".tmp";
+            await writeFile(temporary,JSON.stringify(event.session_id));
+            await rename(temporary,identity);
+          }
           if (event.type === "user" && event.origin?.kind === "peer") {
             // A teammate may wake a member whose earlier assignment has already
             // finished. Track this actual native turn, just like a Lead assignment.
@@ -222,7 +234,7 @@ export function openRoleRunner(options: RoleRunOptions, observePeer?: (event: SD
       " followed by a short role label (1-32 lowercase letters, digits or hyphens). The first assignment starts that session. " +
       "ListAgents discovers existing sessions; reuse the same name for follow-ups. Let members exchange dependent evidence directly and return results or decisions requiring you. " +
       "If a send explicitly failed, confirm availability with ListAgents before retrying. Never replay an uncertain assignment. " +
-      "Sessions close with this turn.",
+      "Team processes can close between turns. The same named member resumes its original conversation when you send a new assignment. Remember the named address, not the temporary transport socket.",
       ...(teamModels.length ? ["Choose a model profile by its actual capabilities and operator description to fit the Goal. Use native address "+prefix+"<short-role>--<profile-id>, for example "+prefix+"worker--"+teamModels[0]!.id+". Keep the combined role label, separator and profile ID within 32 characters. Without a profile it uses your model. Reuse the exact address; the model and effort stay fixed. Null capabilities are unknown; selected reasoningEffort is not proof of model support. Send only the assignment in the message body. Available Team model profiles: "+JSON.stringify(teamModels.map(({id,provider,label,model,effort,description,input,contextWindow,reasoningEfforts})=>({id,provider,label,model,reasoningEffort:effort??"model-default",description,input,contextWindow,reasoningEfforts})))+"." ]:[])
     ].join("\n"), hooks:{ ...options.hooks, PreToolUse:[...(options.hooks?.PreToolUse ?? []),
       { matcher:"^SendMessage$", hooks:[async event => {

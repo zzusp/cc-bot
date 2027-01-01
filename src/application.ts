@@ -5991,7 +5991,7 @@ export class CCApplication {
           const live=this.#liveWork.get(input.taskId!);
           if (live) live.waiting=waiting;
         }}),
-        role, workspace, dataDir, model, env, effort, channelGateway, autoCompactEnabled: role !== "router" || !this.#options.shadowRouterCompaction, teamLead: !!workTaskId && !input.replyReview,
+        role, workspace, dataDir, model, env, effort, channelGateway, autoCompactEnabled: role !== "router" || !this.#options.shadowRouterCompaction, teamLead: !!workTaskId && !input.replyReview, teamKey: workTaskId,
         ...(workTaskId && !input.replyReview && {teamModels:this.#options.modelForTeam?.()}),
         ...(workTaskId && !input.replyReview && {
           thinkMember: {
