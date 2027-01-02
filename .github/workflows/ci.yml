@@ -80,6 +80,7 @@ jobs:
             }
             process.exit(1);
           '
+          docker exec cc-bot-smoke python scripts/check-runtime-init.py
           docker run --rm --network none --mount "type=bind,source=$(pwd)/test,target=/opt/cc-bot/test,readonly" --entrypoint node cc-bot:fixture --test --test-name-pattern 'durable ledger deliver|native peer messaging|native Workflow|resident SDK runner|cancelled native Work' test/sdk.test.ts test/sdk-delivery.test.ts test/sdk-recovery.test.ts
   summary:
     name: CI summary

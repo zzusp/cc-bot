@@ -18,7 +18,7 @@ RUN npm ci --omit=dev --include=optional --registry="$NPM_REGISTRY" --replace-re
 ARG DEBIAN_MIRROR=https://mirrors.tencent.com
 RUN sed -i "s|https\?://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends git gh python3 \
+    && apt-get install -y --no-install-recommends git gh python3 tini \
     && ln -sf /usr/bin/python3 /usr/local/bin/python \
     && git --version && gh --version && python3 --version && python --version \
     && rm -rf /var/lib/apt/lists/*
@@ -37,7 +37,8 @@ RUN test -f /usr/share/zoneinfo/Asia/Shanghai && ln -snf /usr/share/zoneinfo/Asi
 ENV CC_BOT_DATA_DIR=/opt/cc-bot/data TZ=Asia/Shanghai
 USER node
 # Exercise the browser as the actual runtime user, without network access.
-COPY scripts/check-runtime-browser.mjs ./scripts/check-runtime-browser.mjs
+COPY scripts/check-runtime-browser.mjs scripts/check-runtime-init.py ./scripts/
 RUN git --version && gh --version && python3 --version && python --version && playwright --version && node scripts/check-runtime-browser.mjs
 EXPOSE 8040
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "src/main.ts"]
