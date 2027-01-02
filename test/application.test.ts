@@ -60,7 +60,7 @@ test("Router guidance judges audience and current task scope before dispatch", a
   assert.match(guidance, /at most one outward reply for consecutive messages/i);
   assert.match(guidance, /Assess whether the current input is sufficient and internally consistent/i);
   assert.match(guidance, /If the available context safely fills a gap, decide without asking/i);
-  assert.match(guidance, /ask one focused clarification that names the missing point and why it matters/i);
+  assert.match(guidance, /ask one focused clarification that names the missing point, adding why it matters only when necessary/i);
   assert.match(guidance, /use the verified fact internally and do not expose the checking process unless the requester asks/i);
   assert.match(guidance, /If a material conflict remains unresolved, name the concrete discrepancy/i);
 });
@@ -1403,7 +1403,7 @@ test("Lead execution opens and updates one task record across a later scope chan
     assert.match(o.guidance??"",/evidence\/ for necessary evidence, artifacts\/ for deliverables and tmp\/ for reproducible scratch files/);
     assert.match(o.guidance??"",/Keep existing file references intact/);
     assert.match(o.guidance??"",/Assess whether the current input is sufficient and internally consistent/);
-    assert.match(o.guidance??"",/ask one focused clarification that names the missing point and why it matters/);
+    assert.match(o.guidance??"",/ask one focused clarification that names the missing point, adding why it matters only when necessary/);
     const record=join(o.workspace,"TASK.md");
     if (++runs===1) {
       recordPath=record;

@@ -87,6 +87,7 @@ test("Lead and Router use the same first-draft style and preserve distinct owner
     assert.match(prompt,/日常沟通默认简短、直接、准确、高效/);
     assert.match(prompt,/能用短语就不用完整句，能一句就不写两句/);
     assert.match(prompt,/次要内容、依据、过程和其他细节留待对方主动追问/);
+    assert.match(prompt,/只要文件时直接交付文件/);
     assert.match(prompt,/礼貌语按关系和情境自然使用，一次足够/);
     assert.match(prompt,/保留关键事实、数字、时间、链接和影响决定的限制/);
     assert.match(prompt,/UAT 通过不等于生产验收通过，尚未核实不等于未上线/);
@@ -96,6 +97,7 @@ test("Lead and Router use the same first-draft style and preserve distinct owner
     assert.doesNotMatch(author,/outline BEFORE text/);
   }
   assert.doesNotMatch(review,/outline BEFORE text/);
+  assert.match(lead,/Keep the internal checkAt separate from the outward message/);
   assert.match(work,/Write the exact message the requester should receive/);
   assert.match(work,/Keep supporting evidence in internal fields/);
   assert.match(router,/direct replies, acknowledgments and status updates as final ready-to-send chat/);
