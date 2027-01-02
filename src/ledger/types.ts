@@ -7,6 +7,8 @@ export interface SourceRef {
   conversationId: string;
   messageId: string;
 }
+/** A delivery may be a standalone message, without an inbound quote. */
+export type ReceiptSource = Omit<SourceRef, "messageId"> & { messageId?: string };
 /** One outward delivery decision shared by Router, Lead, Review and delivery. */
 export type DeliveryTarget = {
   channel: string;
@@ -132,7 +134,7 @@ export interface Receipt {
   /** Actual SDK tool invocation for native outbound delivery. */
   toolCallId?: string;
   taskId: string;
-  source: SourceRef;
+  source: ReceiptSource;
   outcome: "sent" | "failed" | "unknown";
   purpose?: "reply" | "assistance";
   recipientId?: string;

@@ -6,6 +6,7 @@ import { fixture, preparedRouterSend } from "./sdk-fixture.ts";
 import { CCApplication } from "../src/application.ts";
 import { ChannelGateway, ChannelStore } from "../src/channels/index.ts";
 import { TaskLedger } from "../src/ledger/index.ts";
+import { startChannelLookup } from "../src/channels/lookup.ts";
 
 test("one native autonomous schedule can collect directions and run separate Lead goals", { timeout: 60000 }, async t => {
   const one = "Autonomously improve knowledge of available tools when idle.";
@@ -245,4 +246,44 @@ test("source-less scheduled Lead can send directly to a known authorized convers
     assert.ok(["closed","delivered"].includes(task.phase));
     assert.equal(task.followUp,undefined);assert.equal(task.interruption,undefined);
   }finally{await app.close();store.close();ledger.close();}
+});
+for (const mode of ["reply","assist"] as const) test("source-less scheduled Lead first contact uses the exact provider address without ingress: "+mode,{timeout:90000},async t=>{
+  const target={channel:"fixture",conversationId:"new-private",recipientId:"new-person"};
+  const operator=fileURLToPath(new URL("../src/operators/channels.ts",import.meta.url)).replaceAll("\\","/");
+  const sent:Array<{id:string;text:string;conversationId:string;replyTo?:string}>=[];let lookedUp=0;
+  const checkAt=new Date(Date.now()+3600000).toISOString();
+  const f=await fixture(t,(req,i)=>{
+    const sys=JSON.stringify(req.system),all=JSON.stringify(req.messages),last=JSON.stringify(req.messages.at(-1));
+    if(sys.includes("You are Lead,")){
+      if(!all.includes("toolu_first_contact_lookup"))return {type:"tool_use",name:"Bash",id:"toolu_first_contact_lookup",input:{command:"node "+JSON.stringify(operator)+" lookup fixture Alice",description:"Find the selected new recipient"}};
+      if(!all.includes("toolu_first_contact_send")){
+        assert.match(all,/new-private/);
+        const text=mode==="reply"?"Total: 60":"Please confirm the quantity.";
+        const disposition=mode==="reply"?{action:"reply"}:{action:"assist",assistance:{recipientName:"Alice",recipientRef:"new-person",text,nextStep:"Confirm quantity",expectedReply:"Quantity",checkAt}};
+        return {type:"tool_use",name:"mcp__channel_gateway__send",id:"toolu_first_contact_send",input:{packet:JSON.stringify({text,deliveryTarget:{...target,conversationKind:"private"},disposition,final:mode==="reply"})}};
+      }
+      assert.match(all,/first-contact-receipt/);
+      if(mode==="reply")return {type:"tool_use",name:"StructuredOutput",id:"toolu_first_contact_complete",input:{decision:{kind:"complete",reason:"Sent."}}};
+      return {type:"tool_use",name:"StructuredOutput",id:"toolu_first_contact_wait",input:{decision:{kind:"blocked",reason:"Await Alice's quantity."},update:{action:"follow_up",plan:{kind:"person",assignee:"new-person",receiptId:sent[0]?.id,nextStep:"Confirm quantity",checkAt}}}};
+    }
+    const pub=preparedRouterSend(req,"toolu_first_contact_publish_"+i);if(pub)return pub;
+    if(last.includes("<event>scheduled-work</event>"))return {type:"tool_use",name:"StructuredOutput",id:"toolu_first_contact_route_"+i,input:{action:"lead",title:"First contact",instruction:"Look up Alice through the live channel and send the selected message."}};
+    return {type:"tool_use",name:"StructuredOutput",id:"toolu_first_contact_idle_"+i,input:{action:"ignore"}};
+  });
+  const ledger=new TaskLedger(join(f.dataDir,"tasks.sqlite")),store=new ChannelStore(join(f.dataDir,"channels.sqlite"));
+  const channels=new ChannelGateway({store,adapters:[{id:"fixture",allowsOutboundConversation:id=>id===target.conversationId,async resolveDirectAssistanceRecipient(name){assert.equal(name,"Alice");lookedUp++;return target;},async send(intent){sent.push({id:intent.id,text:intent.text,conversationId:intent.conversationId,replyTo:intent.replyTo});return {id:intent.id,channel:intent.channel,conversationId:intent.conversationId,state:"sent",messageId:"first-contact-receipt"};}}]});
+  const lookup=await startChannelLookup(f.dataDir,channels);
+  const app=new CCApplication({...f,ledger,channels});
+  try{
+    await app.startRouter();
+    assert.equal(store.conversationAnchor(target.channel,target.conversationId),undefined);
+    const due=new Date(Date.now()+1000).toISOString();ledger.saveSchedule({id:"first-contact",instruction:"Contact Alice for the selected task.",checkAt:due});
+    await app.patrol(due);await app.waitForPatrol();await app.waitForWork();
+    const task=ledger.tasks()[0]!;
+    assert.equal(lookedUp,1);assert.equal(sent.length,1);assert.equal(sent[0]!.conversationId,target.conversationId);assert.equal(sent[0]!.replyTo,undefined);
+    assert.equal(task.source,undefined);assert.deepEqual(task.sources,[]);
+    const receipt=ledger.receipt(sent[0]!.id)!;assert.equal(receipt.outcome,"sent");assert.equal(receipt.source.messageId,undefined);assert.equal(receipt.messageId,"first-contact-receipt");
+    if(mode==="reply")assert.ok(["closed","delivered"].includes(task.phase));else {assert.equal(task.phase,"running");assert.equal(task.followUp?.plan.kind,"person",JSON.stringify({task,receipt,events:ledger.events(task.id).slice(-6)}));assert.equal(receipt.purpose,"assistance");}
+    assert.equal(task.interruption,undefined);
+  }finally{await app.close();await lookup.close();store.close();ledger.close();}
 });

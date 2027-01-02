@@ -10,7 +10,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type {
-  DueNotice, FollowUp, RecordedFollowUp, LedgerEvent, ModelAvailability, Receipt, RecordedReceipt,
+  DueNotice, FollowUp, RecordedFollowUp, LedgerEvent, ModelAvailability, Receipt, RecordedReceipt, ReceiptSource,
   Schedule, ScheduleOccurrence, ScheduleSpec, SourceRef, Task, TaskEvent
 } from "./types.ts";
 
@@ -42,7 +42,7 @@ const bodyOf = <T>(row: BodyRow | undefined): T | undefined => {
   return value as T;
 };
 const timestamp = (at?: string) => at === undefined ? new Date().toISOString() : new Date(at).toISOString();
-const sameSource = (a: SourceRef, b: SourceRef) =>
+const sameSource = (a: ReceiptSource, b: ReceiptSource) =>
   a.channel === b.channel && a.conversationId === b.conversationId && a.messageId === b.messageId;
 const isTerminal = (task: Task) => task.phase === "delivered" || task.phase === "closed";
 
@@ -1351,8 +1351,11 @@ export class TaskLedger {
     // A final result belongs to the exact destination selected by Lead, even
     // when the original request came from another conversation.
     const destinations = purpose === "reply" && task.work?.resultRequest ? [task.work.resultRequest.source] : task.sources;
+    // Standalone outward messages have a real provider receipt, but no inbound quote.
+    const standalone = !!receipt?.messageId && !receipt.source.messageId && (purpose === "reply" && !task.work?.resultRequest ||
+      receipt.assistance?.channel === receipt.source.channel && receipt.assistance.conversationId === receipt.source.conversationId);
     if (!receipt || receipt.taskId !== task.id || receipt.purpose !== purpose || receipt.outcome !== "sent" ||
-      !destinations.some(source => sameSource(source, receipt.source)) &&
+      !standalone && !destinations.some(source => sameSource(source, receipt.source)) &&
       !(purpose === "reply" && receipt.final && receipt.workEventId === task.work?.eventId && deliveryFulfillsRequest(task, receipt))) {
       throw new Error("No confirmed " + purpose + " receipt for this task and source");
     }

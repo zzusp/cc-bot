@@ -16,6 +16,7 @@ export class ChannelGateway {
   readonly #signal?: AbortSignal;
   readonly #echoChannels: string[];
   readonly #echoChecks = new Set<number>();
+  readonly #resolvedDirectRecipients = new Map<string, AssistanceRecipient>();
   readonly #downloads = new Map<string, Promise<AttachmentReceipt | undefined>>();
 
   constructor({ store, adapters, onInboxAdded, signal }: {
@@ -212,9 +213,13 @@ export class ChannelGateway {
 
   async resolveDirectAssistanceRecipient(channel: string, name: string, observedPeerId?: string): Promise<AssistanceRecipient | undefined> {
     const target = await this.#find(channel)?.resolveDirectAssistanceRecipient?.(name, this.#signal, observedPeerId);
-    return target && (target.channel === channel || channel === "feishu" && this.#feishu?.binding(target.channel) === target.conversationId) && target.conversationId.trim() && target.recipientId.trim() &&
-      (!observedPeerId || observedPeerId === target.recipientId) ? target : undefined;
+    if (!target || !(target.channel === channel || channel === "feishu" && this.#feishu?.binding(target.channel) === target.conversationId) || !target.conversationId.trim() || !target.recipientId.trim() ||
+        (observedPeerId && observedPeerId !== target.recipientId)) return;
+    this.#resolvedDirectRecipients.set(JSON.stringify([target.channel,target.conversationId]),target);
+    return target;
   }
+
+  resolvedDirectRecipient(channel: string, conversationId: string) { return this.#resolvedDirectRecipients.get(JSON.stringify([channel,conversationId])); }
 
   async readMessage(ref: Destination & {messageId: string}): Promise<InboundMessage | undefined> {
     ref = {...ref,...this.destination(ref.channel,ref.conversationId)};

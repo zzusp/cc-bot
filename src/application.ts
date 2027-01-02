@@ -15,7 +15,7 @@ import { imageMediaType } from "./channels/material.ts";
 import { localReplyTo } from "./channels/values.ts";
 import { validTimedCondition, validFollowUp, unavailableDeliveryChannelEventId, untrackedQueuedDetail, untrackedRunningDetail } from "./ledger/index.ts";
 import type { DueNotice, EstimateDue, FollowUp, Receipt, RecordedReceipt, SourceRef, Task, TaskLedger, WorkArtifact, DeliveryTarget } from "./ledger/index.ts";
-import { deliveryFulfillsRequest, goalReviewFor, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments } from "./ledger/types.ts";
+import { deliveryFulfillsRequest, goalReviewFor, type AuthorizationHandoff, type ResultDelivery, type UnsentLeadAssignment, type WorkProgressRequest, type ReplyCommitments, type ReceiptSource } from "./ledger/types.ts";
 import { RoleRunError, roleInterruption, finishRoleRun, openRoleRunner, runRole } from "./role-runner.ts";
 import { RouterShadowCoordinator } from "./router-shadow.ts";
 import { nativePeerBodies } from "./native-peer.ts";
@@ -542,7 +542,7 @@ class ReplyDraftRejected extends RoleRunError {
 type OutwardVerdict = {accepted?:boolean; text?:string; reason?:string};
 const replyReviewRejected = (error: unknown) => error instanceof RoleRunError && error.code === "reply-review-rejected";
 const controlRelayReceived = Symbol("control relay received");
-const inConversation = (a: Pick<SourceRef, "channel" | "conversationId">, b: SourceRef) =>
+const inConversation = (a: Pick<SourceRef, "channel" | "conversationId">, b: ReceiptSource) =>
   a.channel === b.channel && a.conversationId === b.conversationId;
 const taskSummary = (task: Task) => ({
   id: task.id, title: task.title, status: task.phase, updatedAt: task.updatedAt,
@@ -1205,7 +1205,7 @@ export class CCApplication {
       if (task.phase === "delivered" || task.phase === "closed") {
         const receipt = task.delivery ? this.ledger.receipt(task.delivery.receiptId) : task.work && this.ledger.finalReceiptsForWork(task.work.eventId).find(item=>item.outcome === "sent" && deliveryFulfillsRequest(task!,item));
         const source = receipt?.source;
-        const entry = source && this.channels.store.message(source.channel,source.conversationId,source.messageId,true);
+        const entry = source?.messageId && this.channels.store.message(source.channel,source.conversationId,source.messageId,true);
         if (entry) this.channels.acknowledge([entry.sequence]);
       }
       if (count) this.#event("inbox.recovery", "Requeued failed inbound messages for the original task", "router", taskId,
@@ -1890,7 +1890,9 @@ export class CCApplication {
     const operation = notice.id + ":reply";
     if (this.ledger.finishEstimate(notice)) return;
     const {task, promise} = current;
-    const source = promise.source;
+    const messageId=promise.source.messageId ?? promise.messageId;
+    if (!messageId) return;
+    const source={...promise.source,messageId};
     try {
       await this.#leadReply(task,source,notice.id,{
         task:task.id,
@@ -2050,8 +2052,8 @@ export class CCApplication {
             events.some(e => e.role === "router" && e.kind === "tool.result" && e.callId === call.callId && e.state === "completed"))
           expected = await nativeReplyText(this.#options.dataDir, task.sessions.router, call.callId, Date.parse(call.at)).catch(() => undefined);
       }
-      if (!expected) {
-        const historical = await historicalFinalReply(this.#options.dataDir, task.sessions.router, receipt.id, receipt.source, Date.parse(receipt.at)).catch(() => undefined);
+      if (!expected && receipt.source.messageId) {
+        const historical = await historicalFinalReply(this.#options.dataDir, task.sessions.router, receipt.id, {...receipt.source,messageId:receipt.source.messageId}, Date.parse(receipt.at)).catch(() => undefined);
         if (historical) { expected = historical.text; sentAt = historical.at; }
       }
     }
@@ -3369,6 +3371,17 @@ export class CCApplication {
     return matches.length === 1 ? matches[0] : undefined;
   }
 
+  // An authorized, provider-resolved private destination needs no fabricated inbound message.
+  #leadOutboundDestination(task: Task, route: string, selectedChannel?: string): {source: ReceiptSource; sequence?: number} | undefined {
+    const anchored=this.#leadDestination(task,route,selectedChannel);
+    if (anchored) return anchored;
+    const matches=this.channels.outboundChannelIds().filter(channel =>
+      (!selectedChannel || channel===selectedChannel) &&
+      this.channels.destination(channel,route).channel===channel &&
+      this.channels.allowsOutboundConversation(channel,route) &&
+      (!!this.channels.resolvedDirectRecipient(channel,route) || this.ledger.recentReceiptsInScope(task.id,{channel,conversationId:route}).some(receipt => receipt.purpose==="reply" && !receipt.source.messageId && !!this.channels.store.receipt(receipt.id))));
+    if (matches.length===1) return {source:{channel:matches[0]!,conversationId:route}};
+  }
   #workControlFacts(taskId: string, requestedSource?: SourceRef) {
     const task = this.ledger.task(taskId);
     if (!task) return [];
@@ -3388,7 +3401,7 @@ export class CCApplication {
       source: active && { ...sourceOf(active), sequence: active.sequence, revision: active.message.revision, occurredAt: active.message.occurredAt },
       artifactTarget: active && this.#fileTarget(active) || "unconfirmed",
       receipts: active && source ? this.ledger.recentReceiptsInScope(taskId, source)
-        .filter(receipt => inConversation(receipt.source, source) && currentSource(receipt.source))
+        .filter(receipt => inConversation(receipt.source, source) && receipt.source.messageId && currentSource({...receipt.source,messageId:receipt.source.messageId}))
         .map(receipt => this.#receiptEvidence(receipt)) : []
     })];
   }
@@ -3487,14 +3500,14 @@ export class CCApplication {
     return channelId ? { channelId, conversationId, privateConversation, ...(coordinator && { coordinator }) } : undefined;
   }
 
-  async #contactResolve(task: Task | undefined, source: SourceRef, request: Pick<Assistance, "recipientRef" | "recipientName" | "channelId" | "privateOnly">, traceId?: string): Promise<AssistanceRecipient | undefined> {
+  async #contactResolve(task: Task | undefined, source: SourceRef | undefined, request: Pick<Assistance, "recipientRef" | "recipientName" | "channelId" | "privateOnly">, traceId?: string): Promise<AssistanceRecipient | undefined> {
     const ref = typeof request.recipientRef === "string" ? undefined : request.recipientRef;
     const requestedName = request.recipientName?.normalize("NFKC").trim() || undefined;
     const requestedChannel = request.channelId?.trim() || ref?.channel;
     const result = await this.#role("contact", {
       objective: "Resolve the exact contact selected by Router or Lead",
       message: JSON.stringify({ selectedPerson: requestedName ?? ref?.messageId ?? "the referenced contact", selectedChannel: requestedChannel, selectedReference: request.recipientRef, privateOnly: request.privateOnly === true }),
-      currentFacts: ["Router or Lead already selected the person. Do not choose another person.", "Resolve one exact outbound address or return unavailable/ambiguous.", ...this.#recipientEvidence([source, ...(ref ? [ref] : []), ...(task?.sources ?? [])], true)],
+      currentFacts: ["Router or Lead already selected the person. Do not choose another person.", "Resolve one exact outbound address or return unavailable/ambiguous.", ...this.#recipientEvidence([...(source ? [source] : []), ...(ref ? [ref] : []), ...(task?.sources ?? [])], true)],
       history: []
     }, { taskId: undefined, traceId, schema: contactResolutionSchema,
       sessionName: "cc-contact-" + randomUUID().replaceAll("-", "").slice(0, 16) });
@@ -3504,6 +3517,20 @@ export class CCApplication {
     return { channel:value.channel, conversationId:value.conversationId, recipientId:value.recipientId.trim() };
   }
 
+  async #leadAssistanceAddress(task: Task, approval: NativeAssistanceHandoff, traceId?: string) {
+    const request=approval.disposition.assistance;
+    if (!request) return;
+    const source=task.source ?? this.#leadDestination(task,approval.destinationRoute,request.channelId)?.source;
+    if (source) return {source,recipient:approval.resolvedRecipient};
+    // No inbound source is required for the independently selected private address.
+    const route=approval.destinationRoute;
+    const selected=request.channelId;
+    const direct=selected && route!=="assist" ? this.channels.resolvedDirectRecipient(selected,route) : undefined;
+    const target=approval.resolvedRecipient ?? direct ?? await this.#contactResolve(task,undefined,request,traceId);
+    if (!target || (route!=="assist" && target.conversationId!==route) ||
+        (selected && target.channel!==selected && this.channels.destination(selected,target.conversationId).channel!==target.channel) || !this.channels.allowsOutboundConversation(target.channel,target.conversationId)) return;
+    return {source:{channel:target.channel,conversationId:target.conversationId},recipient:target};
+  }
   async #resolveAssistanceRecipient(task: Task, source: SourceRef, request: Assistance, destinationRoute?: string): Promise<(Omit<AssistanceRecipient, "recipientId"> & {recipientId?: string}) | undefined> {
     // Explicit conversation routes are the same selection for replies and assistance.
     // The "assist" address leaves recipient/fallback resolution to the existing assistance request.
@@ -3772,14 +3799,14 @@ export class CCApplication {
     if (failure) throw failure;
   }
 
-  async #assist(task: Task, source: SourceRef, request: Assistance, operation: string, traceId?: string, renewedFrom?: SourceRef, handoff?: AuthorizationHandoff, fromLead = false,
+  async #assist(task: Task, source: ReceiptSource, request: Assistance, operation: string, traceId?: string, renewedFrom?: SourceRef, handoff?: AuthorizationHandoff, fromLead = false,
     replacing?: Extract<DueNotice,{kind:"follow-up"}>, approvedAsk?: string, destinationRoute?: string, authorizationSource?:WorkProgressRequest, resolvedRecipient?:AssistanceTarget, toolCallId?:string) {
     void authorizationSource;
     const { ownerRef, text, replyTo, nextStep, checkAt } = request;
     // Provider challenges are Bot operations. Recipient selection must come
     // from the current Router/Lead decision or the configured fallback, never
     // from the operation initiator or a legacy authorization marker.
-    const target = resolvedRecipient ?? await this.#resolveAssistanceRecipient(task, source, request, destinationRoute);
+    const target = resolvedRecipient ?? (source.messageId ? await this.#resolveAssistanceRecipient(task, {...source,messageId:source.messageId}, request, destinationRoute) : undefined);
     if (!target) return "route-unavailable" as const;
     const existing = this.ledger.receipt(operation);
     const { channel, conversationId, recipientId } = target;
@@ -4101,20 +4128,20 @@ export class CCApplication {
         if (!("route" in approval)) {
           const ask=approval.disposition.assistance;
           if (!ask) throw new RoleRunError("unavailable-reply-destination");
-          const source=latest.source ?? this.#leadDestination(latest,approval.destinationRoute,ask.channelId)?.source;
-          if (!source) throw new RoleRunError("unavailable-reply-destination");
+          const address=await this.#leadAssistanceAddress(latest,approval,traceId);
+          if (!address) throw new RoleRunError("unavailable-reply-destination");
           const challenge=approval.operation?.authorization;
-          const sent=await this.#assist(latest,source,ask,operation,traceId,undefined,challenge,true,undefined,
+          const sent=await this.#assist(latest,address.source,ask,operation,traceId,undefined,challenge,true,undefined,
             challenge ? approval.text+"\n\n"+authorizationConfirmationText(challenge) : approval.text,
-            approval.destinationRoute,undefined,approval.resolvedRecipient,toolCallId);
+            approval.destinationRoute,undefined,address.recipient,toolCallId);
           if(sent==="route-unavailable") throw new RoleRunError("route-unavailable");
           return sent;
         }
         const route = approval.deliveryTarget?.conversationId ?? approval.route;
-        const target = this.#leadDestination(latest, route,approval.deliveryTarget?.channel);
+        const target = this.#leadOutboundDestination(latest, route,approval.deliveryTarget?.channel);
         if (!target || this.channels.isReceiveOnly(target.source.channel)) throw new RoleRunError("unavailable-reply-destination");
         const replyTo = approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
-        if (replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel, target.source.conversationId, replyTo, true))
+        if (replyTo && replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel, target.source.conversationId, replyTo, true))
           throw new RoleRunError("unavailable-reply-destination");
         const file = approval.artifact && await this.#artifact(task.id, approval.artifact);
         if (approval.artifact && !file) throw new RoleRunError("approved-artifact-unavailable");
@@ -4520,8 +4547,8 @@ export class CCApplication {
         // Bind the result to the exact source used by the actual final send, not
         // a fresh conversation anchor (which can already be our own message).
         const finalReceipt = directFinal && this.ledger.receipt(dispatchIntent?.target.finalReceiptId ?? workEventId + ":delivery");
-        const sentSource = finalReceipt && this.channels.store.message(finalReceipt.source.channel,finalReceipt.source.conversationId,finalReceipt.source.messageId,true);
-        const destination = finalReceipt && sentSource ? {source:finalReceipt.source,sequence:sentSource.sequence} : route ? (this.#destination(active,route,undefined,effectiveDeliveryTarget?.channel) ?? this.#leadDestination(active,route,effectiveDeliveryTarget?.channel)) : undefined;
+        const sentSource = finalReceipt?.source.messageId && this.channels.store.message(finalReceipt.source.channel,finalReceipt.source.conversationId,finalReceipt.source.messageId,true);
+        const destination = finalReceipt && !finalReceipt.source.messageId ? undefined : finalReceipt?.source.messageId && sentSource ? {source:{...finalReceipt.source,messageId:finalReceipt.source.messageId},sequence:sentSource.sequence} : route ? (this.#destination(active,route,undefined,effectiveDeliveryTarget?.channel) ?? this.#leadDestination(active,route,effectiveDeliveryTarget?.channel)) : undefined;
         const quotedMessageId = finalReceipt?.source.messageId ?? directFinal?.replyTo ?? effectiveDeliveryTarget?.replyTo?.messageId;
         const quotedEntry = destination && quotedMessageId
           ? this.channels.store.message(destination.source.channel, destination.source.conversationId, quotedMessageId, true)
@@ -4555,7 +4582,7 @@ export class CCApplication {
             if (!latest || latest.phase!=="running") throw new RoleRunError("task-not-running");
             if ("route" in approval) {
               const route=approval.deliveryTarget?.conversationId ?? approval.route;
-              const target=this.#leadDestination(latest,route,approval.deliveryTarget?.channel);
+              const target=this.#leadOutboundDestination(latest,route,approval.deliveryTarget?.channel);
               if (target && this.channels.isReceiveOnly(target.source.channel)) throw new RoleRunError("channel-receive-only");
               if (!target) throw new RoleRunError("unavailable-reply-destination");
               // The ledger records intent before ChannelGateway reserves the operation.
@@ -4565,7 +4592,7 @@ export class CCApplication {
                 const file=approval.artifact && await this.#artifact(task.id,approval.artifact);
                 if (!file && (approval.artifact || approval.final && latest.resultDelivery?.kind === "artifact")) throw new RoleRunError("approved-artifact-unavailable");
                 const replyTo=approval.deliveryTarget?.replyTo?.messageId ?? approval.replyTo ?? target.source.messageId;
-                if (replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel,target.source.conversationId,replyTo,true)) throw new RoleRunError("unavailable-reply-destination");
+                if (replyTo && replyTo !== target.source.messageId && !this.channels.store.message(target.source.channel,target.source.conversationId,replyTo,true)) throw new RoleRunError("unavailable-reply-destination");
                 let replacementText = approval.text;
                 if (approval.correction) {
                   const prior = this.channels.store.receipt(approval.correction.receiptId);
@@ -4587,12 +4614,12 @@ export class CCApplication {
             const request=approval.disposition.assistance;
             if (!request) return;
             const challenge=approval.operation?.authorization;
-            const source = latest.source ?? this.#leadDestination(latest,approval.destinationRoute,request.channelId)?.source;
-            if (!source) throw new RoleRunError("unavailable-reply-destination");
-            const result=await this.#assist(latest, source, request, operation, traceId,
+            const address=await this.#leadAssistanceAddress(latest,approval,traceId);
+            if (!address) throw new RoleRunError("unavailable-reply-destination");
+            const result=await this.#assist(latest, address.source, request, operation, traceId,
               undefined, challenge, true, undefined, challenge
                 ? approval.text + "\n\n" + authorizationConfirmationText(challenge)
-                : approval.text, approval.destinationRoute, challenge ? responseRequest : undefined, approval.resolvedRecipient,toolCallId);
+                : approval.text, approval.destinationRoute, challenge ? responseRequest : undefined, address.recipient,toolCallId);
             if(result==="route-unavailable") {
               unavailableAssistance.add(operation);
               throw new RoleRunError("route-unavailable");
@@ -5578,7 +5605,7 @@ export class CCApplication {
     }
   }
 
-  async #reply(source: SourceRef, body: ReplyBody, operation: string, task?: Task, delivery = false,
+  async #reply(source: ReceiptSource, body: ReplyBody, operation: string, task?: Task, delivery = false,
     file?: SendIntent["file"], traceId?: string, mentions?: string[], promisedAt?: string, acceptance = false, alreadyReviewed = false, statusEvidence?: readonly string[], omitQuote = false, leadAuthor?: Task, roundStatus = false, nativeFinalWork?: string, commitments?: ReplyCommitments, toolCallId?:string) {
     if (this.channels.isReceiveOnly(source.channel))
       return {id:operation,channel:source.channel,conversationId:source.conversationId,state:"failed" as const,reason:"channel-receive-only"};
@@ -5589,12 +5616,12 @@ export class CCApplication {
     const replyTo = requestedReplyTo && requestedReplyTo !== source.messageId &&
       this.channels.store.message(source.channel, source.conversationId, requestedReplyTo, true)
       ? requestedReplyTo : source.messageId;
-    const quotedSender = this.channels.store.message(source.channel, source.conversationId, replyTo, true)?.message.senderId;
+    const quotedSender = replyTo ? this.channels.store.message(source.channel, source.conversationId, replyTo, true)?.message.senderId : undefined;
     if (mentions?.length) mentions = [...new Set(mentions)].filter(id => id !== quotedSender);
     const existing = this.channels.store.receipt(operation);
     if (this.channels.isLocalOnly(source.channel)) {
       const receipt=await this.channels.send({id:operation,channel:source.channel,conversationId:source.conversationId,text,...(toolCallId && {toolCallId}),
-        ...(!omitQuote && {replyTo}),...(file && {file}),...(mentions && {mentions})});
+        ...(!omitQuote && replyTo && {replyTo}),...(file && {file}),...(mentions && {mentions})});
       this.#event("channel.local-reply",receipt.state==="sent" ? "Message stored in the local conversation" : "Local conversation write failed",
         "router",task?.id,undefined,{id:"local-reply:"+operation,traceId,state:receipt.state==="sent"?"completed":"failed"});
       return receipt;
@@ -5605,7 +5632,7 @@ export class CCApplication {
         throw new RoleRunError("stale-reply-review");
     }
     if (file && task?.source) {
-      const entry = this.channels.store.message(source.channel, source.conversationId, source.messageId, true);
+      const entry = source.messageId ? this.channels.store.message(source.channel, source.conversationId, source.messageId, true) : undefined;
       const target = entry && !entry.disposition && this.#fileTarget(entry);
       if (!target) {
         // A native Lead is still executing and can correct its destination.
@@ -5624,7 +5651,7 @@ export class CCApplication {
       { id: "send:" + operation, traceId });
     const receipt = await this.channels.send({
       id: operation, channel: source.channel, conversationId: source.conversationId, ...(toolCallId && {toolCallId}),
-      text, ...(!omitQuote && { replyTo }), ...(delivery || nativeFinalWork || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
+      text, ...(!omitQuote && replyTo && { replyTo }), ...(delivery || nativeFinalWork || omitQuote && leadAuthor && !leadAuthor.sources.some(ref=>inConversation(ref,source)) ? {} : { replySourceId: source.messageId }), ...(file && { file }), ...(mentions && {mentions})
     });
     const state = receipt.state === "pending" ? "prepared" : receipt.state === "sent" ? "sent"
       : receipt.state === "failed" ? "failed" : "unknown";
