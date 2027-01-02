@@ -80,12 +80,15 @@ test("applicable administered rules join only matching SDK role guidance", () =>
 });
 
 test("Lead and Router use the same first-draft style and preserve distinct ownership", () => {
-  const work = formatRoleGuidance({role:"work"}), router=formatRoleGuidance({role:"router"}), review=formatRoleGuidance({role:"review"});
-  for (const prompt of [work,router,review]) {
+  const work = formatRoleGuidance({role:"work"}), lead=formatRoleGuidance({role:"lead"}), router=formatRoleGuidance({role:"router"}), review=formatRoleGuidance({role:"review"});
+  for (const prompt of [work,lead,router,review]) {
     assert.match(prompt,/Write like a teammate, not a work report/);
-    assert.match(prompt,/routine readbacks, verification procedure/);
+    assert.match(prompt,/不复述提问，不逐项交代内部执行、核对过程、工具或无关限制/);
+    assert.match(prompt,/日常沟通默认简短、直接、准确、高效/);
+    assert.match(prompt,/礼貌语按关系和情境自然使用，一次足够/);
+    assert.match(prompt,/保留关键事实、数字、时间、链接和影响决定的限制/);
   }
-  for (const author of [work,router]) {
+  for (const author of [work,lead,router]) {
     assert.match(author,/outline is optional/);
     assert.doesNotMatch(author,/outline BEFORE text/);
   }
