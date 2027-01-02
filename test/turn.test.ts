@@ -85,6 +85,7 @@ test("Lead and Router use the same first-draft style and preserve distinct owner
     assert.match(prompt,/Write like a teammate, not a work report/);
     assert.match(prompt,/不复述提问，不逐项交代内部执行、核对过程、工具或无关限制/);
     assert.match(prompt,/日常沟通默认简短、直接、准确、高效/);
+    assert.match(prompt,/能用短语就不用完整句，能一句就不写两句/);
     assert.match(prompt,/礼貌语按关系和情境自然使用，一次足够/);
     assert.match(prompt,/保留关键事实、数字、时间、链接和影响决定的限制/);
     assert.match(prompt,/UAT 通过不等于生产验收通过，尚未核实不等于未上线/);
@@ -106,6 +107,7 @@ test("all role prompts share outward self-reference and account-state rules, inc
   for (const role of ["router", "work", "review", "control"] as const) {
     const guidance = formatRoleGuidance({ role });
     assert.match(guidance, /first person \(I or 我\)/);
+    assert.match(guidance, /omit self-reference entirely when the subject is clear/);
     assert.match(guidance, /dedicated account is not required/);
     assert.match(guidance, /never expands to a different service, task, or actor/);
     assert.match(guidance, /question about the sign-in method is not an instruction/);
